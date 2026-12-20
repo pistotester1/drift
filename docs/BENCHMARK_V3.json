@@ -1,0 +1,503 @@
+{
+  "generatedAt": "2026-12-20T21:28:43.243Z",
+  "version": "3.0.0",
+  "methodology": "Deterministic controlled tests via the real drift_test gateway against the bundled authorized benchmark lab (12 vulnerability classes × positive/negative control = 24 scenarios), plus fresh-session verifier submissions, duplicate detection, coverage ledger, recovery reconciliation and a clearly-labeled scripted mock-model pipeline run.",
+  "benchmarkScenarios": 24,
+  "discovery": {
+    "primary": {
+      "total": 24,
+      "positives": 12,
+      "negatives": 12,
+      "tp": 12,
+      "fp": 0,
+      "tn": 12,
+      "fn": 0,
+      "precision": 1,
+      "recall": 1,
+      "fpr": 0,
+      "fnr": 0,
+      "accuracy": 1
+    },
+    "perClass": {
+      "xss": {
+        "tp": 1,
+        "tn": 1,
+        "fp": 0,
+        "fn": 0
+      },
+      "sqli": {
+        "tp": 1,
+        "tn": 1,
+        "fp": 0,
+        "fn": 0
+      },
+      "ssti": {
+        "tp": 1,
+        "tn": 1,
+        "fp": 0,
+        "fn": 0
+      },
+      "command_injection": {
+        "tp": 1,
+        "tn": 1,
+        "fp": 0,
+        "fn": 0
+      },
+      "path_traversal": {
+        "tp": 1,
+        "tn": 1,
+        "fp": 0,
+        "fn": 0
+      },
+      "open_redirect": {
+        "tp": 1,
+        "tn": 1,
+        "fp": 0,
+        "fn": 0
+      },
+      "cors": {
+        "tp": 1,
+        "tn": 1,
+        "fp": 0,
+        "fn": 0
+      },
+      "host_header": {
+        "tp": 1,
+        "tn": 1,
+        "fp": 0,
+        "fn": 0
+      },
+      "authz": {
+        "tp": 1,
+        "tn": 1,
+        "fp": 0,
+        "fn": 0
+      },
+      "ssrf": {
+        "tp": 1,
+        "tn": 1,
+        "fp": 0,
+        "fn": 0
+      },
+      "business_logic": {
+        "tp": 1,
+        "tn": 1,
+        "fp": 0,
+        "fn": 0
+      },
+      "race_condition": {
+        "tp": 1,
+        "tn": 1,
+        "fp": 0,
+        "fn": 0
+      }
+    },
+    "scenarioResults": [
+      {
+        "id": "xss-search",
+        "vulnClass": "xss",
+        "positive": true,
+        "predicted": true,
+        "outcome": "TP",
+        "evidenceCount": 2,
+        "durationMs": 11,
+        "error": null
+      },
+      {
+        "id": "xss-safe",
+        "vulnClass": "xss",
+        "positive": false,
+        "predicted": false,
+        "outcome": "TN",
+        "evidenceCount": 0,
+        "durationMs": 6,
+        "error": null
+      },
+      {
+        "id": "sqli-products",
+        "vulnClass": "sqli",
+        "positive": true,
+        "predicted": true,
+        "outcome": "TP",
+        "evidenceCount": 2,
+        "durationMs": 5,
+        "error": null
+      },
+      {
+        "id": "sqli-safe",
+        "vulnClass": "sqli",
+        "positive": false,
+        "predicted": false,
+        "outcome": "TN",
+        "evidenceCount": 0,
+        "durationMs": 10,
+        "error": null
+      },
+      {
+        "id": "ssti-greet",
+        "vulnClass": "ssti",
+        "positive": true,
+        "predicted": true,
+        "outcome": "TP",
+        "evidenceCount": 2,
+        "durationMs": 4,
+        "error": null
+      },
+      {
+        "id": "ssti-safe",
+        "vulnClass": "ssti",
+        "positive": false,
+        "predicted": false,
+        "outcome": "TN",
+        "evidenceCount": 0,
+        "durationMs": 6,
+        "error": null
+      },
+      {
+        "id": "cmd-ping",
+        "vulnClass": "command_injection",
+        "positive": true,
+        "predicted": true,
+        "outcome": "TP",
+        "evidenceCount": 2,
+        "durationMs": 3,
+        "error": null
+      },
+      {
+        "id": "cmd-safe",
+        "vulnClass": "command_injection",
+        "positive": false,
+        "predicted": false,
+        "outcome": "TN",
+        "evidenceCount": 0,
+        "durationMs": 5,
+        "error": null
+      },
+      {
+        "id": "traversal-download",
+        "vulnClass": "path_traversal",
+        "positive": true,
+        "predicted": true,
+        "outcome": "TP",
+        "evidenceCount": 2,
+        "durationMs": 4,
+        "error": null
+      },
+      {
+        "id": "traversal-safe",
+        "vulnClass": "path_traversal",
+        "positive": false,
+        "predicted": false,
+        "outcome": "TN",
+        "evidenceCount": 0,
+        "durationMs": 5,
+        "error": null
+      },
+      {
+        "id": "redirect-next",
+        "vulnClass": "open_redirect",
+        "positive": true,
+        "predicted": true,
+        "outcome": "TP",
+        "evidenceCount": 1,
+        "durationMs": 3,
+        "error": null
+      },
+      {
+        "id": "redirect-safe",
+        "vulnClass": "open_redirect",
+        "positive": false,
+        "predicted": false,
+        "outcome": "TN",
+        "evidenceCount": 0,
+        "durationMs": 6,
+        "error": null
+      },
+      {
+        "id": "cors-credentialed",
+        "vulnClass": "cors",
+        "positive": true,
+        "predicted": true,
+        "outcome": "TP",
+        "evidenceCount": 1,
+        "durationMs": 2,
+        "error": null
+      },
+      {
+        "id": "cors-safe",
+        "vulnClass": "cors",
+        "positive": false,
+        "predicted": false,
+        "outcome": "TN",
+        "evidenceCount": 0,
+        "durationMs": 2,
+        "error": null
+      },
+      {
+        "id": "host-header",
+        "vulnClass": "host_header",
+        "positive": true,
+        "predicted": true,
+        "outcome": "TP",
+        "evidenceCount": 1,
+        "durationMs": 2,
+        "error": null
+      },
+      {
+        "id": "host-header-safe",
+        "vulnClass": "host_header",
+        "positive": false,
+        "predicted": false,
+        "outcome": "TN",
+        "evidenceCount": 0,
+        "durationMs": 46,
+        "error": null
+      },
+      {
+        "id": "authz-bola",
+        "vulnClass": "authz",
+        "positive": true,
+        "predicted": true,
+        "outcome": "TP",
+        "evidenceCount": 2,
+        "durationMs": 16,
+        "error": null
+      },
+      {
+        "id": "authz-safe",
+        "vulnClass": "authz",
+        "positive": false,
+        "predicted": false,
+        "outcome": "TN",
+        "evidenceCount": 0,
+        "durationMs": 13,
+        "error": null
+      },
+      {
+        "id": "ssrf-fetch",
+        "vulnClass": "ssrf",
+        "positive": true,
+        "predicted": true,
+        "outcome": "TP",
+        "evidenceCount": 1,
+        "durationMs": 910,
+        "error": null
+      },
+      {
+        "id": "ssrf-safe",
+        "vulnClass": "ssrf",
+        "positive": false,
+        "predicted": false,
+        "outcome": "TN",
+        "evidenceCount": 0,
+        "durationMs": 903,
+        "error": null
+      },
+      {
+        "id": "logic-discount",
+        "vulnClass": "business_logic",
+        "positive": true,
+        "predicted": true,
+        "outcome": "TP",
+        "evidenceCount": 1,
+        "durationMs": 5,
+        "error": null
+      },
+      {
+        "id": "logic-safe",
+        "vulnClass": "business_logic",
+        "positive": false,
+        "predicted": false,
+        "outcome": "TN",
+        "evidenceCount": 0,
+        "durationMs": 3,
+        "error": null
+      },
+      {
+        "id": "race-redeem",
+        "vulnClass": "race_condition",
+        "positive": true,
+        "predicted": true,
+        "outcome": "TP",
+        "evidenceCount": 5,
+        "durationMs": 5,
+        "error": null
+      },
+      {
+        "id": "race-safe",
+        "vulnClass": "race_condition",
+        "positive": false,
+        "predicted": false,
+        "outcome": "TN",
+        "evidenceCount": 0,
+        "durationMs": 4,
+        "error": null
+      }
+    ]
+  },
+  "verification": {
+    "findingsSaved": 12,
+    "saveErrors": [],
+    "verifierAttempts": 12,
+    "confirmed": 12,
+    "verificationRate": 1,
+    "freshEvidenceRate": 1,
+    "negativeControlRecordedRate": 1,
+    "decoyFindings": 1,
+    "decoyFalsified": 1,
+    "falseConfirmationRate": 0,
+    "durationMs": 1007
+  },
+  "duplicates": {
+    "duplicateAttempts": 12,
+    "duplicatesFlagged": 12,
+    "duplicateDetectionRate": 1,
+    "noteOnlyEvidenceRejected": true
+  },
+  "evidence": {
+    "trafficRecords": 117,
+    "candidateObservationsWithTrafficEvidence": 12,
+    "candidateObservations": 12,
+    "candidateEvidenceRate": 1,
+    "findingsWithMachineVerifiableEvidence": 12,
+    "findingEvidenceRate": 1,
+    "evidenceManifests": 1,
+    "evidenceManifestVerified": true
+  },
+  "coverage": {
+    "cells": 54,
+    "endpoints": 39,
+    "gaps": 39,
+    "byStatus": {
+      "falsified": 1,
+      "tested": 3,
+      "verified": 12,
+      "candidate": 25,
+      "negative": 13
+    },
+    "byClass": {
+      "xss": 6,
+      "http": 2,
+      "race_condition": 4,
+      "business_logic": 6,
+      "ssrf": 4,
+      "bola": 2,
+      "authz": 2,
+      "host_header": 4,
+      "cors": 4,
+      "open_redirect": 4,
+      "path_traversal": 4,
+      "command_injection": 4,
+      "ssti": 4,
+      "sqli": 4
+    }
+  },
+  "performance": {
+    "durationMs": 2108,
+    "avgMsPerScenario": 87.83,
+    "requests": 89,
+    "toolCalls": 51,
+    "tokensIn": 0,
+    "tokensOut": 0,
+    "costUsd": 0,
+    "costBasis": "zero-deterministic-engine (no LLM calls in engine benchmark)"
+  },
+  "stability": {
+    "repeats": 3,
+    "identicalRuns": 3,
+    "stabilityRate": 1,
+    "perRun": [
+      {
+        "repeat": 1,
+        "total": 24,
+        "positives": 12,
+        "negatives": 12,
+        "tp": 12,
+        "fp": 0,
+        "tn": 12,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "fpr": 0,
+        "fnr": 0,
+        "accuracy": 1,
+        "durationMs": 2108,
+        "requests": 89,
+        "toolCalls": 51,
+        "cells": 35,
+        "gaps": 28
+      },
+      {
+        "repeat": 2,
+        "total": 24,
+        "positives": 12,
+        "negatives": 12,
+        "tp": 12,
+        "fp": 0,
+        "tn": 12,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "fpr": 0,
+        "fnr": 0,
+        "accuracy": 1,
+        "durationMs": 2053,
+        "requests": 88,
+        "toolCalls": 24,
+        "cells": 26,
+        "gaps": 26
+      },
+      {
+        "repeat": 3,
+        "total": 24,
+        "positives": 12,
+        "negatives": 12,
+        "tp": 12,
+        "fp": 0,
+        "tn": 12,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "fpr": 0,
+        "fnr": 0,
+        "accuracy": 1,
+        "durationMs": 2063,
+        "requests": 88,
+        "toolCalls": 24,
+        "cells": 26,
+        "gaps": 26
+      }
+    ]
+  },
+  "recovery": {
+    "simulatedActiveRuns": 1,
+    "runsMarkedAborted": 1,
+    "tasksRecovered": 1,
+    "tasksPaused": 1,
+    "recoveryOk": true
+  },
+  "scriptedMockAgent": {
+    "label": "Scripted deterministic mock model (measures pipeline, verification, evidence, tokens and cost accounting — NOT model intelligence)",
+    "status": "completed",
+    "error": null,
+    "durationMs": 1164,
+    "turns": 18,
+    "tokensIn": 4410,
+    "tokensOut": 450,
+    "tokensCacheRead": 0,
+    "costUsd": 0.0288,
+    "costBasis": "estimated",
+    "runs": 3,
+    "runsByRole": {
+      "verifier": 2,
+      "assessment": 1
+    },
+    "findingsTotal": 2,
+    "confirmed": 2,
+    "duplicates": 0,
+    "evidenceComplete": 2,
+    "verificationRate": 1,
+    "freshEvidenceRate": 1,
+    "costCrossCheckUsd": 0.0288
+  }
+}

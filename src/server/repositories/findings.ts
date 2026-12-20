@@ -63,6 +63,7 @@ interface EvidenceRow {
   file_path: string | null;
   sha256: string;
   size: number;
+  provenance_json: string;
   created_at: string;
 }
 
@@ -172,6 +173,7 @@ export interface EvidenceInput {
   filePath?: string | null;
   sha256?: string;
   size?: number;
+  provenance?: Record<string, unknown>;
 }
 
 const FINDING_UPDATE_COLUMNS: Record<string, { col: string; kind: 'plain' | 'json' }> = {
@@ -380,8 +382,8 @@ export class FindingRepo {
   addEvidence(findingId: string, taskId: string, input: EvidenceInput): FindingEvidence {
     const id = newId('evd');
     this.db.run(
-      `INSERT INTO finding_evidence(id, finding_id, task_id, kind, title, content_type, traffic_id, artifact_id, content_text, file_path, sha256, size, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO finding_evidence(id, finding_id, task_id, kind, title, content_type, traffic_id, artifact_id, content_text, file_path, sha256, size, provenance_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       findingId,
       taskId,
@@ -394,6 +396,7 @@ export class FindingRepo {
       input.filePath ?? null,
       input.sha256 ?? (input.contentText ? sha256(input.contentText) : ''),
       input.size ?? (input.contentText ? Buffer.byteLength(input.contentText) : 0),
+      JSON.stringify(input.provenance ?? {}),
       nowIso(),
     );
     return this.getEvidence(id)!;
@@ -439,6 +442,7 @@ export class FindingRepo {
       artifactId: r.artifact_id,
       sha256: r.sha256,
       size: Number(r.size ?? 0),
+      provenance: safeParse<Record<string, unknown>>(r.provenance_json, {}),
       createdAt: r.created_at,
       traffic,
     };

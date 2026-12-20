@@ -136,7 +136,11 @@ export async function runRepl(executor: CommandExecutor): Promise<void> {
       else if (cmd === 'logs') argv = needTask() ? ['tasks', 'logs', taskId, ...rest] : null;
       else if (['pause', 'resume', 'stop', 'cancel'].includes(cmd)) argv = needTask() ? ['tasks', cmd, taskId, ...rest] : null;
       else if (cmd === 'restart') argv = needTask() ? ['tasks', 'restart', taskId, ...rest] : null;
-      else if (cmd === 'findings') argv = taskId && !rest.some((r) => r === '--task' || r.startsWith('--project') || r === '--all') ? ['findings', 'list', '--task', taskId, ...rest] : ['findings', 'list', ...rest];
+      else if (cmd === 'findings') {
+        const sub = rest[0] && !rest[0].startsWith('-') ? rest[0] : '';
+        if (['list', 'show', 'retest', 'update', 'delete', 'evidence', 'integrity'].includes(sub)) argv = ['findings', ...rest];
+        else argv = taskId && !rest.some((r) => r === '--task' || r.startsWith('--project') || r === '--all') ? ['findings', 'list', '--task', taskId, ...rest] : ['findings', 'list', ...rest];
+      }
       else if (cmd === 'finding') {
         const id = rest[0] && !rest[0].startsWith('-') ? rest[0] : findingId || '';
         if (!id) process.stderr.write('No finding selected. Usage: finding <finding-id> or use finding <id>\n');

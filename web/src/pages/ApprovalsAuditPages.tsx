@@ -74,7 +74,7 @@ export function ApprovalsPage() {
                       <div className="approval-reason">{a.reason}</div>
                       <div className="small muted mt-4">Task: <Link to={`/tasks/${a.taskId}`}>{a.taskTitle ?? a.taskId}</Link> · <span className="mono">{a.taskId}</span> · requested {timeAgo(a.createdAt)} · <span className="mono">{a.id}</span></div>
                     </div>
-                    <span className="badge badge-waiting-approval">Awaiting decision</span>
+                    <div className="row wrap" style={{ gap: 6 }}>{a.risk && <span className={`badge badge-${a.risk.level === 'high' ? 'high' : a.risk.level === 'medium' ? 'medium' : 'low'}`}>Risk {a.risk.level} · {a.risk.score}/100</span>}<span className="badge badge-waiting-approval">Awaiting decision</span></div>
                   </div>
                   {a.details && Object.keys(a.details).length > 0 && (
                     <details className="event-detail mt-12">

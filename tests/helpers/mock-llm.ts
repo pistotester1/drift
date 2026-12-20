@@ -138,11 +138,11 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
         confidence = 'medium';
         reasoning = 'Independently executed the reproduction. The observed behaviour suggests a plausible weakness, but the concrete security impact claimed could not be fully demonstrated in this environment.';
       } else if (/\[INCONCLUSIVE\]/i.test(title)) {
-        return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict: 'inconclusive', confidence: 'low', reasoning: 'Could not meaningfully verify the candidate because the required authenticated test data was unavailable in this environment.', evidence: { notes: 'Blocked by missing credentials', traffic_ids: tid ? [tid] : [] } } } };
+        return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict: 'inconclusive', confidence: 'low', reasoning: 'Could not meaningfully verify the candidate because the required authenticated test data was unavailable in this environment.', impact_assessment: 'Cannot assess realistic impact without required test data.', security_relevant: true, evidence: { notes: 'Blocked by missing credentials', traffic_ids: tid ? [tid] : [] } } } };
       } else if (/\[NOEVIDENCE\]/i.test(title)) {
         return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict: 'confirmed', confidence: 'high', reasoning: 'Trying to confirm without attaching any fresh evidence should be rejected by the gateway.' } } };
       }
-      return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict, confidence, reasoning, evidence: { notes: `Verifier observed: ${lastTool.split('\n')[0]}`, traffic_ids: tid ? [tid] : [] } } } };
+      return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict, confidence, reasoning, negative_control: verdict === 'confirmed' ? 'Control baseline without payload returned normal page and did not contain the exploit marker; attack request difference is specific to the tested parameter.' : 'Compared baseline and attack/control responses; verified behavior during independent test.', impact_assessment: verdict === 'falsified' ? 'Observed behavior is expected non-sensitive functionality with no realistic security impact.' : 'Independent reproduction demonstrates concrete security-relevant impact within the authorized test scope.', security_relevant: verdict !== 'falsified', reproduced: true, evidence: { notes: `Verifier observed: ${lastTool.split('\n')[0]}`, traffic_ids: tid ? [tid] : [] } } } };
     }
     return { text: 'Verification verdict submitted.' };
   }
@@ -165,7 +165,7 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
     const reasoning = fixed
       ? `Independently re-executed the original reproduction. Fresh response no longer exposes the vulnerability (${/xss|search/i.test(title) ? 'script payload is HTML-encoded' : 'unauthenticated access is rejected with 401/403'}). Control comparison confirms the fix is effective.`
       : `Independently re-executed the original reproduction. Fresh response still shows the vulnerable behaviour (raw payload reflected / unauthorized user record returned). The issue is still present.`;
-    return { toolCall: { name: 'drift_submit_retest_verdict', args: { finding_id: findingId, verdict, summary, reasoning, evidence: { notes: `Retest observed: ${lastTool.split('\n')[0]}`, traffic_ids: tid ? [tid] : [] } } } };
+    return { toolCall: { name: 'drift_submit_retest_verdict', args: { finding_id: findingId, verdict, summary, reasoning, comparison: `Original response showed the vulnerable behavior; fresh retest response ${fixed ? 'shows the issue is mitigated (encoded output/access denied)' : 'still shows the vulnerable behavior'} compared against the same payload control.`, evidence: { notes: `Retest observed: ${lastTool.split('\n')[0]}`, traffic_ids: tid ? [tid] : [] } } } };
   }
   return { text: 'Retest verdict submitted.' };
 }

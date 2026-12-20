@@ -103,6 +103,25 @@ export function parseModelsPayload(payload: unknown, kind: ProviderKind): ModelI
     const arch = m.architecture as Record<string, unknown> | undefined;
     const modality = String(arch?.modality ?? m.modality ?? '');
     const input: ('text' | 'image')[] = modality ? (modality.includes('image') || modality.includes('->image') ? ['text', 'image'] : ['text']) : ['text'];
+    const tagList = Array.isArray(m.tags) ? (m.tags as unknown[]).map(String) : typeof m.tags === 'string' ? m.tags.split(/[,;]+/).map((x) => x.trim()).filter(Boolean) : [];
+    const supportedEndpoints = Array.isArray(m.supported_endpoint_types) ? (m.supported_endpoint_types as unknown[]).map(String) : Array.isArray(m.supported_endpoints) ? (m.supported_endpoints as unknown[]).map(String) : undefined;
+    const rawPricing = (m.pricing ?? m.price ?? m.cost) as Record<string, unknown> | undefined;
+    let pricing: ModelInfo['pricing'] = null;
+    if (rawPricing && typeof rawPricing === 'object') {
+      const normRate = (v: unknown): number | undefined => {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < 0) return undefined;
+        // Provider catalogues vary between per-token and per-million-token units; small fractional rates are per-token.
+        if (n > 0 && n < 0.001) return n * 1_000_000;
+        return n;
+      };
+      const pin = normRate(rawPricing.prompt ?? rawPricing.input ?? rawPricing.input_cost ?? rawPricing.input_price);
+      const pout = normRate(rawPricing.completion ?? rawPricing.output ?? rawPricing.output_cost ?? rawPricing.output_price);
+      if (pin !== undefined || pout !== undefined) pricing = { input: pin ?? 0, output: pout ?? 0, cacheRead: normRate(rawPricing.cacheRead ?? rawPricing.cache_read ?? rawPricing.input_cache_read), cacheWrite: normRate(rawPricing.cacheWrite ?? rawPricing.cache_write ?? rawPricing.input_cache_write), source: 'provider' };
+    }
+    const explicitFree = m.free === true || /(?:^|[-_/])free(?:$|[-_/:])/i.test(idLower) || tagList.some((t) => /^free$/i.test(t));
+    if (explicitFree) pricing = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, source: 'inferred-free' };
+    else if (pricing && pricing.input === 0 && pricing.output === 0) pricing = { ...pricing, source: 'inferred-free' };
     push({
       id,
       name: typeof name === 'string' && name !== id ? name : undefined,
@@ -110,6 +129,10 @@ export function parseModelsPayload(payload: unknown, kind: ProviderKind): ModelI
       maxTokens: Number.isFinite(maxOut) && maxOut > 0 ? maxOut : undefined,
       reasoning: /(^|[-_/])(o1|o3|o4|r1|reasoning|thinking)([-_/]|$)/.test(idLower) || undefined,
       input,
+      tags: tagList.length ? tagList : undefined,
+      supportedEndpoints,
+      pricing: pricing ?? null,
+      free: explicitFree || undefined,
       source: 'live',
     });
   }
@@ -339,23 +362,25 @@ export class ProviderService {
     }
   }
 
-  /** Resolve provider, model, API key and thinking level for a task role. */
+  /** Resolve provider, model, API key and thinking level atomically for a role (provider/model pairs never mix). */
   resolveForRole(role: 'assessment' | 'verifier' | 'retest', task: { providerId: string | null; model: string; verifierProviderId: string | null; verifierModel: string; thinking: string }): ResolvedModel {
     const settings = this.settings.get();
-    let providerId: string | null = null;
-    let modelId = '';
-    let thinking = task.thinking || 'medium';
-    const explicitProvider = role === 'verifier' ? task.verifierProviderId : task.providerId;
-    const explicitModel = role === 'verifier' ? task.verifierModel : task.model;
     const roleCfg = settings.agentRoles[role];
     const fallbackCfg = role === 'retest' ? settings.agentRoles.assessment : role === 'verifier' ? settings.agentRoles.assessment : null;
-    providerId = explicitProvider || roleCfg.providerId || (role === 'retest' ? settings.agentRoles.assessment.providerId : '') || null;
-    modelId = explicitModel || '';
-    if (!modelId && roleCfg.model && (!roleCfg.providerId || roleCfg.providerId === providerId) && !(explicitProvider && explicitProvider !== roleCfg.providerId)) {
+    const explicitProvider = (role === 'verifier' ? task.verifierProviderId : task.providerId) || '';
+    const explicitModel = (role === 'verifier' ? task.verifierModel : task.model) || '';
+    let providerId = '';
+    let modelId = '';
+    let configThinking: string | undefined;
+    if (explicitProvider || explicitModel) {
+      providerId = explicitProvider;
+      modelId = explicitModel;
+    } else if (roleCfg.providerId || roleCfg.model) {
+      providerId = roleCfg.providerId;
       modelId = roleCfg.model;
-      if (!explicitProvider && roleCfg.thinking) thinking = roleCfg.thinking;
-    }
-    if (!modelId && fallbackCfg?.model && (!fallbackCfg.providerId || fallbackCfg.providerId === providerId)) {
+      configThinking = roleCfg.thinking;
+    } else if (fallbackCfg && (fallbackCfg.providerId || fallbackCfg.model)) {
+      providerId = fallbackCfg.providerId;
       modelId = fallbackCfg.model;
     }
     let row: ProviderRow | undefined;
@@ -372,7 +397,133 @@ export class ProviderService {
     if (!apiKey) throw new HttpError(400, `Provider ${row.name} has no API key configured. Add a key under Providers.`);
     const models = safeParse<ModelInfo[]>(row.models_json, []);
     const modelInfo = models.find((m) => m.id === modelId) ?? { id: modelId, contextWindow: 128000, maxTokens: 16384, reasoning: false, input: ['text'] as ('text' | 'image')[], source: 'fallback' };
+    const roleThinking = role === 'verifier' ? (settings.agentRoles.verifier.thinking || 'medium') : role === 'retest' ? (settings.agentRoles.retest.thinking || settings.agentRoles.assessment.thinking || 'medium') : (task.thinking || settings.agentRoles.assessment.thinking || 'medium');
+    const thinking = configThinking || roleThinking;
     return { provider: row, model: modelId, modelInfo, apiKey, thinking, piProvider: piProviderId(row.id), role };
+  }
+
+  private async modelProbeRequest(input: { baseUrl: string; apiKey: string; model: string; body: Record<string, unknown>; timeoutMs?: number; attempts?: number }): Promise<{ ok: boolean; status: number | null; content: string; toolCalls: Array<{ name: string; arguments: string }>; usage: Record<string, unknown> | null; chunks: number; finishReason: string | null; latencyMs: number; attempts: number; error?: string; retryAfterMs?: number }> {
+    const started = Date.now();
+    const maxAttempts = Math.min(Math.max(input.attempts ?? 2, 1), 4);
+    let lastError: string | undefined;
+    let lastStatus: number | null = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const url = normalizeBaseUrl(input.baseUrl) + '/chat/completions';
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'text/event-stream, application/json', authorization: `Bearer ${input.apiKey}` },
+          body: JSON.stringify({ ...input.body, stream: true }),
+          signal: AbortSignal.timeout(input.timeoutMs ?? 45000),
+        });
+        lastStatus = res.status;
+        if (!res.ok) {
+          const text = await res.text().catch(() => '');
+          const detail = redactText(text.slice(0, 500), [input.apiKey]);
+          lastError = `HTTP ${res.status}: ${detail}`;
+          const retryable = res.status === 408 || res.status === 429 || res.status >= 500;
+          if (retryable && attempt < maxAttempts) {
+            const ra = Number(res.headers.get('retry-after'));
+            const waitMs = Number.isFinite(ra) && ra > 0 ? Math.min(3000, ra * 1000) : Math.min(1500, 300 * attempt);
+            await new Promise((r) => setTimeout(r, waitMs));
+            continue;
+          }
+          return { ok: false, status: res.status, content: '', toolCalls: [], usage: null, chunks: 0, finishReason: null, latencyMs: Date.now() - started, attempts: attempt, error: lastError };
+        }
+        const ctype = String(res.headers.get('content-type') ?? '');
+        const raw = await res.text();
+        let content = '';
+        let usage: Record<string, unknown> | null = null;
+        let finishReason: string | null = null;
+        let chunks = 0;
+        const toolMap = new Map<number, { name: string; arguments: string }>();
+        if (/text\/event-stream/i.test(ctype) || raw.startsWith('data:')) {
+          for (const line of raw.split(/\r?\n/)) {
+            if (!line.startsWith('data:')) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === '[DONE]') continue;
+            try {
+              const ev = JSON.parse(payload) as Record<string, any>;
+              if (ev.usage) usage = ev.usage as Record<string, unknown>;
+              const choice = ev.choices?.[0];
+              if (!choice) continue;
+              chunks++;
+              if (choice.finish_reason) finishReason = String(choice.finish_reason);
+              const delta = choice.delta ?? choice.message ?? {};
+              if (typeof delta.content === 'string') content += delta.content;
+              if (Array.isArray(delta.tool_calls)) {
+                for (const tc of delta.tool_calls) {
+                  const idx = Number(tc.index ?? 0);
+                  const cur = toolMap.get(idx) ?? { name: '', arguments: '' };
+                  if (tc.function?.name) cur.name += String(tc.function.name);
+                  if (tc.function?.arguments) cur.arguments += String(tc.function.arguments);
+                  toolMap.set(idx, cur);
+                }
+              }
+            } catch { /* ignore malformed SSE line */ }
+          }
+        } else {
+          const data = JSON.parse(raw) as Record<string, any>;
+          if (data.usage) usage = data.usage as Record<string, unknown>;
+          const choice = data.choices?.[0];
+          if (choice) {
+            finishReason = choice.finish_reason ?? null;
+            content = String(choice.message?.content ?? '');
+            if (Array.isArray(choice.message?.tool_calls)) for (const [i, tc] of choice.message.tool_calls.entries()) toolMap.set(i, { name: String(tc.function?.name ?? ''), arguments: String(tc.function?.arguments ?? '') });
+          }
+        }
+        return { ok: true, status: res.status, content, toolCalls: [...toolMap.values()], usage, chunks, finishReason, latencyMs: Date.now() - started, attempts: attempt };
+      } catch (err) {
+        const e = err as Error;
+        lastError = e.name === 'TimeoutError' ? `Timed out after ${Math.round((input.timeoutMs ?? 45000) / 1000)}s` : redactText(e.message, [input.apiKey]);
+        if (attempt < maxAttempts) { await new Promise((r) => setTimeout(r, 300 * attempt)); continue; }
+      }
+    }
+    return { ok: false, status: lastStatus, content: '', toolCalls: [], usage: null, chunks: 0, finishReason: null, latencyMs: Date.now() - started, attempts: maxAttempts, error: lastError ?? 'Probe failed' };
+  }
+
+  /** Live model integration probe: chat, streaming, tool calling, structured JSON, reasoning parameter and usage extraction. */
+  async probe(idOrPrefix: string, opts: { model?: string; thinking?: string } = {}): Promise<Record<string, unknown>> {
+    const row = this.resolveRow(idOrPrefix);
+    if (row.api_type !== 'openai-completions') {
+      return { ok: false, providerId: row.id, model: opts.model || row.default_model, message: `Live probe currently supports openai-completions-compatible providers; ${row.api_type} is configured through Pi's native wire adapter.`, steps: [] };
+    }
+    const apiKey = this.decryptKey(row);
+    if (!apiKey) return { ok: false, providerId: row.id, model: opts.model || row.default_model, message: 'No API key configured', steps: [] };
+    const model = String(opts.model || row.default_model || this.firstModelId(row) || '').trim();
+    if (!model) return { ok: false, providerId: row.id, model, message: 'No model selected', steps: [] };
+    const steps: Array<Record<string, unknown>> = [];
+    const testedAt = nowIso();
+    // 1. Chat + streaming basic.
+    const chat = await this.modelProbeRequest({ baseUrl: row.base_url, apiKey, model, body: { model, messages: [{ role: 'user', content: 'Reply with exactly: DRIFT_PROBE_OK' }], max_tokens: 24, temperature: 0 } });
+    steps.push({ name: 'chat_streaming', ok: chat.ok && chat.content.length > 0, status: chat.status, latencyMs: chat.latencyMs, attempts: chat.attempts, chunks: chat.chunks, contentPreview: redactText(chat.content).slice(0, 160), finishReason: chat.finishReason, usage: chat.usage, error: chat.error ?? null });
+    // 2. Tool calling (forced single harmless echo tool).
+    const toolRes = await this.modelProbeRequest({ baseUrl: row.base_url, apiKey, model, body: { model, messages: [{ role: 'user', content: 'Call the drift_probe_echo tool with text "hello". Do not answer in prose.' }], max_tokens: 64, temperature: 0, tools: [{ type: 'function', function: { name: 'drift_probe_echo', description: 'Echoes text back', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } } }], tool_choice: { type: 'function', function: { name: 'drift_probe_echo' } } } });
+    const echoCall = toolRes.toolCalls.find((t) => t.name === 'drift_probe_echo');
+    steps.push({ name: 'tool_calling', ok: toolRes.ok && Boolean(echoCall), status: toolRes.status, latencyMs: toolRes.latencyMs, calls: toolRes.toolCalls, argumentsValidJson: echoCall ? (() => { try { JSON.parse(echoCall.arguments || '{}'); return true; } catch { return false; } })() : false, error: toolRes.error ?? null });
+    // 3. Structured JSON response.
+    const jsonRes = await this.modelProbeRequest({ baseUrl: row.base_url, apiKey, model, body: { model, messages: [{ role: 'user', content: 'Return JSON only: {"ok":true,"provider":"tokenrouter"}' }], max_tokens: 48, temperature: 0, response_format: { type: 'json_object' } } });
+    let structuredOk = false; let parsedJson: unknown = null;
+    if (jsonRes.ok) {
+      try { parsedJson = JSON.parse(jsonRes.content.trim().replace(/^```json\s*/i, '').replace(/```$/, '').trim()); structuredOk = true; } catch { /* not valid json */ }
+    }
+    steps.push({ name: 'structured_json', ok: jsonRes.ok && structuredOk, status: jsonRes.status, parsed: parsedJson, error: jsonRes.error ?? (structuredOk ? null : 'Response was not valid JSON') });
+    // 4. Reasoning/thinking parameter support (best-effort; unsupported parameter does not fail provider readiness).
+    if (opts.thinking && opts.thinking !== 'off') {
+      const reasonRes = await this.modelProbeRequest({ baseUrl: row.base_url, apiKey, model, body: { model, messages: [{ role: 'user', content: 'What is 2+2? Reply with the number only.' }], max_tokens: 16, reasoning_effort: opts.thinking } });
+      steps.push({ name: 'reasoning_parameter', ok: reasonRes.ok, status: reasonRes.status, contentPreview: redactText(reasonRes.content).slice(0, 80), latencyMs: reasonRes.latencyMs, error: reasonRes.error ?? null });
+    }
+    const coreOk = chat.ok && chat.content.length > 0;
+    const toolOk = toolRes.ok && Boolean(echoCall);
+    const result = {
+      ok: coreOk,
+      providerId: row.id, providerName: row.name, model, apiType: row.api_type, testedAt,
+      capabilities: { chat: coreOk, streaming: chat.ok && chat.chunks > 0, toolCalling: toolOk, structuredJson: jsonRes.ok && structuredOk, reasoningParameter: steps.find((s) => s.name === 'reasoning_parameter')?.ok ?? null },
+      usage: chat.usage, latencyMs: chat.latencyMs, steps,
+      message: coreOk ? `Model ${model} responded${toolOk ? ' with streaming and tool calling supported' : ' but tool calling was not confirmed'}${structuredOk ? '; JSON structured response supported' : ''}.` : `Model probe failed: ${chat.error ?? 'empty response'}`,
+    };
+    this.audit.add('operator', 'provider.probed', 'provider', row.id, { model, ok: coreOk, capabilities: result.capabilities });
+    return result;
   }
 
   private firstModelId(row: ProviderRow): string {
@@ -397,7 +548,7 @@ export class ProviderService {
               name: info.name ?? resolved.model,
               reasoning: Boolean(info.reasoning),
               input: info.input?.length ? info.input : ['text'],
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              cost: info.free ? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } : info.pricing ? { input: info.pricing.input, output: info.pricing.output, cacheRead: info.pricing.cacheRead ?? info.pricing.input, cacheWrite: info.pricing.cacheWrite ?? info.pricing.input } : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
               contextWindow: info.contextWindow ?? 128000,
               maxTokens: info.maxTokens ?? 16384,
             },
@@ -428,6 +579,15 @@ export function normalizeModelInfo(input: unknown): ModelInfo | null {
     maxTokens: Number.isFinite(Number(m.maxTokens)) && Number(m.maxTokens) > 0 ? Number(m.maxTokens) : undefined,
     reasoning: typeof m.reasoning === 'boolean' ? m.reasoning : undefined,
     input: Array.isArray(m.input) ? (m.input.filter((x) => x === 'text' || x === 'image') as ('text' | 'image')[]) : undefined,
+    tags: Array.isArray(m.tags) ? m.tags.map(String) : undefined,
+    supportedEndpoints: Array.isArray(m.supportedEndpoints) ? m.supportedEndpoints.map(String) : undefined,
+    pricing: m.pricing && typeof m.pricing === 'object' ? {
+      input: Number((m.pricing as Record<string, unknown>).input ?? 0), output: Number((m.pricing as Record<string, unknown>).output ?? 0),
+      cacheRead: (m.pricing as Record<string, unknown>).cacheRead !== undefined ? Number((m.pricing as Record<string, unknown>).cacheRead) : undefined,
+      cacheWrite: (m.pricing as Record<string, unknown>).cacheWrite !== undefined ? Number((m.pricing as Record<string, unknown>).cacheWrite) : undefined,
+      source: (m.pricing as Record<string, unknown>).source as ModelInfo['pricing'] extends infer P ? P extends { source?: infer S } ? S : never : never,
+    } : undefined,
+    free: typeof m.free === 'boolean' ? m.free : undefined,
     source: typeof m.source === 'string' ? m.source : undefined,
   };
 }

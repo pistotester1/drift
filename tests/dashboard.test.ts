@@ -90,6 +90,7 @@ test('dashboard E2E: project -> provider -> task launch/pause/resume -> findings
   await card.getByRole('button', { name: 'Test & refresh models' }).click();
   await card.getByText(/Connected successfully \(2 models available\)/).waitFor({ timeout: 10000 });
   await card.locator('.model-chip', { hasText: 'mock-prover' }).waitFor();
+  await card.getByRole('button', { name: 'Probe model' }).waitFor();
   assert.ok((await card.innerText()).includes('Default'));
   assert.ok(!(await page.locator('body').innerText()).includes('mock-secret-key'), 'provider API key must never appear in the dashboard DOM');
   await shot('03-providers');
@@ -124,6 +125,17 @@ test('dashboard E2E: project -> provider -> task launch/pause/resume -> findings
   await page.locator('.event-row').first().waitFor();
   assert.ok((await page.locator('.event-log').innerText()).includes('Task completed'));
   await shot('05-task-completed');
+  // v3 coverage ledger, execution ledger and signed evidence manifest controls in the task view.
+  await page.locator('.tabs .tab', { hasText: 'Coverage' }).click();
+  await page.locator('.section-title', { hasText: 'Coverage ledger' }).waitFor();
+  await page.locator('.tabs .tab', { hasText: 'Runs & tools' }).click();
+  await page.locator('.section-title', { hasText: 'Execution ledger' }).waitFor();
+  await page.getByRole('button', { name: 'Create manifest snapshot' }).click();
+  await page.locator('.toast-success', { hasText: 'Evidence manifest' }).waitFor({ timeout: 8000 });
+  await page.getByRole('button', { name: 'Verify + live' }).first().click();
+  await page.locator('.badge-confirmed', { hasText: 'valid' }).first().waitFor({ timeout: 8000 });
+  await shot('05b-task-runs-coverage-manifest');
+  await page.locator('.tabs .tab', { hasText: 'Findings' }).click();
   // Task activity live filters work
   await page.locator('.tabs .tab', { hasText: 'Findings' }).click();
   await page.locator('.finding-row', { hasText: 'Reflected XSS in search query parameter' }).waitFor();
@@ -227,13 +239,17 @@ test('dashboard E2E: project -> provider -> task launch/pause/resume -> findings
   await page.locator('.nav-link', { hasText: 'Settings' }).click();
   await page.locator('.page-title', { hasText: 'Settings' }).waitFor();
   const maxTurnsField = page.locator('.field', { hasText: 'Default max turns' });
+  const maxReqField = page.locator('.field', { hasText: 'Max requests per task' });
   await maxTurnsField.locator('input').fill('55');
+  await maxReqField.locator('input').fill('600');
   await page.getByRole('button', { name: 'Save settings' }).first().click();
   await page.locator('.toast-success', { hasText: 'Settings saved' }).waitFor({ timeout: 8000 });
-  assert.equal((await t.api('GET', '/api/settings')).defaultMaxTurns, 55);
+  await waitFor(async () => { const s = await t.api('GET', '/api/settings'); return s.defaultMaxTurns === 55 && s.limits.maxRequestsPerTask === 600; }, { timeoutMs: 5000 });
+  await page.waitForTimeout(400);
   await maxTurnsField.locator('input').fill('50');
+  await maxReqField.locator('input').fill('1500');
   await page.getByRole('button', { name: 'Save settings' }).first().click();
-  await waitFor(async () => (await t.api('GET', '/api/settings')).defaultMaxTurns === 50, { timeoutMs: 5000 });
+  await waitFor(async () => { const s = await t.api('GET', '/api/settings'); return s.defaultMaxTurns === 50 && s.limits.maxRequestsPerTask === 1500; }, { timeoutMs: 5000 });
   await shot('12-settings');
 
   // 10. Audit page shows operator actions from both interfaces.
@@ -279,7 +295,7 @@ test('dashboard v2: attack surface, knowledge CRUD, agent fleet, tools & playboo
   await page.locator('.health-hero').waitFor({ timeout: 8000 });
   await page.locator('.health-check', { hasText: 'SQLite database integrity' }).locator('.badge', { hasText: 'Ok' }).waitFor({ timeout: 8000 });
   assert.ok((await page.locator('.health-checks .health-check').count()) >= 6);
-  assert.ok((await page.locator('.page').innerText()).includes('DRIFT v2.0.0'));
+  assert.ok((await page.locator('.page').innerText()).includes('DRIFT v3.0.0'));
   await page.getByRole('button', { name: 'Run checks' }).click();
   await page.locator('.health-hero').waitFor();
   await shot('20-system-health');
@@ -326,7 +342,7 @@ test('dashboard v2: attack surface, knowledge CRUD, agent fleet, tools & playboo
   await page.locator('.nav-link', { hasText: 'Agents' }).click();
   await page.locator('.page-title', { hasText: 'Agents' }).waitFor();
   assert.equal(await page.locator('.agent-role-card').count(), 3);
-  assert.equal(await page.locator('.specialist-card').count(), 6);
+  assert.equal(await page.locator('.specialist-card').count(), 8);
   const agentsText = await page.locator('.page').innerText();
   for (const tName of ['Assessment Lead', 'Independent Verifier', 'Retest Agent', 'Web Application Specialist', 'Access Control Specialist', 'Injection Specialist']) assert.ok(agentsText.includes(tName), tName);
   await shot('17-agents');

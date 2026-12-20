@@ -9,7 +9,7 @@ import { createPlatform } from '../src/server/platform.js';
 import { makeTempDir } from './helpers/harness.js';
 
 function engine(entries: any[], ips: Record<string, string[]> = {}) {
-  return new ScopeEngine(entries.map((e) => normalizeScopeEntry(e)), async (host) => ips[host] ?? []);
+  return new ScopeEngine(entries.map((e) => normalizeScopeEntry(e)), async (host) => ips[host] ?? ['93.184.216.34']);
 }
 
 test('crypto: SecretBox round-trip and tamper detection', () => {

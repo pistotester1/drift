@@ -50,7 +50,10 @@ export interface TaskRow {
   turns: number;
   tokens_in: number;
   tokens_out: number;
+  tokens_cache_read: number;
+  tokens_cache_write: number;
   cost: number;
+  cost_basis: string;
   session_file: string | null;
   finish_called: number;
   finish_summary: string;
@@ -124,6 +127,9 @@ export interface ArtifactRow {
   content_text: string | null;
   sha256: string;
   size: number;
+  agent_name: string;
+  session_id: string | null;
+  run_id: string | null;
   created_at: string;
 }
 
@@ -160,7 +166,10 @@ export function taskFromRow(r: TaskRow): Task {
     turns: Number(r.turns),
     tokensIn: Number(r.tokens_in),
     tokensOut: Number(r.tokens_out),
+    tokensCacheRead: Number(r.tokens_cache_read ?? 0),
+    tokensCacheWrite: Number(r.tokens_cache_write ?? 0),
     cost: Number(r.cost),
+    costBasis: (r.cost_basis as Task['costBasis']) ?? 'unknown',
     sessionFile: r.session_file,
     agentRole: r.agent_role,
     finishCalled: Boolean(r.finish_called),
@@ -190,6 +199,10 @@ export function artifactFromRow(r: ArtifactRow): TaskArtifact {
     contentType: r.content_type,
     sha256: r.sha256,
     size: Number(r.size),
+    role: r.role,
+    agentName: r.agent_name || r.role,
+    sessionId: r.session_id ?? null,
+    runId: r.run_id ?? null,
     createdAt: r.created_at,
   };
 }
@@ -222,7 +235,10 @@ const TASK_UPDATE_COLUMNS: Record<string, { col: string; kind: 'plain' | 'bool' 
   turns: { col: 'turns', kind: 'plain' },
   tokensIn: { col: 'tokens_in', kind: 'plain' },
   tokensOut: { col: 'tokens_out', kind: 'plain' },
+  tokensCacheRead: { col: 'tokens_cache_read', kind: 'plain' },
+  tokensCacheWrite: { col: 'tokens_cache_write', kind: 'plain' },
   cost: { col: 'cost', kind: 'plain' },
+  costBasis: { col: 'cost_basis', kind: 'plain' },
   sessionFile: { col: 'session_file', kind: 'plain' },
   finishCalled: { col: 'finish_called', kind: 'bool' },
   finishSummary: { col: 'finish_summary', kind: 'plain' },
@@ -368,19 +384,24 @@ export class TaskRepo {
     return { tokenHash: r.agent_token_hash ?? '', role: r.agent_role ?? '' };
   }
 
-  setAgentAuth(id: string, tokenHash: string | null, role: string): void {
+  setAgentAuth(id: string, tokenHash: string | null, role: string, meta: { runId?: string | null; findingId?: string | null; name?: string } = {}): string | undefined {
+    let sessionId: string | undefined;
     this.db.transaction(() => {
       const ts = nowIso();
       this.db.run(`UPDATE agent_sessions SET revoked_at = ? WHERE task_id = ? AND revoked_at IS NULL`, ts, id);
       this.db.run(`UPDATE tasks SET agent_token_hash = ?, agent_role = ?, updated_at = ? WHERE id = ?`, tokenHash, role, ts, id);
-      if (tokenHash) this.db.run(`INSERT INTO agent_sessions(id, task_id, role, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)`, newId('ags'), id, role, role, tokenHash, ts);
+      if (tokenHash) {
+        sessionId = newId('ags');
+        this.db.run(`INSERT INTO agent_sessions(id, task_id, role, name, token_hash, run_id, finding_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, sessionId, id, role, meta.name ?? role, tokenHash, meta.runId ?? null, meta.findingId ?? null, ts);
+      }
     });
+    return sessionId;
   }
 
   /** Add an auxiliary agent token (specialist subagent) without disturbing the primary lead/verifier token. */
-  createAgentSession(taskId: string, role: string, tokenHash: string, name = ''): string {
+  createAgentSession(taskId: string, role: string, tokenHash: string, name = '', meta: { runId?: string | null; findingId?: string | null } = {}): string {
     const id = newId('ags');
-    this.db.run(`INSERT INTO agent_sessions(id, task_id, role, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)`, id, taskId, role, name, tokenHash, nowIso());
+    this.db.run(`INSERT INTO agent_sessions(id, task_id, role, name, token_hash, run_id, finding_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, taskId, role, name, tokenHash, meta.runId ?? null, meta.findingId ?? null, nowIso());
     return id;
   }
 
@@ -388,9 +409,15 @@ export class TaskRepo {
     this.db.run(`UPDATE agent_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, nowIso(), sessionId);
   }
 
-  getAgentSessionByHash(taskId: string, tokenHash: string): { id: string; taskId: string; role: string; name: string } | undefined {
-    const r = this.db.get<{ id: string; task_id: string; role: string; name: string }>(`SELECT id, task_id, role, name FROM agent_sessions WHERE task_id = ? AND token_hash = ? AND revoked_at IS NULL`, taskId, tokenHash);
-    return r ? { id: r.id, taskId: r.task_id, role: r.role, name: r.name } : undefined;
+  getAgentSessionByHash(taskId: string, tokenHash: string): { id: string; taskId: string; role: string; name: string; runId: string | null; findingId: string | null } | undefined {
+    const r = this.db.get<{ id: string; task_id: string; role: string; name: string; run_id: string | null; finding_id: string | null }>(`SELECT id, task_id, role, name, run_id, finding_id FROM agent_sessions WHERE task_id = ? AND token_hash = ? AND revoked_at IS NULL`, taskId, tokenHash);
+    return r ? { id: r.id, taskId: r.task_id, role: r.role, name: r.name, runId: r.run_id ?? null, findingId: r.finding_id ?? null } : undefined;
+  }
+
+  /** Verify a session token belongs to this task/run (used for evidence provenance checks). */
+  getAgentSessionById(id: string): { id: string; taskId: string; role: string; name: string; runId: string | null; findingId: string | null } | undefined {
+    const r = this.db.get<{ id: string; task_id: string; role: string; name: string; run_id: string | null; finding_id: string | null }>(`SELECT id, task_id, role, name, run_id, finding_id FROM agent_sessions WHERE id = ?`, id);
+    return r ? { id: r.id, taskId: r.task_id, role: r.role, name: r.name, runId: r.run_id ?? null, findingId: r.finding_id ?? null } : undefined;
   }
 
   delete(id: string): void {
@@ -465,10 +492,10 @@ export class TaskRepo {
     return rows.map((r) => ({ id: Number(r.id), kind: r.kind, state: safeParse(r.state_json, {}), createdAt: r.created_at }));
   }
 
-  addArtifact(taskId: string, input: { kind: string; role?: string; title: string; contentType?: string; filePath?: string | null; contentText?: string | null; sha256: string; size: number }): TaskArtifact {
+  addArtifact(taskId: string, input: { kind: string; role?: string; title: string; contentType?: string; filePath?: string | null; contentText?: string | null; sha256: string; size: number; agentName?: string; sessionId?: string | null; runId?: string | null }): TaskArtifact {
     const id = newId('art');
     this.db.run(
-      `INSERT INTO task_artifacts(id, task_id, kind, role, title, content_type, file_path, content_text, sha256, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO task_artifacts(id, task_id, kind, role, title, content_type, file_path, content_text, sha256, size, agent_name, session_id, run_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       taskId,
       input.kind,
@@ -479,6 +506,9 @@ export class TaskRepo {
       input.contentText ?? null,
       input.sha256,
       input.size,
+      input.agentName ?? input.role ?? 'assessment',
+      input.sessionId ?? null,
+      input.runId ?? null,
       nowIso(),
     );
     return artifactFromRow(this.getArtifactRow(id)!);

@@ -125,7 +125,7 @@ export default function driftExtension(pi) {
       'Reconnaissance and safe probes',
       'Run built-in reconnaissance and safe probes: dns(host,types?), tls(url,port?), ports(host,ports?), subdomains(domain), fingerprint(url), robots(url), security_headers(url), cors(url,origin?), methods(url), sensitive_paths(url,paths?), crawl(url,max_pages?,depth?), js_analysis(url|urls), openapi(url), graphql(url), jwt_analyze(token), content_discovery(url,paths?), playbook(name: web-recon | api-recon | tls-audit, url, extra_paths?). All network actions are scope-filtered; observations are leads, not confirmed vulnerabilities.',
       Type.Object({
-        action: Type.String({ description: 'dns | tls | ports | subdomains | fingerprint | robots | security_headers | cors | methods | sensitive_paths | playbook' }),
+        action: Type.String({ description: 'dns | tls | ports | subdomains | fingerprint | robots | security_headers | cors | methods | sensitive_paths | crawl | js_analysis | openapi | graphql | jwt_analyze | content_discovery | parameters | auth_surface | api_inventory | playbook' }),
         url: Type.Optional(Type.String()),
         host: Type.Optional(Type.String()),
         domain: Type.Optional(Type.String()),
@@ -139,6 +139,14 @@ export default function driftExtension(pi) {
         timeout_ms: Type.Optional(Type.Number()),
         name: Type.Optional(Type.String({ description: 'Playbook name for action=playbook' })),
         extra_paths: Type.Optional(Type.Array(Type.String())),
+        urls: Type.Optional(Type.Array(Type.String(), { description: 'Script URLs for js_analysis' })),
+        token: Type.Optional(Type.String({ description: 'JWT string for jwt_analyze (offline decode only)' })),
+        max_pages: Type.Optional(Type.Number()),
+        depth: Type.Optional(Type.Number()),
+        limit: Type.Optional(Type.Number()),
+        fetch_source_maps: Type.Optional(Type.Boolean()),
+        include_openapi: Type.Optional(Type.Boolean()),
+        include_graphql: Type.Optional(Type.Boolean()),
       }),
     ),
   );
@@ -176,7 +184,7 @@ export default function driftExtension(pi) {
     makeTool(
       'drift_save_finding',
       'Save candidate finding',
-      'Record a candidate vulnerability with structured evidence. Requires title, category, severity, description, endpoint, reproduction_steps and at least one evidence item (traffic id from drift_http, artifact id from a screenshot, or a note). Saving does NOT confirm the finding: an independent verifier agent will reproduce it later. Do not save speculative scanner output without evidence. Categories: idor, bola, bfla, privilege_escalation, auth, session, oauth, business_logic, xss, sqli, nosqli, command_injection, ssti, xxe, ssrf, csrf, open_redirect, file_upload, path_traversal, lfi, info_disclosure, cors, security_misconfiguration, tls, api, other.',
+      'Record a candidate vulnerability with structured evidence. Requires title, category, severity, description, endpoint, reproduction_steps and at least one machine-verifiable evidence item (traffic id from drift_http/drift_test/recon or artifact id from a browser screenshot/tool output; free-text notes may supplement but cannot replace machine evidence). Saving does NOT confirm the finding: an independent verifier agent will reproduce it later. Do not save speculative scanner output without evidence. Categories: idor, bola, bfla, privilege_escalation, auth, session, oauth, business_logic, xss, sqli, nosqli, command_injection, ssti, xxe, ssrf, csrf, open_redirect, file_upload, path_traversal, lfi, info_disclosure, cors, security_misconfiguration, tls, subdomain_takeover, api, cache_poisoning, cache_deception, request_smuggling, host_header, hpp, prototype_pollution, insecure_deserialization, race_condition, rate_limit, tenant_isolation, mass_assignment, jwt, graphql_authz, webhook, other.',
       Type.Object({
         title: Type.String(),
         category: Type.String(),
@@ -200,10 +208,11 @@ export default function driftExtension(pi) {
     makeTool(
       'drift_update_finding',
       'Update candidate finding',
-      'Update a candidate finding recorded during this assessment (description, impact, remediation, severity, confidence, reproduction_steps, endpoint, method, parameter). You cannot change verification_status or triage status.',
+      'Update a candidate finding recorded during this assessment (description, impact, remediation, severity, confidence, category, reproduction_steps, endpoint, method, parameter). You cannot change verification_status or triage status.',
       Type.Object({
         id: Type.String(),
         title: Type.Optional(Type.String()),
+        category: Type.Optional(Type.String()),
         description: Type.Optional(Type.String()),
         impact: Type.Optional(Type.String()),
         remediation: Type.Optional(Type.String()),
@@ -248,12 +257,16 @@ export default function driftExtension(pi) {
     makeTool(
       'drift_submit_verdict',
       'Submit verification verdict',
-      'Verifier agents only: submit the independent verdict for the finding after attempting reproduction. verdict = confirmed | potential | inconclusive | falsified. Confirmed requires fresh evidence captured by YOU (traffic_ids from your own drift_http calls or artifact_ids you created). reasoning must explain exactly what you executed and observed. Do not trust the original claim without testing it.',
+      'Verifier agents only: submit the independent verdict for the finding after attempting reproduction. verdict = confirmed | potential | inconclusive | falsified. Non-inconclusive verdicts require fresh evidence captured by YOU in this execution session (traffic_ids from your own drift_http/drift_test/recon calls or artifact_ids you created). Confirmed additionally requires negative_control, impact_assessment, security_relevant=true, reproduced!=false and medium/high confidence. reasoning must explain exactly what you executed and observed. Do not trust the original claim without testing it.',
       Type.Object({
         finding_id: Type.String(),
         verdict: Type.String({ description: 'confirmed | potential | inconclusive | falsified' }),
         confidence: Type.String({ description: 'high | medium | low' }),
         reasoning: Type.String(),
+        negative_control: Type.Optional(Type.String({ description: 'Required for confirmed: describe baseline/control request or why a control does not apply (>=10 chars)' })),
+        impact_assessment: Type.Optional(Type.String({ description: 'Realistic security/business impact assessment (>=10 chars)' })),
+        security_relevant: Type.Optional(Type.Boolean({ description: 'Required true for confirmed/potential; whether observed behavior is actually security-relevant' })),
+        reproduced: Type.Optional(Type.Boolean({ description: 'Whether you independently reproduced the claimed behavior' })),
         evidence: Type.Optional(Type.Object({
           notes: Type.Optional(Type.String()),
           traffic_ids: Type.Optional(Type.Array(Type.String())),
@@ -267,12 +280,13 @@ export default function driftExtension(pi) {
     makeTool(
       'drift_submit_retest_verdict',
       'Submit retest verdict',
-      'Retest agents only: submit the retest outcome for the finding after independently attempting reproduction. verdict = still_present | fixed | partial | inconclusive. Non-inconclusive verdicts require fresh evidence captured by YOU (traffic_ids from your own requests or artifact_ids you created). summary and reasoning must describe what you executed and observed, and contrast with the original evidence.',
+      'Retest agents only: submit the retest outcome for the finding after independently attempting reproduction. verdict = still_present | fixed | partial | inconclusive. Non-inconclusive verdicts require fresh evidence captured by YOU in this execution session (traffic_ids/artifact_ids) and comparison notes describing original vs fresh behavior/control. summary and reasoning must describe what you executed and observed.',
       Type.Object({
         finding_id: Type.String(),
         verdict: Type.String({ description: 'still_present | fixed | partial | inconclusive' }),
         summary: Type.String(),
         reasoning: Type.String(),
+        comparison: Type.Optional(Type.String({ description: 'Required for non-inconclusive: contrast original behaviour with fresh retest response/control (>=10 chars)' })),
         evidence: Type.Optional(Type.Object({
           notes: Type.Optional(Type.String()),
           traffic_ids: Type.Optional(Type.Array(Type.String())),
@@ -352,6 +366,81 @@ export default function driftExtension(pi) {
       Type.Object({
         action: Type.Optional(Type.String({ description: 'list (default) | get' })),
         name: Type.Optional(Type.String()),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
+      'drift_test',
+      'Controlled vulnerability testing',
+      'Run deterministic controlled security tests with baseline/negative controls and evidence capture. Actions: diff (baseline vs attack request), xss_scan (parameter reflected-XSS canaries/context), sqli_scan (error/boolean differential), nosqli_scan, ssti_scan (arithmetic evaluation), command_injection (harmless marker), path_traversal (sensitive file signature), open_redirect, cors (credentialed reflection), host_header, cache_probe, hpp, prototype_pollution, ssrf_probe (loopback callback listener or callback_url), authz_matrix (identities x endpoints response/content comparison — BOLA/BFLA), workflow (multi-step stateful business-logic sequence with variable extraction/expectations), race (concurrent burst anomaly). State-changing actions/methods require operator approval. Results are structured observations/leads with traffic IDs; save findings separately with drift_save_finding using those evidence IDs.',
+      Type.Object({
+        action: Type.String({ description: 'diff | xss_scan | sqli_scan | nosqli_scan | ssti_scan | command_injection | path_traversal | open_redirect | cors | host_header | cache_probe | hpp | prototype_pollution | ssrf_probe | authz_matrix | workflow | race' }),
+        url: Type.Optional(Type.String()),
+        method: Type.Optional(Type.String()),
+        parameter: Type.Optional(Type.String()),
+        parameters: Type.Optional(Type.Any()),
+        location: Type.Optional(Type.String({ description: 'query | body | json | header | path' })),
+        headers: Type.Optional(Type.Record(Type.String(), Type.String())),
+        body: Type.Optional(Type.Any()),
+        session: Type.Optional(Type.String()),
+        baseline_value: Type.Optional(Type.String()),
+        attack_value: Type.Optional(Type.String()),
+        baseline_url: Type.Optional(Type.String()),
+        attack_url: Type.Optional(Type.String()),
+        baseline_body: Type.Optional(Type.Any()),
+        attack_body: Type.Optional(Type.Any()),
+        baseline_headers: Type.Optional(Type.Any()),
+        attack_headers: Type.Optional(Type.Any()),
+        baseline_session: Type.Optional(Type.String()),
+        attack_session: Type.Optional(Type.String()),
+        vuln_class: Type.Optional(Type.String()),
+        repeats: Type.Optional(Type.Number()),
+        origins: Type.Optional(Type.Array(Type.String())),
+        callback_url: Type.Optional(Type.String()),
+        identities: Type.Optional(Type.Any({ description: 'authz_matrix: [{name, role?, session?, headers?}]' })),
+        endpoints: Type.Optional(Type.Any({ description: 'authz_matrix: [{method?, path, body?, headers?}]' })),
+        baseline_identity: Type.Optional(Type.String()),
+        expect_denied_for: Type.Optional(Type.Array(Type.String())),
+        steps: Type.Optional(Type.Any({ description: 'workflow: [{name, method, url, headers?, body?, session?, expect_status?, extract?}] — supports {{var}} interpolation' })),
+        variables: Type.Optional(Type.Any()),
+        request: Type.Optional(Type.Any({ description: 'race: {method, url, headers?, body?, session?}' })),
+        count: Type.Optional(Type.Number()),
+        expected_success: Type.Optional(Type.Number()),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
+      'drift_coverage',
+      'Testing coverage ledger',
+      'Track and inspect testing coverage per endpoint/method/vulnerability class/identity. action=summary (default) shows counts and gaps; action=list shows cells; action=gaps lists endpoints missing expected classes; action=record (assessment/specialist) records a tested/negative/candidate/blocked cell with optional evidence_traffic_ids. Use this to avoid duplicate testing and ensure all surfaces are covered before drift_finish.',
+      Type.Object({
+        action: Type.Optional(Type.String({ description: 'summary (default) | list | gaps | record' })),
+        endpoint: Type.Optional(Type.String()),
+        method: Type.Optional(Type.String()),
+        vuln_class: Type.Optional(Type.String()),
+        identity: Type.Optional(Type.String()),
+        status: Type.Optional(Type.String()),
+        result: Type.Optional(Type.String()),
+        notes: Type.Optional(Type.String()),
+        evidence_traffic_ids: Type.Optional(Type.Array(Type.String())),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
+      'drift_tool',
+      'External security tool adapters',
+      'Run confined external security tool adapters through the scope-enforcing gateway. action=list/status shows adapters, availability, versions, capabilities and allowed input keys; action=run executes a configured adapter (nuclei, httpx, subfinder, katana, naabu, dnsx, ffuf, semgrep, zap) with fixed safe argv, no shell, isolated workspace, timeouts/cancellation, scope validation/post-filtering, raw output artifact and structured JSON parsing. Pass tool name and args object with tool-specific inputs (see action=list). External scanner findings are leads requiring independent validation; cite artifact_id for raw output.',
+      Type.Object({
+        action: Type.Optional(Type.String({ description: 'list | status | run' })),
+        tool: Type.Optional(Type.String()),
+        args: Type.Optional(Type.Any({ description: 'Adapter-specific input object (see allowedInputKeys from action=list)' })),
+        probe: Type.Optional(Type.Boolean({ description: 'For action=list: probe versions' })),
       }),
     ),
   );

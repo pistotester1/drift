@@ -3,7 +3,7 @@
  * No Node-only imports here: this file is bundled into the browser app.
  */
 
-export const VERSION = '2.0.0';
+export const VERSION = '3.0.0';
 
 export const TASK_STATUSES = [
   'queued',
@@ -50,7 +50,7 @@ export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
 export const FINDING_STATUSES = ['new', 'triaged', 'accepted', 'fixed', 'duplicate', 'false_positive', 'wontfix'] as const;
 export type FindingStatus = (typeof FINDING_STATUSES)[number];
 
-export const RETEST_STATES = ['none', 'requested', 'running', 'still_present', 'fixed', 'partial', 'inconclusive'] as const;
+export const RETEST_STATES = ['none', 'requested', 'running', 'paused', 'still_present', 'fixed', 'partial', 'inconclusive'] as const;
 export type RetestState = (typeof RETEST_STATES)[number];
 
 export const RETEST_VERDICTS = ['still_present', 'fixed', 'partial', 'inconclusive'] as const;
@@ -89,6 +89,20 @@ export const FINDING_CATEGORIES = [
   'tls',
   'subdomain_takeover',
   'api',
+  'cache_poisoning',
+  'cache_deception',
+  'request_smuggling',
+  'host_header',
+  'hpp',
+  'prototype_pollution',
+  'insecure_deserialization',
+  'race_condition',
+  'rate_limit',
+  'tenant_isolation',
+  'mass_assignment',
+  'jwt',
+  'graphql_authz',
+  'webhook',
   'other',
 ] as const;
 export type FindingCategory = (typeof FINDING_CATEGORIES)[number];
@@ -116,6 +130,33 @@ export interface ModelInfo {
   reasoning?: boolean;
   input?: ('text' | 'image')[];
   source?: string;
+  tags?: string[];
+  supportedEndpoints?: string[];
+  /** USD per 1M tokens. null/undefined means pricing was not provided by the provider/catalogue. */
+  pricing?: ModelPricing | null;
+  /** True only when the provider/catalogue explicitly marks this model as free. */
+  free?: boolean;
+}
+
+export interface ModelPricing {
+  input: number;
+  output: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  source?: 'provider' | 'configured' | 'inferred-free';
+}
+
+export interface ResourceLimits {
+  maxRequestsPerTask: number;
+  maxRequestsPerHost: number;
+  maxConcurrentPerHost: number;
+  requestsPerSecond: number;
+  burstRequests: number;
+  maxResponseBytes: number;
+  maxDecompressedBytes: number;
+  maxToolCalls: number;
+  maxExternalToolRuns: number;
+  externalToolTimeoutSeconds: number;
 }
 
 export interface ProviderPublic {
@@ -196,6 +237,7 @@ export interface AppSettings {
   stopGraceSeconds: number;
   browserEnabled: boolean;
   defaultAllowStateChanges: boolean;
+  limits: ResourceLimits;
 }
 
 export interface Task {
@@ -230,7 +272,10 @@ export interface Task {
   turns: number;
   tokensIn: number;
   tokensOut: number;
+  tokensCacheRead?: number;
+  tokensCacheWrite?: number;
   cost: number;
+  costBasis?: 'reported' | 'estimated' | 'free' | 'unknown';
   sessionFile: string | null;
   agentRole: string;
   finishCalled: boolean;
@@ -276,6 +321,10 @@ export interface HttpTraffic {
   durationMs: number;
   error: string | null;
   ts: string;
+  agentName?: string;
+  sessionId?: string | null;
+  runId?: string | null;
+  toolName?: string;
 }
 
 export interface TaskArtifact {
@@ -287,6 +336,10 @@ export interface TaskArtifact {
   sha256: string;
   size: number;
   url?: string;
+  role?: string;
+  agentName?: string;
+  sessionId?: string | null;
+  runId?: string | null;
   createdAt: string;
 }
 
@@ -303,7 +356,18 @@ export interface FindingEvidence {
   sha256: string;
   size: number;
   createdAt: string;
+  provenance?: EvidenceProvenance;
   traffic?: HttpTraffic | null;
+}
+
+export interface EvidenceProvenance {
+  producerRole?: string;
+  agentName?: string;
+  sessionId?: string | null;
+  runId?: string | null;
+  toolName?: string;
+  capturedAt?: string;
+  source?: string;
 }
 
 export interface Finding {
@@ -386,6 +450,7 @@ export interface Approval {
   action: string;
   reason: string;
   details: Record<string, unknown> | null;
+  risk?: { score: number; level: 'low' | 'medium' | 'high'; reasons: string[] };
   status: 'pending' | 'approved' | 'denied';
   decisionNote: string;
   createdAt: string;
@@ -472,6 +537,102 @@ export interface WebhookPublic {
   lastTriggeredAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export type RunKind = 'assessment' | 'specialist' | 'verifier' | 'retest';
+export type RunStatus = 'running' | 'completed' | 'failed' | 'aborted' | 'limited';
+
+export interface TaskRun {
+  id: string;
+  taskId: string;
+  role: RunKind;
+  agentName: string;
+  specialistType: string;
+  findingId: string | null;
+  providerId: string | null;
+  model: string;
+  status: RunStatus;
+  startedAt: string;
+  endedAt: string | null;
+  turns: number;
+  tokensIn: number;
+  tokensOut: number;
+  tokensCacheRead: number;
+  tokensCacheWrite: number;
+  cost: number;
+  costBasis: 'reported' | 'estimated' | 'free' | 'unknown';
+  error: string;
+  metadata: Record<string, unknown>;
+}
+
+export type CoverageStatus = 'planned' | 'testing' | 'tested' | 'negative' | 'candidate' | 'verified' | 'falsified' | 'blocked' | 'skipped';
+
+export interface CoverageEntry {
+  id: string;
+  taskId: string;
+  runId: string | null;
+  endpoint: string;
+  method: string;
+  vulnClass: string;
+  identity: string;
+  status: CoverageStatus;
+  result: string;
+  notes: string;
+  evidenceTrafficIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CoverageSummary {
+  total: number;
+  byStatus: Record<string, number>;
+  byClass: Record<string, number>;
+  byEndpoint: Array<{ endpoint: string; method: string; classes: string[]; statuses: string[] }>;
+  gaps: Array<{ endpoint: string; method: string; missingClasses: string[] }>;
+}
+
+export interface ToolExecution {
+  id: string;
+  taskId: string;
+  toolName: string;
+  action: string;
+  command: string[];
+  status: 'running' | 'completed' | 'failed' | 'timeout' | 'canceled' | 'blocked';
+  exitCode: number | null;
+  startedAt: string;
+  endedAt: string | null;
+  durationMs: number;
+  error: string;
+  output: Record<string, unknown> | null;
+  artifactId: string | null;
+  createdByRole: string;
+  agentName: string;
+  runId: string | null;
+}
+
+export interface EvidenceManifest {
+  id: string;
+  taskId: string;
+  projectId: string;
+  seq: number;
+  digest: string;
+  previousDigest: string | null;
+  algorithm: string;
+  signature: string;
+  createdBy: string;
+  createdAt: string;
+  payload?: Record<string, unknown>;
+}
+
+export interface ResourceStats {
+  taskId?: string;
+  requests: number;
+  toolCalls: number;
+  externalToolRuns: number;
+  activeRequests: number;
+  byHost: Record<string, { requests: number; active: number }>;
+  limits: ResourceLimits;
+  process?: { rssBytes: number; heapUsedBytes: number; uptimeSeconds: number };
 }
 
 export interface DashboardSummary {

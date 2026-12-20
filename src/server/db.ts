@@ -65,6 +65,20 @@ export class Database {
     }
   }
 
+  columnNames(table: string): string[] {
+    try {
+      return this.all<{ name: string }>(`PRAGMA table_info(${table})`).map((r) => String(r.name));
+    } catch {
+      return [];
+    }
+  }
+
+  ensureColumn(table: string, column: string, definition: string): void {
+    if (!this.columnNames(table).includes(column)) {
+      this.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+    }
+  }
+
   migrate(): void {
     this.exec(`
       CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -378,6 +392,19 @@ export class Database {
       );
       CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id, type);
 
+      CREATE TABLE IF NOT EXISTS asset_edges (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        from_asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+        to_asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+        relation TEXT NOT NULL,
+        task_id TEXT,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        UNIQUE(project_id, from_asset_id, to_asset_id, relation)
+      );
+      CREATE INDEX IF NOT EXISTS idx_asset_edges_project ON asset_edges(project_id, relation);
+
       CREATE TABLE IF NOT EXISTS task_plan_items (
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -406,7 +433,99 @@ export class Database {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS task_runs (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        role TEXT NOT NULL,
+        agent_name TEXT NOT NULL DEFAULT '',
+        specialist_type TEXT NOT NULL DEFAULT '',
+        finding_id TEXT,
+        provider_id TEXT,
+        model TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'running',
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        turns INTEGER NOT NULL DEFAULT 0,
+        tokens_in INTEGER NOT NULL DEFAULT 0,
+        tokens_out INTEGER NOT NULL DEFAULT 0,
+        tokens_cache_read INTEGER NOT NULL DEFAULT 0,
+        tokens_cache_write INTEGER NOT NULL DEFAULT 0,
+        cost REAL NOT NULL DEFAULT 0,
+        cost_basis TEXT NOT NULL DEFAULT 'unknown',
+        error TEXT NOT NULL DEFAULT '',
+        metadata_json TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_runs_task ON task_runs(task_id, started_at);
+
+      CREATE TABLE IF NOT EXISTS test_coverage (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        run_id TEXT,
+        endpoint TEXT NOT NULL,
+        method TEXT NOT NULL DEFAULT 'GET',
+        vuln_class TEXT NOT NULL DEFAULT 'general',
+        identity TEXT NOT NULL DEFAULT 'default',
+        status TEXT NOT NULL DEFAULT 'tested',
+        result TEXT NOT NULL DEFAULT 'observed',
+        notes TEXT NOT NULL DEFAULT '',
+        evidence_traffic_ids_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(task_id, endpoint, method, vuln_class, identity)
+      );
+      CREATE INDEX IF NOT EXISTS idx_coverage_task ON test_coverage(task_id, updated_at);
+
+      CREATE TABLE IF NOT EXISTS tool_executions (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        tool_name TEXT NOT NULL,
+        action TEXT NOT NULL DEFAULT '',
+        command_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'running',
+        exit_code INTEGER,
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        error TEXT NOT NULL DEFAULT '',
+        output_json TEXT,
+        artifact_id TEXT,
+        created_by_role TEXT NOT NULL DEFAULT '',
+        agent_name TEXT NOT NULL DEFAULT '',
+        run_id TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_tool_exec_task ON tool_executions(task_id, started_at);
+
+      CREATE TABLE IF NOT EXISTS evidence_manifests (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        digest TEXT NOT NULL,
+        previous_digest TEXT,
+        algorithm TEXT NOT NULL DEFAULT 'sha256',
+        signature TEXT NOT NULL,
+        created_by TEXT NOT NULL DEFAULT 'operator',
+        created_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        UNIQUE(task_id, seq)
+      );
+      CREATE INDEX IF NOT EXISTS idx_manifests_task ON evidence_manifests(task_id, seq);
     `);
-    this.exec(`INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '2');`);
+    // v3 additive migrations (idempotent for existing v2 databases).
+    this.ensureColumn('http_traffic', 'agent_name', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('http_traffic', 'session_id', 'TEXT');
+    this.ensureColumn('http_traffic', 'run_id', 'TEXT');
+    this.ensureColumn('http_traffic', 'tool_name', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('task_artifacts', 'agent_name', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('task_artifacts', 'session_id', 'TEXT');
+    this.ensureColumn('task_artifacts', 'run_id', 'TEXT');
+    this.ensureColumn('finding_evidence', 'provenance_json', "TEXT NOT NULL DEFAULT '{}'");
+    this.ensureColumn('tasks', 'tokens_cache_read', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('tasks', 'tokens_cache_write', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('tasks', 'cost_basis', "TEXT NOT NULL DEFAULT 'unknown'");
+    this.ensureColumn('agent_sessions', 'run_id', 'TEXT');
+    this.ensureColumn('agent_sessions', 'finding_id', 'TEXT');
+    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '3') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
   }
 }

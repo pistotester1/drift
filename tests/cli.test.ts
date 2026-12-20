@@ -305,7 +305,7 @@ test('CLI v2: catalog, assets, knowledge CRUD, plan management, integrations, sy
 
   // Agent / tool / skill catalog views.
   const agents = await cliJson(['agents']);
-  assert.equal(agents.catalog.specialists.length, 6);
+  assert.equal(agents.catalog.specialists.length, 8);
   assert.equal(agents.settings.agentRoles.verifier.model, 'mock-sonnet');
   const tools = await cliJson(['tools']);
   assert.ok(tools.catalog.tools.length >= 17);
@@ -421,7 +421,7 @@ test('CLI v2: catalog, assets, knowledge CRUD, plan management, integrations, sy
 
   // Detailed system health (may exit non-zero if a real check fails such as low disk).
   const health = await cliJson(['system', 'health'], { expectFail: true });
-  assert.equal(health.version, '2.0.0');
+  assert.equal(health.version, '3.0.0');
   assert.equal(health.checks.find((c: any) => c.id === 'database').status, 'ok');
   assert.ok(health.checks.some((c: any) => c.id === 'storage'));
   assert.ok(health.counts.assets >= 1);

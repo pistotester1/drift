@@ -3,6 +3,9 @@ import path from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
 import { newId, sha256 } from '../crypto.js';
 import type { TaskRepo } from '../repositories/tasks.js';
+import type { TrafficRepo } from '../repositories/traffic.js';
+import type { ResourceGovernor } from '../services/governor.js';
+import { BrowserEgressProxy } from './browser-proxy.js';
 import type { ScopeEngine } from '../scope.js';
 import type { TaskArtifact } from '../../shared/types.js';
 
@@ -68,6 +71,16 @@ interface Session {
   blocked: Array<{ url: string; reason: string; ts: string }>;
   extraHeaders: Record<string, string>;
   closing?: boolean;
+  proxy?: BrowserEgressProxy;
+  onBlocked?: (url: string, reason: string) => void;
+  sandboxDisabled: boolean;
+}
+
+export interface BrowserHooks {
+  onBlocked?: (url: string, reason: string) => void;
+  agentName?: string;
+  sessionId?: string | null;
+  runId?: string | null;
 }
 
 export interface BrowserResult {
@@ -86,10 +99,20 @@ export class BrowserManager {
     private readonly tasks: TaskRepo,
     private readonly evidenceDir: string,
     private readonly enabled: () => boolean,
+    private readonly traffic?: TrafficRepo,
+    private readonly governor?: ResourceGovernor,
   ) {}
 
-  status(): { available: boolean; executable: string | null; enabled: boolean } {
-    return { available: Boolean(findBrowserExecutable()), executable: findBrowserExecutable(), enabled: this.enabled() };
+  private lastSandboxDisabled = false;
+
+  status(): { available: boolean; executable: string | null; enabled: boolean; sandboxDisabled: boolean; tlsVerificationDisabled: boolean } {
+    return {
+      available: Boolean(findBrowserExecutable()),
+      executable: findBrowserExecutable(),
+      enabled: this.enabled(),
+      sandboxDisabled: this.lastSandboxDisabled,
+      tlsVerificationDisabled: process.env.DRIFT_BROWSER_IGNORE_TLS === '1',
+    };
   }
 
   private key(taskId: string, role: string): string {
@@ -97,27 +120,102 @@ export class BrowserManager {
   }
 
   private profileDirFor(taskId: string, role: string): string {
-    const safeRole = ['assessment', 'verifier', 'retest', 'specialist'].includes(role) ? role : 'assessment';
+    // Preserve full role provenance (e.g. specialist:web, verifier-<run>) in a filesystem-safe segment so
+    // specialists never share cookies/storage with the lead or with each other.
+    const safeRole = String(role || 'assessment').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80) || 'assessment';
     return path.join(this.profileDir, taskId, safeRole);
   }
 
-  private async getSession(taskId: string, role: string, scope: ScopeEngine, onBlocked?: (url: string, reason: string) => void): Promise<Session> {
+  private async getSession(taskId: string, role: string, scope: ScopeEngine, hooks: BrowserHooks = {}): Promise<Session> {
     const key = this.key(taskId, role);
     const existing = this.sessions.get(key);
-    if (existing) return existing;
+    if (existing) {
+      existing.onBlocked = hooks.onBlocked;
+      return existing;
+    }
     const exe = findBrowserExecutable();
     if (!exe) throw new Error('No Chromium/Chrome/Edge browser found. Install one or set DRIFT_BROWSER_PATH.');
     const userDataDir = this.profileDirFor(taskId, role);
     fs.mkdirSync(userDataDir, { recursive: true });
     const headless = process.env.DRIFT_BROWSER_HEADED !== '1';
-    const context = await chromium.launchPersistentContext(userDataDir, {
+    const proxy = new BrowserEgressProxy({
+      taskId,
+      role,
+      scope,
+      traffic: this.traffic,
+      governor: this.governor,
+      agentName: hooks.agentName ?? role,
+      sessionId: hooks.sessionId ?? null,
+      runId: hooks.runId ?? null,
+      onBlocked: (url, reason) => { this.sessions.get(key)?.onBlocked?.(url, reason); },
+    });
+    const proxyPort = await proxy.start();
+    const baseArgs = [
+      '--disable-dev-shm-usage',
+      '--disable-gpu',
+      '--disable-background-networking',
+      '--disable-component-update',
+      '--disable-sync',
+      '--mute-audio',
+      '--no-first-run',
+      '--metrics-recording-only',
+      '--disable-features=Translate,MediaRouter',
+      `--proxy-server=http://127.0.0.1:${proxyPort}`,
+      // '-' disables Chromium's implicit bypass for loopback so even local targets traverse the scope-checking proxy.
+      '--proxy-bypass-list=<-loopback>',
+    ];
+    const ignoreTls = process.env.DRIFT_BROWSER_IGNORE_TLS === '1';
+    const launch = async (args: string[]) => chromium.launchPersistentContext(userDataDir, {
       executablePath: exe,
       headless,
-      ignoreHTTPSErrors: true,
+      ignoreHTTPSErrors: ignoreTls,
       viewport: { width: 1366, height: 900 },
-      args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-background-networking'],
+      serviceWorkers: 'block',
+      args,
     });
-    const session: Session = { context, blocked: [], extraHeaders: {} };
+    let context: BrowserContext;
+    let sandboxDisabled = false;
+    try {
+      // Prefer Chromium's OS sandbox when the host permits it; fall back only on sandbox startup failure (recorded).
+      context = await launch(baseArgs);
+    } catch (err) {
+      const msg = (err as Error).message;
+      if (!/sandbox|zygote|setuid|SUID|namespace/i.test(msg)) {
+        await proxy.close().catch(() => undefined);
+        throw err;
+      }
+      if (process.env.DRIFT_BROWSER_NO_SANDBOX === '0') {
+        await proxy.close().catch(() => undefined);
+        throw new Error(`Chromium sandbox could not start and DRIFT_BROWSER_NO_SANDBOX=0: ${msg.split('\n')[0]}`);
+      }
+      sandboxDisabled = true;
+      this.lastSandboxDisabled = true;
+      try {
+        context = await launch([...baseArgs, '--no-sandbox']);
+      } catch (retryErr) {
+        await proxy.close().catch(() => undefined);
+        throw retryErr;
+      }
+    }
+    // Defense in depth: Playwright's serviceWorkers:'block' plus an init-script deny and proxy-level
+    // Service-Worker script rejection prevent registration and scope bypass.
+    await context.addInitScript(() => {
+      try {
+        const sw = (navigator as unknown as { serviceWorker?: { register?: unknown } }).serviceWorker;
+        if (!sw) return;
+        const reject = () => Promise.reject(new DOMException('Service workers are blocked by DRIFT browser policy', 'SecurityError'));
+        try { Object.defineProperty(sw, 'register', { value: reject, configurable: true }); } catch { /* ignore */ }
+        try {
+          const proto = (globalThis as unknown as { ServiceWorkerContainer?: { prototype: { register?: unknown } } }).ServiceWorkerContainer?.prototype;
+          if (proto) Object.defineProperty(proto, 'register', { value: reject, configurable: true });
+        } catch { /* ignore */ }
+      } catch { /* ignore */ }
+    }).catch(() => undefined);
+    const session: Session = { context, blocked: [], extraHeaders: {}, proxy, onBlocked: hooks.onBlocked, sandboxDisabled };
+    context.on('close', () => {
+      if (this.sessions.get(key) === session) this.sessions.delete(key);
+      void proxy.close().catch(() => undefined);
+    });
     await context.route('**/*', async (route) => {
       const reqUrl = route.request().url();
       if (/^(data|blob|about|chrome-error):/i.test(reqUrl)) {
@@ -126,8 +224,8 @@ export class BrowserManager {
       }
       const check = await scope.checkUrl(reqUrl);
       if (!check.allowed) {
-        session.blocked.push({ url: reqUrl, reason: check.reason, ts: new Date().toISOString() });
-        onBlocked?.(reqUrl, check.reason);
+        if (session.blocked.length < 200) session.blocked.push({ url: reqUrl, reason: check.reason, ts: new Date().toISOString() });
+        session.onBlocked?.(reqUrl, check.reason);
         await route.abort('blockedbyclient').catch(() => {});
         return;
       }
@@ -137,12 +235,26 @@ export class BrowserManager {
     return session;
   }
 
-  private activePage(session: Session): Page {
+  private async ensurePage(session: Session): Promise<Page> {
     const pages = session.context.pages();
-    return pages.length ? pages[pages.length - 1] : null as unknown as Page;
+    if (pages.length) return pages[pages.length - 1];
+    const page = await session.context.newPage();
+    await page.goto('about:blank').catch(() => undefined);
+    return page;
   }
 
-  async execute(taskId: string, role: string, scope: ScopeEngine, params: Record<string, unknown>, hooks: { onBlocked?: (url: string, reason: string) => void } = {}): Promise<BrowserResult> {
+  private async checkFinalUrl(session: Session, page: Page, scope: ScopeEngine, action: string, headers: boolean): Promise<BrowserResult | null> {
+    const url = page.url();
+    if (!url || url === 'about:blank') return null;
+    const check = await scope.checkUrl(url);
+    if (!check.allowed) {
+      session.onBlocked?.(url, check.reason);
+      return { ok: false, action, error: headers ? `Scope violation after ${action}: ${check.reason}` : `Scope violation: ${check.reason}`, data: { url, blocked: session.blocked.slice(-5) } };
+    }
+    return null;
+  }
+
+  async execute(taskId: string, role: string, scope: ScopeEngine, params: Record<string, unknown>, hooks: BrowserHooks = {}): Promise<BrowserResult> {
     if (!this.enabled()) return { ok: false, action: String(params.action ?? ''), error: 'Browser tools are disabled in settings.' };
     const action = String(params.action ?? '').trim();
     try {
@@ -150,19 +262,18 @@ export class BrowserManager {
         await this.closeRole(taskId, role);
         return { ok: true, action, data: { closed: true } };
       }
-      const session = await this.getSession(taskId, role, scope, hooks.onBlocked);
-      let page = this.activePage(session);
-      if (!page) {
-        page = await session.context.newPage();
-        await page.goto('about:blank').catch(() => {});
-      }
+      const session = await this.getSession(taskId, role, scope, hooks);
+      let page = await this.ensurePage(session);
       const timeout = Math.min(Math.max(Number(params.timeout_ms ?? 20000) || 20000, 1000), 60000);
       switch (action) {
         case 'navigate': {
           const url = String(params.url ?? '');
           if (!url) throw new Error('url is required');
           const check = await scope.checkUrl(url);
-          if (!check.allowed) return { ok: false, action, error: `Scope violation: ${check.reason}` };
+          if (!check.allowed) {
+            session.onBlocked?.(url, check.reason);
+            return { ok: false, action, error: `Scope violation: ${check.reason}` };
+          }
           let response;
           try {
             response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
@@ -247,10 +358,10 @@ export class BrowserManager {
           } catch {
             /* ignore */
           }
-          page = this.activePage(session);
+          page = await this.ensurePage(session);
+          const blockedAfter = await this.checkFinalUrl(session, page, scope, 'click', true);
+          if (blockedAfter) return blockedAfter;
           const url = page.url();
-          const check = await scope.checkUrl(url);
-          if (!check.allowed) return { ok: false, action, error: `Scope violation after click: ${check.reason}`, data: { url, blocked: session.blocked.slice(-5) } };
           return { ok: true, action, data: { url, title: await page.title().catch(() => ''), blockedRequests: session.blocked.slice(-5), note: 'A click may have triggered a state change. Inspect the snapshot.' } };
         }
         case 'fill': {
@@ -265,19 +376,26 @@ export class BrowserManager {
           if (selector) await page.press(selector, key, { timeout });
           else await page.keyboard.press(key);
           await page.waitForTimeout(400);
-          page = this.activePage(session);
+          try { await page.waitForLoadState('domcontentloaded', { timeout: 2500 }); } catch { /* best effort */ }
+          page = await this.ensurePage(session);
+          const blockedAfter = await this.checkFinalUrl(session, page, scope, 'press', true);
+          if (blockedAfter) return blockedAfter;
           return { ok: true, action, data: { url: page.url(), title: await page.title().catch(() => '') } };
         }
         case 'evaluate_js': {
           const script = String(params.script ?? '');
           if (!script) throw new Error('script is required');
-          const result = await page.evaluate((code) => {
-            // eslint-disable-next-line no-eval
-            const value = (0, eval)(code);
+          const result = await page.evaluate(async (code) => {
             try {
-              return JSON.parse(JSON.stringify(value));
-            } catch {
-              return String(value);
+              // eslint-disable-next-line no-eval
+              const value = await (0, eval)(code);
+              try {
+                return JSON.parse(JSON.stringify(value));
+              } catch {
+                return String(value);
+              }
+            } catch (err) {
+              return { __error: (err as Error).message };
             }
           }, script).catch((err) => ({ __error: (err as Error).message }));
           const text = JSON.stringify(result);
@@ -292,6 +410,9 @@ export class BrowserManager {
           const artifact = this.tasks.addArtifact(taskId, {
             kind: 'screenshot',
             role,
+            agentName: hooks.agentName ?? role,
+            sessionId: hooks.sessionId ?? null,
+            runId: hooks.runId ?? null,
             title: String(params.title ?? `Screenshot — ${await page.title().catch(() => page.url())}`).slice(0, 200),
             contentType: 'image/png',
             filePath: file,
@@ -324,10 +445,15 @@ export class BrowserManager {
         }
         case 'back': {
           await page.goBack({ timeout, waitUntil: 'domcontentloaded' }).catch(() => null);
+          page = await this.ensurePage(session);
+          const blockedBack = await this.checkFinalUrl(session, page, scope, 'back', true);
+          if (blockedBack) return blockedBack;
           return { ok: true, action, data: { url: page.url(), title: await page.title().catch(() => '') } };
         }
         case 'reload': {
           await page.reload({ timeout, waitUntil: 'domcontentloaded' });
+          const blockedReload = await this.checkFinalUrl(session, page, scope, 'reload', true);
+          if (blockedReload) return blockedReload;
           return { ok: true, action, data: { url: page.url(), title: await page.title().catch(() => '') } };
         }
         case 'wait': {
@@ -348,7 +474,7 @@ export class BrowserManager {
   }
 
   recentBlocked(taskId: string, role: string): Array<{ url: string; reason: string; ts: string }> {
-    return this.sessions.get(this.key(taskId, role))?.blocked.slice(-20) ?? [];
+    return this.sessions.get(this.key(taskId, role))?.blocked.slice(-50) ?? [];
   }
 
   /** Close one role's browser session. Verifier profiles are deleted for independence; other roles keep their profile on disk. */
@@ -362,6 +488,7 @@ export class BrowserManager {
       } catch {
         /* ignore */
       }
+      await s.proxy?.close().catch(() => undefined);
     }
     const wipe = opts.wipeProfile ?? role === 'verifier';
     if (wipe) {
@@ -373,9 +500,17 @@ export class BrowserManager {
     }
   }
 
+  /** Close every browser role belonging to a task, including specialists, and optionally wipe all profiles. */
   async closeTask(taskId: string, opts: { wipeProfiles?: boolean } = {}): Promise<void> {
-    for (const role of ['assessment', 'retest', 'verifier']) {
-      await this.closeRole(taskId, role, { wipeProfile: opts.wipeProfiles ? true : role === 'verifier' });
+    const keys = [...this.sessions.keys()].filter((k) => k.startsWith(`${taskId}:`));
+    const roles = new Set<string>(keys.map((k) => k.slice(taskId.length + 1)));
+    for (const r of ['assessment', 'retest', 'verifier']) roles.add(r);
+    for (const role of roles) {
+      const wipe = opts.wipeProfiles ? true : role === 'verifier' || role.startsWith('specialist');
+      await this.closeRole(taskId, role, { wipeProfile: wipe });
+    }
+    if (opts.wipeProfiles) {
+      try { fs.rmSync(path.join(this.profileDir, taskId), { recursive: true, force: true }); } catch { /* ignore */ }
     }
   }
 
@@ -383,7 +518,9 @@ export class BrowserManager {
     const keys = [...this.sessions.keys()];
     await Promise.allSettled(
       keys.map(async (key) => {
-        const [taskId, role] = key.split(':');
+        const idx = key.indexOf(':');
+        const taskId = key.slice(0, idx);
+        const role = key.slice(idx + 1);
         await this.closeRole(taskId, role);
       }),
     );

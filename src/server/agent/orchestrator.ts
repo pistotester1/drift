@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { CreateTaskInput, Finding, Project, Retest, ScopeEntry, Task, TaskEvent, TaskPhase, TaskProfile, ThinkingLevel } from '../../shared/types.js';
-import { TASK_PROFILES, TASK_STATUSES, TERMINAL_TASK_STATUSES } from '../../shared/types.js';
+import type { CreateTaskInput, Finding, Project, Retest, RunStatus, ScopeEntry, Task, TaskEvent, TaskPhase, TaskProfile, ThinkingLevel } from '../../shared/types.js';
+import { TASK_PROFILES, TASK_STATUSES, TERMINAL_TASK_STATUSES, THINKING_LEVELS } from '../../shared/types.js';
 import { RuntimePaths } from '../config.js';
 import { EventBus } from '../events.js';
 import { HttpError } from '../repositories/approvals.js';
@@ -21,6 +21,9 @@ import { buildInitialUserPrompt, buildResumeUserPrompt, buildRetestResumePrompt,
 import { listSkills, SPECIALISTS } from '../catalog.js';
 import type { KnowledgeRepo } from '../repositories/knowledge.js';
 import type { PlanRepo } from '../repositories/plans.js';
+import type { RunRepo } from '../repositories/runs.js';
+import type { CoverageRepo } from '../repositories/coverage.js';
+import type { ResourceGovernor } from '../services/governor.js';
 import type { AgentSessionInfo, DelegateResult } from '../tools/gateway.js';
 
 export interface OrchestratorDeps {
@@ -41,6 +44,10 @@ export interface OrchestratorDeps {
   browser: BrowserManager;
   bus: EventBus;
   audit: AuditRepo;
+  coverage: CoverageRepo;
+  governor: ResourceGovernor;
+  runs: RunRepo;
+  clearHttpState?: (taskId: string) => void;
 }
 
 interface SettleInfo {
@@ -80,6 +87,18 @@ interface ActiveRun {
   sessionId?: string;
   turnLimit?: number;
   specialistType?: string;
+  runDbId: string;
+  agentName: string;
+  modelPricing?: { input: number; output: number; cacheRead?: number; cacheWrite?: number } | null;
+  modelFree: boolean;
+  settleInfo?: SettleInfo;
+  finalStatus?: RunStatus;
+  runTokensIn: number;
+  runTokensOut: number;
+  runTokensCacheRead: number;
+  runTokensCacheWrite: number;
+  runCost: number;
+  runCostBasis: 'reported' | 'estimated' | 'free' | 'unknown';
 }
 
 function delay(ms: number): Promise<void> {
@@ -236,11 +255,27 @@ export class Orchestrator {
     if (run.auxiliary) {
       if (run.sessionId) this.deps.tasks.revokeAgentSession(run.sessionId);
       if (run.auxKey) this.subRuns.delete(run.auxKey);
-      return;
+    } else {
+      const auth = this.deps.tasks.getAgentAuth(run.taskId);
+      if (auth && auth.tokenHash === run.tokenHash) this.deps.tasks.setAgentAuth(run.taskId, null, '');
+      if (this.runs.get(run.taskId) === run) this.runs.delete(run.taskId);
     }
-    const auth = this.deps.tasks.getAgentAuth(run.taskId);
-    if (auth && auth.tokenHash === run.tokenHash) this.deps.tasks.setAgentAuth(run.taskId, null, '');
-    if (this.runs.get(run.taskId) === run) this.runs.delete(run.taskId);
+    try {
+      const task = this.deps.tasks.get(run.taskId);
+      let status: RunStatus = run.finalStatus ?? 'completed';
+      if (!run.finalStatus) {
+        if (run.settleInfo?.crashed) status = 'failed';
+        else if (run.limitExceeded || run.timeoutExceeded) status = 'limited';
+        else if (run.settleInfo?.aborted || (task && ['paused', 'canceled', 'stopped', 'stopping'].includes(task.status))) status = 'aborted';
+      }
+      const err = run.settleInfo?.error || run.limitExceeded || run.timeoutExceeded || '';
+      this.deps.runs.finalize(run.runDbId, status, err);
+      if (task && (run.auxiliary || run.role === 'specialist')) {
+        // Specialist usage is included in task token/cost aggregates, but turn count stays lead-owned.
+      }
+    } catch {
+      /* run ledger is best effort */
+    }
   }
 
   private auxRunsForTask(taskId: string): ActiveRun[] {
@@ -276,6 +311,7 @@ export class Orchestrator {
   /** Called once at server start: no agents are running yet, so active tasks become paused and resumable. */
   recoverAfterRestart(): number {
     let recovered = 0;
+    try { this.deps.runs.markInterrupted(); } catch { /* best effort */ }
     const active = this.deps.tasks.list({ status: 'running,waiting_approval,stopping', limit: 500 });
     for (const task of active) {
       this.deps.approvals.cancelPendingForTask(task.id, 'Interrupted by server restart');
@@ -403,7 +439,10 @@ export class Orchestrator {
     if (input.verifierProviderId) this.deps.providers.resolveRow(input.verifierProviderId);
     const maxTurns = clampInt(input.maxTurns, 1, 500, settings.defaultMaxTurns);
     const timeoutSeconds = clampInt(input.timeoutSeconds, 30, 86400, settings.defaultTimeoutSeconds);
-    const thinking = (input.thinking ?? 'medium') as ThinkingLevel;
+    const thinkingInput = input.thinking ?? settings.agentRoles.assessment.thinking ?? 'medium';
+    if (!(THINKING_LEVELS as readonly string[]).includes(thinkingInput)) throw new HttpError(400, `Invalid thinking level: ${thinkingInput}`);
+    const thinking = thinkingInput as ThinkingLevel;
+    const allowState = input.allowStateChanges !== undefined ? Boolean(input.allowStateChanges) : Boolean(settings.defaultAllowStateChanges);
     const task = this.deps.tasks.create({
       projectId: project.id,
       kind: 'assessment',
@@ -415,7 +454,7 @@ export class Orchestrator {
       scope,
       authorized: true,
       authorizationNote,
-      allowDestructive: Boolean(input.allowStateChanges),
+      allowDestructive: allowState,
       maxTurns,
       timeoutSeconds,
       providerId: input.providerId ?? null,
@@ -486,7 +525,10 @@ export class Orchestrator {
         if (patch.verifierModel === undefined) update.verifierModel = '';
       }
       if (patch.verifierModel !== undefined) update.verifierModel = String(patch.verifierModel).trim();
-      if (patch.thinking !== undefined) update.thinking = patch.thinking;
+      if (patch.thinking !== undefined) {
+        if (!(THINKING_LEVELS as readonly string[]).includes(patch.thinking)) throw new HttpError(400, `Invalid thinking level: ${patch.thinking}`);
+        update.thinking = patch.thinking;
+      }
       if (patch.maxTurns !== undefined) update.maxTurns = clampInt(patch.maxTurns, 1, 500, fresh.maxTurns);
       if (patch.timeoutSeconds !== undefined) update.timeoutSeconds = clampInt(patch.timeoutSeconds, 30, 86400, fresh.timeoutSeconds);
       if (patch.targets !== undefined || patch.scope !== undefined) {
@@ -661,7 +703,7 @@ export class Orchestrator {
         currentAgent: role,
         phase: fresh.kind === 'retest' ? 'retesting' : fresh.phase === 'planning' ? 'planning' : fresh.phase,
         progress: fresh.kind === 'retest' ? Math.max(fresh.progress, 5) : Math.max(fresh.progress, 2),
-        runState: { ...fresh.runState, stage: role === 'retest' ? 'retest' : 'assessment' },
+        runState: { ...fresh.runState, stage: role === 'retest' ? 'retest' : 'assessment', pausedTotalMs: Number(fresh.runState.pausedTotalMs ?? 0), pausedAtMs: null },
         agentRole: role,
       });
       if (fresh.kind === 'retest') {
@@ -713,8 +755,13 @@ export class Orchestrator {
           throw new HttpError(400, `Cannot resume verification: ${(err as Error).message}`, 'provider_not_ready');
         }
       }
-      this.deps.tasks.update(fresh.id, { status: 'running', pausedAt: null, pauseReason: '', stopRequested: false, error: '', currentAgent: role, agentRole: role });
-      if (fresh.kind === 'retest') this.syncRetestStatus(fresh.id, 'running');
+      const pausedAtMs = Number((fresh.runState as Record<string, unknown>).pausedAtMs ?? 0);
+      const pausedTotalMs = Number((fresh.runState as Record<string, unknown>).pausedTotalMs ?? 0) + (pausedAtMs > 0 ? Math.max(0, Date.now() - pausedAtMs) : 0);
+      this.deps.tasks.update(fresh.id, { status: 'running', pausedAt: null, pauseReason: '', stopRequested: false, error: '', currentAgent: role, agentRole: role, runState: { ...fresh.runState, pausedTotalMs, pausedAtMs: null } });
+      if (fresh.kind === 'retest') {
+        this.syncRetestStatus(fresh.id, 'running');
+        if (fresh.findingId) this.deps.findings.updateFindingRetestState(fresh.findingId, 'running');
+      }
       if (this.runs.has(fresh.id)) await this.waitForRunRemoval(fresh.id, 6000);
       this.addEvent(fresh.id, { type: 'task_resumed', level: 'info', source: actor, message: `Task resumed (${role} stage)` });
       this.emitTask(fresh.id);
@@ -754,23 +801,23 @@ export class Orchestrator {
       if (!fresh) throw new HttpError(404, 'Task not found');
       if (!['running', 'waiting_approval'].includes(fresh.status)) throw new HttpError(409, `Task is ${fresh.status}; only running or waiting-approval tasks can be paused.`);
       const activeRole = (this.runs.get(fresh.id)?.role ?? fresh.agentRole ?? '') as string;
-      this.deps.tasks.update(fresh.id, { status: 'paused', pauseReason: reason, pausedAt: nowIso(), currentAgent: '', runState: { ...fresh.runState, pausedFrom: fresh.status } });
+      this.deps.tasks.update(fresh.id, { status: 'paused', pauseReason: reason, pausedAt: nowIso(), currentAgent: '', runState: { ...fresh.runState, pausedFrom: fresh.status, pausedAtMs: Date.now() } });
       this.deps.approvals.cancelPendingForTask(fresh.id, 'Task paused by operator');
       this.deps.tasks.setAgentAuth(fresh.id, null, '');
-      if (fresh.kind === 'retest') this.syncRetestStatus(fresh.id, 'paused');
+      this.deps.clearHttpState?.(fresh.id);
+      if (fresh.kind === 'retest') {
+        this.syncRetestStatus(fresh.id, 'paused');
+        if (fresh.findingId) this.deps.findings.updateFindingRetestState(fresh.findingId, 'paused');
+      }
       this.addEvent(fresh.id, { type: 'task_paused', level: 'warn', source: actor, message: `${reason} — checkpoint saved` });
       this.deps.tasks.addCheckpoint(fresh.id, 'pause', { at: nowIso(), reason, stage: fresh.runState.stage ?? fresh.agentRole });
       this.emitTask(fresh.id);
       const run = this.runs.get(fresh.id);
-      if (run) {
-        await this.abortAndWait(run, 6000);
-        await this.abortAuxRuns(fresh.id, 4000);
-        await this.waitForRunRemoval(fresh.id, 6000);
-        if (activeRole === 'verifier') await this.deps.browser.closeRole(fresh.id, 'verifier', { wipeProfile: true });
-        else if (activeRole === 'assessment') await this.deps.browser.closeRole(fresh.id, 'assessment', { wipeProfile: false });
-        else await this.deps.browser.closeRole(fresh.id, 'retest', { wipeProfile: false });
-        if (this.auxRunsForTask(fresh.id).length || (fresh.agentRole === 'assessment')) await this.deps.browser.closeRole(fresh.id, 'specialist', { wipeProfile: false }).catch(() => undefined);
-      }
+      if (run) await this.abortAndWait(run, 6000);
+      await this.abortAuxRuns(fresh.id, 4000);
+      await this.waitForRunRemoval(fresh.id, 6000);
+      await this.deps.browser.closeTask(fresh.id, { wipeProfiles: false }).catch(() => undefined);
+      void activeRole;
       const out = this.deps.tasks.get(fresh.id)!;
       this.emitTask(fresh.id);
       return out;
@@ -851,6 +898,7 @@ export class Orchestrator {
       this.deps.tasks.update(fresh.id, { status: 'canceled', stopRequested: false, pauseReason: '', currentAgent: '', endedAt: nowIso() });
       this.deps.approvals.cancelPendingForTask(fresh.id, 'Task canceled by operator');
       this.deps.tasks.setAgentAuth(fresh.id, null, '');
+      this.deps.clearHttpState?.(fresh.id);
       this.addEvent(fresh.id, { type: 'task_canceled', level: 'warn', source: actor, message: 'Task canceled by operator; partial work and evidence preserved' });
       this.deps.tasks.addCheckpoint(fresh.id, 'cancel', { at: nowIso(), stage: fresh.runState.stage ?? fresh.agentRole });
       if (fresh.kind === 'retest') {
@@ -867,10 +915,12 @@ export class Orchestrator {
       if (activeRun || auxRuns.length) {
         void (async () => {
           await Promise.allSettled([...(activeRun ? [activeRun] : []), ...auxRuns].map((r) => this.abortAndWait(r, 4000)));
-          if (activeRun) await this.deps.browser.closeRole(fresh.id, role ?? 'assessment', { wipeProfile: true }).catch(() => undefined);
-          if (auxRuns.length) await this.deps.browser.closeRole(fresh.id, 'specialist', { wipeProfile: true }).catch(() => undefined);
+          await this.deps.browser.closeTask(fresh.id, { wipeProfiles: true }).catch(() => undefined);
         })();
+      } else {
+        void this.deps.browser.closeTask(fresh.id, { wipeProfiles: true }).catch(() => undefined);
       }
+      void role;
       return this.deps.tasks.get(fresh.id)!;
     });
   }
@@ -898,11 +948,17 @@ export class Orchestrator {
       }
       for (const a of artifactRows) {
         try {
+          const row = this.deps.tasks.getArtifactRow(a.id);
+          if (row?.file_path && (row.file_path.startsWith(this.deps.paths.evidenceDir + path.sep))) fs.rmSync(row.file_path, { force: true });
           fs.rmSync(path.join(this.deps.paths.evidenceDir, `${a.id}.png`), { force: true });
         } catch {
           /* ignore */
         }
       }
+      try { this.deps.governor.clearTask(fresh.id); } catch { /* ignore */ }
+      this.deps.clearHttpState?.(fresh.id);
+      try { this.deps.runs.markInterrupted(fresh.id); } catch { /* ignore */ }
+      try { fs.rmSync(path.join(this.deps.paths.logsDir, `pi-${fresh.id}-assessment.log`), { force: true }); } catch { /* ignore */ }
       this.deps.audit.add(actor, 'task.deleted', 'task', fresh.id, { title: fresh.title, status: fresh.status });
     });
   }
@@ -949,7 +1005,8 @@ export class Orchestrator {
     if (Object.keys(persist).length) this.deps.tasks.update(taskId, persist);
     const effectiveTask = this.deps.tasks.get(taskId)!;
 
-    const runId = newId('run').slice(4);
+    const runDbId = newId('run');
+    const runId = runDbId.slice(4);
     const taskRoot = path.join(this.deps.paths.tasksDir, taskId);
     const agentDir = role === 'verifier'
       ? path.join(taskRoot, 'pi', 'agents', `verifier-${runId}`)
@@ -1000,11 +1057,24 @@ export class Orchestrator {
     const tokenHash = hashToken(token);
     let agentSessionId: string | undefined;
     if (auxiliary) {
-      agentSessionId = this.deps.tasks.createAgentSession(taskId, 'specialist', tokenHash, auxiliary.name);
+      agentSessionId = this.deps.tasks.createAgentSession(taskId, 'specialist', tokenHash, auxiliary.name, { runId: runDbId, findingId: null });
     } else {
-      this.deps.tasks.setAgentAuth(taskId, tokenHash, role);
+      const assignedFindingId = role === 'verifier' ? finding?.id ?? null : role === 'retest' ? finding?.id ?? null : null;
+      agentSessionId = this.deps.tasks.setAgentAuth(taskId, tokenHash, role, { runId: runDbId, findingId: assignedFindingId, name: role });
       this.deps.tasks.update(taskId, { currentAgent: role, agentRole: role });
     }
+    const agentName = role === 'specialist' ? auxiliary?.name ?? 'specialist' : role;
+    const taskRun = this.deps.runs.create({
+      id: runDbId,
+      taskId,
+      role: role as 'assessment' | 'specialist' | 'verifier' | 'retest',
+      agentName,
+      specialistType: auxiliary?.name ?? '',
+      findingId: finding?.id ?? null,
+      providerId: resolved.provider.id,
+      model: resolved.model,
+      metadata: { runId: runDbId, sessionId: agentSessionId ?? null, promptFile, resume: Boolean(resumeFile), thinking: resolved.thinking, apiType: resolved.provider.api_type, specialistTitle: auxiliary?.title ?? null },
+    });
 
     const thinking = (['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as string[]).includes(resolved.thinking) ? resolved.thinking : 'medium';
     const args = [
@@ -1059,6 +1129,16 @@ export class Orchestrator {
       sessionId: agentSessionId,
       turnLimit: auxiliary?.maxTurns,
       specialistType: auxiliary?.name,
+      runDbId: taskRun.id,
+      agentName,
+      modelPricing: resolved.modelInfo.pricing ?? null,
+      modelFree: Boolean(resolved.modelInfo.free),
+      runTokensIn: 0,
+      runTokensOut: 0,
+      runTokensCacheRead: 0,
+      runTokensCacheWrite: 0,
+      runCost: 0,
+      runCostBasis: resolved.modelInfo.free ? 'free' : resolved.modelInfo.pricing ? 'estimated' : 'unknown',
     };
 
     const onEvent = (event: PiRecord) => this.handlePiEvent(run, event);
@@ -1085,6 +1165,7 @@ export class Orchestrator {
         if (auth?.tokenHash === tokenHash) this.deps.tasks.setAgentAuth(taskId, null, '');
       }
       await rpc.kill();
+      this.deps.runs.finalize(runDbId, 'failed', `Pi failed to initialise RPC session: ${(err as Error).message}`);
       throw new Error(`Pi failed to initialise RPC session: ${(err as Error).message}. Check the provider configuration and server log.`);
     }
     run.sessionFile = sessionFile;
@@ -1104,8 +1185,12 @@ export class Orchestrator {
     }, 10000);
     run.heartbeat.unref?.();
     const startedAtMs = effectiveTask.startedAt ? new Date(effectiveTask.startedAt).getTime() : Date.now();
-    const remaining = auxiliary ? 300000 : effectiveTask.timeoutSeconds * 1000 - (Date.now() - startedAtMs);
-    const timeoutMessage = auxiliary ? 'Specialist exceeded its 300s time limit' : `Task exceeded its timeout of ${effectiveTask.timeoutSeconds}s`;
+    const pausedTotalMs = Math.max(0, Number(effectiveTask.runState?.pausedTotalMs ?? 0));
+    let remaining: number;
+    if (auxiliary) remaining = 300000;
+    else if (role === 'verifier') remaining = Math.min(600000, Math.max(120000, effectiveTask.timeoutSeconds * 1000 * 0.5));
+    else remaining = effectiveTask.timeoutSeconds * 1000 - Math.max(0, Date.now() - startedAtMs - pausedTotalMs);
+    const timeoutMessage = auxiliary ? 'Specialist exceeded its 300s time limit' : role === 'verifier' ? 'Verifier exceeded its stage time limit' : `Task exceeded its timeout of ${effectiveTask.timeoutSeconds}s (active time excluding pauses)`;
     if (remaining <= 0) {
       run.timeoutExceeded = timeoutMessage;
       setImmediate(() => {
@@ -1147,7 +1232,7 @@ export class Orchestrator {
             : role === 'verifier'
               ? `Independent verifier started for ${finding!.id} (${resolved.provider.name} / ${resolved.model})`
               : `Independent retest agent started (attempt ${retest!.attempt}, ${resolved.provider.name} / ${resolved.model})`,
-      data: { role, providerId: resolved.provider.id, model: resolved.model, findingId: finding?.id, resumed: Boolean(resumeFile), specialist: auxiliary?.name, agent: auxiliary?.name },
+      data: { role, providerId: resolved.provider.id, model: resolved.model, findingId: finding?.id, resumed: Boolean(resumeFile), specialist: auxiliary?.name, agent: auxiliary?.name, runId: runDbId },
     });
     this.emitTask(taskId);
 
@@ -1206,17 +1291,47 @@ export class Orchestrator {
         this.flushDelta(run);
         const usage = (msg.usage ?? {}) as Record<string, unknown>;
         const cost = (usage.cost ?? {}) as Record<string, unknown>;
-        const addIn = Number(usage.input ?? 0) + Number(usage.cacheRead ?? 0) + Number(usage.cacheWrite ?? 0);
-        const addOut = Number(usage.output ?? 0);
-        const addCost = Number(cost.total ?? 0);
+        const rawIn = Number(usage.input ?? 0) || 0;
+        const rawOut = Number(usage.output ?? 0) || 0;
+        const cacheRead = Number(usage.cacheRead ?? 0) || 0;
+        const cacheWrite = Number(usage.cacheWrite ?? 0) || 0;
+        const addIn = rawIn + cacheRead + cacheWrite;
+        const addOut = rawOut;
+        const reportedTotal = Number(cost.total ?? 0) || 0;
+        let addCost = 0;
+        let basis: 'reported' | 'estimated' | 'free' | 'unknown' = run.runCostBasis;
+        if (run.modelFree) { addCost = 0; basis = 'free'; }
+        else if (run.modelPricing) {
+          const p = run.modelPricing;
+          const cr = p.cacheRead ?? p.input;
+          const cw = p.cacheWrite ?? p.input;
+          addCost = (rawIn * p.input + rawOut * p.output + cacheRead * cr + cacheWrite * cw) / 1_000_000;
+          basis = 'estimated';
+        } else if (reportedTotal > 0) { addCost = reportedTotal; basis = 'reported'; }
+        else { addCost = 0; basis = 'unknown'; }
+        run.runTokensIn += addIn;
+        run.runTokensOut += addOut;
+        run.runTokensCacheRead += cacheRead;
+        run.runTokensCacheWrite += cacheWrite;
+        run.runCost += addCost;
+        run.runCostBasis = basis;
         const fresh = this.deps.tasks.get(taskId);
         if (fresh) {
           this.deps.tasks.update(taskId, {
-            tokensIn: fresh.tokensIn + (Number.isFinite(addIn) ? addIn : 0),
-            tokensOut: fresh.tokensOut + (Number.isFinite(addOut) ? addOut : 0),
-            cost: fresh.cost + (Number.isFinite(addCost) ? addCost : 0),
+            tokensIn: fresh.tokensIn + addIn,
+            tokensOut: fresh.tokensOut + addOut,
+            tokensCacheRead: (fresh.tokensCacheRead ?? 0) + cacheRead,
+            tokensCacheWrite: (fresh.tokensCacheWrite ?? 0) + cacheWrite,
+            cost: fresh.cost + addCost,
+            costBasis: basis,
           });
         }
+        try {
+          this.deps.runs.update(run.runDbId, {
+            tokensIn: run.runTokensIn, tokensOut: run.runTokensOut, tokensCacheRead: run.runTokensCacheRead, tokensCacheWrite: run.runTokensCacheWrite,
+            cost: run.runCost, costBasis: basis, turns: run.turns,
+          });
+        } catch { /* ledger best effort */ }
         const text = extractAssistantText(msg);
         if (text) {
           run.lastAssistantText = text;
@@ -1224,8 +1339,8 @@ export class Orchestrator {
             type: 'agent_message',
             level: 'info',
             source: run.role,
-            message: trunc(text, 20000),
-            data: { role: run.role, findingId: run.findingId, chars: text.length, stopReason: msg.stopReason ?? null },
+            message: trunc(redactText(text), 20000),
+            data: { role: run.role, findingId: run.findingId, chars: text.length, stopReason: msg.stopReason ?? null, runId: run.runDbId },
           });
         }
         break;
@@ -1235,6 +1350,7 @@ export class Orchestrator {
         if (!fresh) break;
         if (run.role === 'specialist') {
           run.turns += 1;
+          try { this.deps.runs.update(run.runDbId, { turns: run.turns }); } catch { /* ignore */ }
           const limit = run.turnLimit ?? 12;
           if (run.turns >= limit) {
             run.limitExceeded = `Specialist turn limit reached (${limit} turns) before it finished. Partial work and any saved findings are returned to the lead.`;
@@ -1250,6 +1366,7 @@ export class Orchestrator {
         const turns = fresh.turns + 1;
         run.turns += 1;
         this.deps.tasks.update(taskId, { turns });
+        try { this.deps.runs.update(run.runDbId, { turns: run.turns }); } catch { /* ignore */ }
         this.deps.bus.emit('task.updated', { task: this.deps.tasks.get(taskId) });
         const turnLimit = run.role === 'verifier' ? Math.min(Math.max(12, Math.floor(fresh.maxTurns / 2)), 30) : fresh.maxTurns;
         if (run.turns >= turnLimit) {
@@ -1341,6 +1458,7 @@ export class Orchestrator {
 
   private async afterAssessmentLaunch(taskId: string, run: ActiveRun): Promise<void> {
     let info: SettleInfo = await run.settle;
+    run.settleInfo = info;
     let task = this.deps.tasks.get(taskId);
     // One reminder if the agent stopped without calling finish and is still active.
     if (task && task.status === 'running' && !task.finishCalled && !info.crashed && !info.aborted && !run.limitExceeded && !run.timeoutExceeded) {
@@ -1351,6 +1469,7 @@ export class Orchestrator {
       );
       task = this.deps.tasks.get(taskId);
     }
+    run.settleInfo = info;
     await this.cleanupRun(run);
     await this.handleAssessmentSettled(taskId, info, run);
   }
@@ -1450,12 +1569,14 @@ export class Orchestrator {
         const run = holder.run;
         if (!run) return;
         let info = await run.settle;
+        run.settleInfo = info;
         let fresh = this.deps.findings.get(finding.id);
         if (fresh && fresh.verificationStatus === 'pending' && !info.crashed && !info.aborted && !run.limitExceeded && !run.timeoutExceeded) {
           const cur = this.deps.tasks.get(taskId);
           if (cur && cur.status === 'running') {
             this.addEvent(taskId, { type: 'verifier_reminder', level: 'warn', source: 'system', message: `Verifier settled without a verdict for ${finding.id}; requesting one attempt to submit` });
             info = await this.promptAgain(run, `You ended without submitting a verification verdict for finding ${finding.id}. Call drift_submit_verdict now with your verdict, reasoning and fresh evidence IDs from this run. If you still need evidence, capture it first.`);
+            run.settleInfo = info;
           }
         }
         await this.cleanupRun(run);
@@ -1495,6 +1616,7 @@ export class Orchestrator {
 
   private async afterRetestLaunch(taskId: string, run: ActiveRun): Promise<void> {
     let info = await run.settle;
+    run.settleInfo = info;
     let retest = this.deps.findings.getRetestByTask(taskId);
     let task = this.deps.tasks.get(taskId);
     if (task && task.status === 'running' && retest && !retest.verdict && !info.crashed && !info.aborted && !run.limitExceeded && !run.timeoutExceeded) {
@@ -1502,6 +1624,7 @@ export class Orchestrator {
       info = await this.promptAgain(run, 'You ended without submitting a retest verdict. Call drift_submit_retest_verdict now with verdict, summary, reasoning and fresh evidence IDs from this run, or continue testing first.');
       retest = this.deps.findings.getRetestByTask(taskId);
       task = this.deps.tasks.get(taskId);
+      run.settleInfo = info;
     }
     await this.cleanupRun(run);
     const current = this.deps.tasks.get(taskId);
@@ -1580,6 +1703,7 @@ export class Orchestrator {
         signal?.addEventListener('abort', onAbort, { once: true });
         if (signal?.aborted) onAbort();
         const info = await run.settle;
+        run.settleInfo = info;
         signal?.removeEventListener('abort', onAbort);
         const curTask = this.deps.tasks.get(task.id);
         const saved = this.deps.findings.list({ taskId: task.id, limit: 500 }).filter((f) => f.source === `specialist:${spec.id}` && f.createdAt >= startedTs);
@@ -1637,7 +1761,7 @@ export class Orchestrator {
       const task = this.deps.tasks.get(taskId);
       if (!task || task.kind !== 'assessment') return;
       await this.deps.reports.autoReportForTask(taskId);
-      this.addEvent(taskId, { type: 'report_generated', level: 'info', source: 'system', message: 'Automatic report generated (Markdown, HTML, JSON)' });
+      this.addEvent(taskId, { type: 'report_generated', level: 'info', source: 'system', message: 'Automatic report generated (Markdown, HTML, JSON, SARIF)' });
     } catch (err) {
       this.addEvent(taskId, { type: 'report_failed', level: 'warn', source: 'system', message: `Automatic report generation failed: ${(err as Error).message}` });
     }
@@ -1667,6 +1791,7 @@ export class Orchestrator {
         runState: { ...task.runState, stage: 'complete', verificationDone: true },
       })!;
       this.deps.tasks.setAgentAuth(taskId, null, '');
+      this.deps.clearHttpState?.(taskId);
       this.deps.tasks.addCheckpoint(taskId, 'complete', { at: ts, counts: byV, summary });
       this.addEvent(taskId, { type: 'task_completed', level: 'success', source: 'system', message: `Task completed — ${summary}`, data: { counts: byV, note: note ?? null } });
       this.deps.audit.add('system', 'task.completed', 'task', taskId, { counts: byV });
@@ -1674,7 +1799,7 @@ export class Orchestrator {
       this.emitTask(taskId);
       shouldReport = true;
     });
-    await this.deps.browser.closeRole(taskId, 'assessment', { wipeProfile: false }).catch(() => undefined);
+    await this.deps.browser.closeTask(taskId, { wipeProfiles: true }).catch(() => undefined);
     if (shouldReport) {
       await this.generateAutoReport(taskId);
       this.emitTask(taskId);
@@ -1719,7 +1844,8 @@ export class Orchestrator {
       this.deps.bus.emit('task.completed', { taskId, projectId: task.projectId });
       this.emitTask(taskId);
     });
-    await this.deps.browser.closeRole(taskId, 'retest', { wipeProfile: true }).catch(() => undefined);
+    this.deps.clearHttpState?.(taskId);
+    await this.deps.browser.closeTask(taskId, { wipeProfiles: true }).catch(() => undefined);
   }
 
   private async finalizeStopped(taskId: string, reason: string): Promise<void> {
@@ -1759,8 +1885,9 @@ export class Orchestrator {
       this.deps.bus.emit('task.stopped', { taskId, projectId: task.projectId });
       this.emitTask(taskId);
     });
+    this.deps.clearHttpState?.(taskId);
     const task = this.deps.tasks.get(taskId);
-    if (task) await this.deps.browser.closeTask(taskId, { wipeProfiles: task.kind === 'retest' }).catch(() => undefined);
+    if (task) await this.deps.browser.closeTask(taskId, { wipeProfiles: true }).catch(() => undefined);
   }
 
   private async finalizeRetestCompletedUnlocked(taskId: string): Promise<void> {
@@ -1781,6 +1908,7 @@ export class Orchestrator {
 
   private async finalizeFailed(taskId: string, error: string): Promise<void> {
     let finalError = error;
+    await this.abortAuxRuns(taskId, 3000).catch(() => undefined);
     await this.withControl(taskId, async () => {
       const task = this.deps.tasks.get(taskId);
       if (!task || !['running', 'waiting_approval', 'stopping'].includes(task.status)) return;
@@ -1805,6 +1933,7 @@ export class Orchestrator {
       });
       this.deps.approvals.cancelPendingForTask(taskId, `Task failed: ${trunc(finalError, 120)}`);
       this.deps.tasks.setAgentAuth(taskId, null, '');
+      this.deps.clearHttpState?.(taskId);
       this.deps.tasks.addCheckpoint(taskId, 'failed', { at: ts, error: finalError });
       this.addEvent(taskId, { type: 'task_failed', level: 'error', source: 'system', message: `Task failed: ${finalError}`, data: { error: finalError } });
       this.deps.audit.add('system', 'task.failed', 'task', taskId, { error: finalError });
@@ -1812,7 +1941,7 @@ export class Orchestrator {
       this.emitTask(taskId);
     });
     const task = this.deps.tasks.get(taskId);
-    if (task) await this.deps.browser.closeTask(taskId, { wipeProfiles: false }).catch(() => undefined);
+    if (task) await this.deps.browser.closeTask(taskId, { wipeProfiles: true }).catch(() => undefined);
   }
 
   private async handleLoopCrash(taskId: string, err: unknown): Promise<void> {

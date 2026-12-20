@@ -85,6 +85,18 @@ function codeBlock(text: string, lang = ''): string {
   return `${fence}${lang}\n${text}\n${fence}`;
 }
 
+function redactDeep(value: unknown, maxString = 4000, depth = 0): unknown {
+  if (depth > 6) return '[depth]';
+  if (typeof value === 'string') return safeRedact(value, maxString);
+  if (Array.isArray(value)) return value.slice(0, 100).map((v) => redactDeep(v, maxString, depth + 1));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = /password|secret|token|api_?key|authorization|cookie/i.test(k) ? '[REDACTED]' : redactDeep(v, maxString, depth + 1);
+    return out;
+  }
+  return value;
+}
+
 export function buildReportModel(input: { project: Project; task: Task | null; findings: Finding[]; tasks: Task[]; findingRepo: FindingRepo; taskRepo: TaskRepo; title: string }): ReportModel {
   const { project, task, findings, tasks, findingRepo, taskRepo, title } = input;
   const models: FindingModel[] = findings.map((f) => {
@@ -106,14 +118,19 @@ export function buildReportModel(input: { project: Project; task: Task | null; f
     });
     return {
       ...f,
+      title: safeRedact(f.title, 300),
+      parameter: safeRedact(f.parameter, 200),
       description: safeRedact(f.description, 12000),
       impact: safeRedact(f.impact, 6000),
       remediation: safeRedact(f.remediation, 6000),
       endpoint: redactUrl(f.endpoint),
       reproductionSteps: f.reproductionSteps.map((s) => safeRedact(s, 2000)),
+      request: redactDeep(f.request, 4000) as Record<string, unknown> | null,
+      response: redactDeep(f.response, 4000) as Record<string, unknown> | null,
+      verification: redactDeep(f.verification, 4000) as Record<string, unknown> | null,
       evidence,
-      verifications: (f.verifications ?? []).map((v) => ({ ...v, reasoning: safeRedact(v.reasoning, 6000) })),
-      retests: (f.retests ?? []).map((r) => ({ ...r, summary: safeRedact(r.summary, 3000), reasoning: safeRedact(r.reasoning, 6000), notes: safeRedact(r.notes, 1000) })),
+      verifications: (f.verifications ?? []).map((v) => ({ ...v, reasoning: safeRedact(v.reasoning, 6000), evidence: redactDeep(v.evidence, 2000) as Record<string, unknown> })),
+      retests: (f.retests ?? []).map((r) => ({ ...r, summary: safeRedact(r.summary, 3000), reasoning: safeRedact(r.reasoning, 6000), notes: safeRedact(r.notes, 1000), evidence: redactDeep(r.evidence, 2000) as Record<string, unknown>, comparison: redactDeep(r.comparison, 2000) as Record<string, unknown> | null })),
     };
   });
   const byVerification: Record<string, number> = {};
@@ -138,13 +155,15 @@ export function buildReportModel(input: { project: Project; task: Task | null; f
   }
   const scopeLines = task ? new ScopeEngine(task.scope).describe() : project.counts?.scopes ? [] : [];
   return {
-    title,
+    title: safeRedact(title, 300),
     generatedAt: nowIso(),
     platform: { name: 'DRIFT', version: VERSION },
-    project: { id: project.id, name: project.name, client: project.client, description: safeRedact(project.description, 2000) },
+    project: { id: project.id, name: safeRedact(project.name, 200), client: safeRedact(project.client, 200), description: safeRedact(project.description, 2000) },
     task: task
       ? {
           ...task,
+          title: safeRedact(task.title, 300),
+          target: safeRedact(task.target, 1000),
           finishSummary: safeRedact(task.finishSummary || '', 8000),
           instructions: safeRedact(task.instructions || '', 8000),
           goal: safeRedact(task.goal || '', 4000),
@@ -556,8 +575,12 @@ export function renderHtml(m: ReportModel): string {
 
 export function renderJson(m: ReportModel): string {
   // Strip binary screenshot data and absolute paths from JSON output.
-  const copy = { ...m, findings: m.findings.map((f) => ({ ...f, evidence: f.evidence.map(({ imageDataUri: _img, ...rest }) => rest) })), falsified: m.falsified.map((f) => ({ ...f, evidence: f.evidence.map(({ imageDataUri: _img, ...rest }) => rest) })) };
-  return JSON.stringify(copy, null, 2);
+  const clean = (f: FindingModel) => {
+    const { request: _req, response: _resp, ...rest } = f;
+    return { ...rest, evidence: f.evidence.map(({ imageDataUri: _img, ...e }) => e) };
+  };
+  const copy = { ...m, findings: m.findings.map(clean), falsified: m.falsified.map(clean) };
+  return JSON.stringify(redactDeep(copy, 8000), null, 2);
 }
 
 export function renderSarif(m: ReportModel): string {

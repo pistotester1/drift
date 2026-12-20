@@ -267,19 +267,19 @@ test('gateway: role permissions, evidence validation, duplicate detection, verdi
   assert.equal(got.data.id, f1);
 
   // Verdict validation
-  const noFresh = await tool(taskId, 'verifier', vtok, 'drift_submit_verdict', { finding_id: f1, verdict: 'confirmed', confidence: 'high', reasoning: 'I tested the endpoint and the payload is reflected raw, confirming XSS.', evidence: {} });
+  const noFresh = await tool(taskId, 'verifier', vtok, 'drift_submit_verdict', { finding_id: f1, verdict: 'confirmed', confidence: 'high', reasoning: 'I tested the endpoint and the payload is reflected raw, confirming XSS.', negative_control: 'Control baseline request returned no script payload.', impact_assessment: 'Script execution in victim browser can steal session data.', security_relevant: true, reproduced: true, evidence: {} });
   assert.equal(noFresh.ok, false);
   assert.match(noFresh.text, /requires fresh evidence/);
-  const stale = await tool(taskId, 'verifier', vtok, 'drift_submit_verdict', { finding_id: f1, verdict: 'confirmed', confidence: 'high', reasoning: 'I tested the endpoint and the payload is reflected raw, confirming XSS.', evidence: { traffic_ids: [tid] } });
+  const stale = await tool(taskId, 'verifier', vtok, 'drift_submit_verdict', { finding_id: f1, verdict: 'confirmed', confidence: 'high', reasoning: 'I tested the endpoint and the payload is reflected raw, confirming XSS.', negative_control: 'Control baseline request returned no script payload.', impact_assessment: 'Script execution in victim browser can steal session data.', security_relevant: true, reproduced: true, evidence: { traffic_ids: [tid] } });
   assert.equal(stale.ok, false);
-  assert.match(stale.text, /captured by assessment, not by this independent verifier run/);
+  assert.match(stale.text, /different execution session \(assessment\), not by this independent verifier run/);
   // Fresh verifier request
   const vhttp = await tool(taskId, 'verifier', vtok, 'drift_http', { method: 'GET', url: `${lab.url}/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E` });
   assert.equal(vhttp.ok, true);
   const vtid = vhttp.data.traffic_id;
   const vt = await t.api('GET', `/api/traffic/${vtid}`);
   assert.equal(vt.role, 'verifier');
-  const confirmed = await tool(taskId, 'verifier', vtok, 'drift_submit_verdict', { finding_id: f1, verdict: 'confirmed', confidence: 'high', reasoning: 'Independently requested the search URL and observed the raw script payload reflected in the HTML response.', evidence: { notes: 'Raw reflection observed in verifier capture', traffic_ids: [vtid] } });
+  const confirmed = await tool(taskId, 'verifier', vtok, 'drift_submit_verdict', { finding_id: f1, verdict: 'confirmed', confidence: 'high', reasoning: 'Independently requested the search URL and observed the raw script payload reflected in the HTML response.', negative_control: 'Control request with benign q value returned no script payload; only the payload request reflected raw HTML/JS.', impact_assessment: 'Script execution in the application origin can steal session data or act as the victim.', security_relevant: true, reproduced: true, evidence: { notes: 'Raw reflection observed in verifier capture', traffic_ids: [vtid] } });
   assert.equal(confirmed.ok, true);
   const f1After = await t.api('GET', `/api/findings/${f1}`);
   assert.equal(f1After.verificationStatus, 'confirmed');
@@ -288,13 +288,14 @@ test('gateway: role permissions, evidence validation, duplicate detection, verdi
   assert.equal(f1After.verifications[0].kind, 'initial');
   assert.deepEqual(f1After.verifications[0].evidence.traffic_ids, [vtid]);
   assert.equal(f1After.confidence, 'high');
-  // Falsified does not require fresh evidence
-  const falsified = await tool(taskId, 'verifier', vtok, 'drift_submit_verdict', { finding_id: f3, verdict: 'falsified', confidence: 'high', reasoning: 'Independently requested /api/health; it only returns {status:ok,fixed:false}, no sensitive information, so the claim is false.' });
+  // Falsified requires fresh evidence from the verifier session and baseline/control reasoning
+  const vhealth = await tool(taskId, 'verifier', vtok, 'drift_http', { method: 'GET', url: `${lab.url}/api/health` });
+  const falsified = await tool(taskId, 'verifier', vtok, 'drift_submit_verdict', { finding_id: f3, verdict: 'falsified', confidence: 'high', reasoning: 'Independently requested /api/health; it only returns {status:ok,fixed:false}, no sensitive information, so the claim is false.', negative_control: 'Compared health response with baseline; only public status fields present, no sensitive system details.', impact_assessment: 'No sensitive data or security impact observed; claim is not supported.', security_relevant: false, reproduced: false, evidence: { notes: 'Verifier captured /api/health directly', traffic_ids: [vhealth.data.traffic_id] } });
   assert.equal(falsified.ok, true);
   assert.equal((await t.api('GET', `/api/findings/${f3}`)).verificationStatus, 'falsified');
   // Potential with fresh evidence from another verifier call
   const vhttp2 = await tool(taskId, 'verifier', vtok, 'drift_http', { method: 'GET', url: `${lab.url}/api/users`, headers: { Origin: 'https://drift.invalid' } });
-  const potential = await tool(taskId, 'verifier', vtok, 'drift_submit_verdict', { finding_id: f4, verdict: 'potential', confidence: 'medium', reasoning: 'Response has no CORS headers in this simple request, but browser-conditioned exposure cannot be fully ruled out without a credentialed cross-origin context.', evidence: { traffic_ids: [vhttp2.data.traffic_id] } });
+  const potential = await tool(taskId, 'verifier', vtok, 'drift_submit_verdict', { finding_id: f4, verdict: 'potential', confidence: 'medium', reasoning: 'Response has no CORS headers in this simple request, but browser-conditioned exposure cannot be fully ruled out without a credentialed cross-origin context.', negative_control: 'Baseline GET compared with Origin header; no Access-Control-Allow-Origin reflection observed in this simple request.', impact_assessment: 'If credentialed cross-origin reflection occurs under another route, sensitive API data could be exposed to an attacker origin.', security_relevant: true, evidence: { traffic_ids: [vhttp2.data.traffic_id] } });
   assert.equal(potential.ok, true);
   const f4After = await t.api('GET', `/api/findings/${f4}`);
   assert.equal(f4After.verificationStatus, 'potential');

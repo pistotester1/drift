@@ -1,11 +1,14 @@
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import zlib from 'node:zlib';
 import { URL } from 'node:url';
 import { redactHeaders, redactUrl, sha256 } from '../crypto.js';
 import type { ScopeEngine } from '../scope.js';
 import type { TrafficRepo } from '../repositories/traffic.js';
 import type { HttpTraffic } from '../../shared/types.js';
+import { pinnedLookup } from '../security/network.js';
+import { ResourceLimitError, type ResourceGovernor } from '../services/governor.js';
 
 export interface RawHttpResponse {
   status: number;
@@ -14,9 +17,12 @@ export interface RawHttpResponse {
   rawHeaders: Record<string, string | string[]>;
   body: string | null;
   bodyBytes: number;
+  wireBytes: number;
   bodyTruncated: boolean;
+  decompressedLimitExceeded: boolean;
   durationMs: number;
   binary: boolean;
+  pinnedAddress?: string;
 }
 
 export interface RawHttpRequestOptions {
@@ -27,9 +33,16 @@ export interface RawHttpRequestOptions {
   timeoutMs?: number;
   insecureTls?: boolean;
   signal?: AbortSignal;
+  /** Connect ONLY to this validated IP (DNS pinning); Host/SNI remain the URL hostname. */
+  pinnedAddress?: string;
+  /** Hard cap on raw response bytes read from the socket. */
+  maxResponseBytes?: number;
+  /** Hard cap on decompressed response bytes. */
+  maxDecompressedBytes?: number;
 }
 
-const MAX_RESPONSE_BYTES = 512 * 1024;
+/** Maximum bytes persisted in the traffic body/Pi output. */
+export const MAX_RESPONSE_BYTES = 512 * 1024;
 const TEXTUAL_RE = /^(text\/|application\/(json|xml|javascript|ecmascript|x-www-form-urlencoded|graphql|ld\+json|problem\+json|yaml|x-yaml|hal\+json|vnd\.api\+json)|.*\+json|.*\+xml)/i;
 
 function flattenRawHeaders(rawHeaders: string[]): Record<string, string | string[]> {
@@ -51,7 +64,7 @@ function headersToStringRecord(raw: Record<string, string | string[]>): Record<s
   return out;
 }
 
-/** Low-level HTTP(S) request with full control over redirects, TLS and capture. */
+/** Low-level HTTP(S) request with DNS pinning, total deadline, bounded capture/decompression and full redirect/TLS control. */
 export function rawHttpRequest(opts: RawHttpRequestOptions): Promise<RawHttpResponse> {
   return new Promise((resolve, reject) => {
     let u: URL;
@@ -76,84 +89,144 @@ export function rawHttpRequest(opts: RawHttpRequestOptions): Promise<RawHttpResp
       headers['content-length'] = String(payload.length);
     }
     const mod = u.protocol === 'https:' ? https : http;
-    const req = mod.request(
-      u,
-      {
-        method,
-        headers,
-        rejectUnauthorized: opts.insecureTls ? false : true,
-        timeout: Math.min(Math.max(opts.timeoutMs ?? 30000, 1000), 120000),
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        let total = 0;
-        let truncated = false;
+    const timeoutMs = Math.min(Math.max(opts.timeoutMs ?? 30000, 1000), 120000);
+    const maxWire = Math.min(Math.max(opts.maxResponseBytes ?? 3_000_000, 1024), 32 * 1024 * 1024);
+    const maxDecompressed = Math.min(Math.max(opts.maxDecompressedBytes ?? 5_000_000, 1024), 64 * 1024 * 1024);
+    let settled = false;
+    let totalTimer: NodeJS.Timeout | undefined;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (totalTimer) clearTimeout(totalTimer);
+      opts.signal?.removeEventListener('abort', onAbort);
+      fn();
+    };
+    let req: http.ClientRequest;
+    const onAbort = () => {
+      try { req.destroy(new Error('Request aborted')); } catch { /* ignore */ }
+      finish(() => reject(new Error('Request aborted')));
+    };
+    const requestOptions: Record<string, unknown> = {
+      method,
+      headers,
+      timeout: timeoutMs,
+      rejectUnauthorized: opts.insecureTls ? false : true,
+    };
+    if (u.protocol === 'https:') {
+      // Preserve SNI/hostname certificate verification while connecting to the pinned IP.
+      requestOptions.servername = net.isIP(u.hostname.replace(/^\[|\]$/g, '')) ? undefined : u.hostname;
+    }
+    if (opts.pinnedAddress) {
+      // Node's lookup option is supported by http/https.request but not perfectly typed.
+      requestOptions.lookup = pinnedLookup(opts.pinnedAddress);
+    }
+    req = mod.request(u, requestOptions as http.RequestOptions, (res) => {
+      const chunks: Buffer[] = [];
+      let wireTotal = 0;
+      let wireTruncated = false;
+      let responded = false;
+      const finalize = () => {
+        if (responded) return;
+        responded = true;
+        if (totalTimer) clearTimeout(totalTimer);
+        const rawHeaders = flattenRawHeaders(res.rawHeaders);
+        const headerRecord = headersToStringRecord(rawHeaders);
         const contentType = String(res.headers['content-type'] ?? '');
         const binary = contentType ? !TEXTUAL_RE.test(contentType) : false;
-        res.on('data', (chunk: Buffer) => {
-          total += chunk.length;
-          if (total <= MAX_RESPONSE_BYTES) chunks.push(chunk);
-          else truncated = true;
-        });
-        res.on('end', () => {
-          if (opts.signal?.aborted) {
-            reject(new Error('Request aborted'));
-            return;
-          }
-          let buf = Buffer.concat(chunks).slice(0, MAX_RESPONSE_BYTES);
-          const encoding = String(res.headers['content-encoding'] ?? '').toLowerCase();
-          try {
-            if (encoding === 'gzip') buf = zlib.gunzipSync(buf);
-            else if (encoding === 'deflate') buf = zlib.inflateSync(buf);
-            else if (encoding === 'br') buf = zlib.brotliDecompressSync(buf);
-          } catch {
-            /* keep raw bytes if decompression fails */
-          }
-          const rawHeaders = flattenRawHeaders(res.rawHeaders);
-          const headerRecord = headersToStringRecord(rawHeaders);
-          let body: string | null;
-          let binaryOut = false;
-          if (binary && method !== 'HEAD') {
-            body = `[binary response omitted: content-type=${contentType || 'unknown'}, bytes=${total}, sha256=${sha256(buf)}]`;
-            binaryOut = true;
-          } else if (method === 'HEAD') {
-            body = '';
-          } else {
-            body = buf.toString('utf8');
-          }
-          resolve({
-            status: res.statusCode ?? 0,
-            statusText: res.statusMessage ?? '',
-            headers: headerRecord,
-            rawHeaders,
-            body,
-            bodyBytes: total,
-            bodyTruncated: truncated,
-            durationMs: Date.now() - started,
-            binary: binaryOut,
-          });
-        });
-        res.on('error', reject);
-      },
-    );
-    const onAbort = () => {
-      req.destroy(new Error('Request aborted'));
-    };
+        let wireBuf = Buffer.concat(chunks);
+        const encoding = String(res.headers['content-encoding'] ?? '').toLowerCase();
+        let decompressedLimitExceeded = false;
+        let decodeFailed = false;
+        try {
+          if (encoding === 'gzip') wireBuf = zlib.gunzipSync(wireBuf, { maxOutputLength: maxDecompressed });
+          else if (encoding === 'deflate') wireBuf = zlib.inflateSync(wireBuf, { maxOutputLength: maxDecompressed });
+          else if (encoding === 'br') wireBuf = zlib.brotliDecompressSync(wireBuf, { maxOutputLength: maxDecompressed });
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code === 'ERR_BUFFER_TOO_LARGE') decompressedLimitExceeded = true;
+          else decodeFailed = true;
+          wireBuf = Buffer.alloc(0);
+        }
+        const decodedBytes = wireBuf.length;
+        let body: string | null;
+        let binaryOut = false;
+        if (decompressedLimitExceeded) {
+          body = `[response omitted: decompressed body exceeded ${maxDecompressed} bytes limit]`;
+          binaryOut = true;
+        } else if (decodeFailed) {
+          body = `[response omitted: decompression failed (${encoding}); wire bytes=${wireTotal}]`;
+          binaryOut = true;
+        } else if (binary && method !== 'HEAD') {
+          body = `[binary response omitted: content-type=${contentType || 'unknown'}, bytes=${decodedBytes}, sha256=${sha256(wireBuf)}]`;
+          binaryOut = true;
+        } else if (method === 'HEAD') {
+          body = '';
+        } else {
+          const cap = Math.min(MAX_RESPONSE_BYTES, wireBuf.length);
+          body = wireBuf.subarray(0, cap).toString('utf8');
+          if (wireBuf.length > MAX_RESPONSE_BYTES) wireTruncated = true;
+        }
+        const bodyTruncated = wireTruncated || decompressedLimitExceeded || decodeFailed;
+        finish(() => resolve({
+          status: res.statusCode ?? 0,
+          statusText: res.statusMessage ?? '',
+          headers: headerRecord,
+          rawHeaders,
+          body,
+          bodyBytes: decodedBytes,
+          wireBytes: wireTotal,
+          bodyTruncated,
+          decompressedLimitExceeded,
+          durationMs: Date.now() - started,
+          binary: binaryOut,
+          pinnedAddress: opts.pinnedAddress,
+        }));
+      };
+      res.on('data', (chunk: Buffer) => {
+        if (responded) return;
+        wireTotal += chunk.length;
+        if (wireTotal > maxWire) {
+          wireTruncated = true;
+          // Keep only bytes up to the cap and stop reading to avoid resource abuse.
+          const allowed = chunk.subarray(0, Math.max(0, maxWire - (wireTotal - chunk.length)));
+          if (allowed.length) chunks.push(allowed);
+          wireTotal = maxWire;
+          res.destroy();
+          try { req.destroy(); } catch { /* ignore */ }
+          finalize();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on('end', finalize);
+      res.on('error', (err) => {
+        if (responded) return;
+        finish(() => reject(err));
+      });
+      res.on('aborted', () => {
+        if (!responded) finalize();
+      });
+    });
     if (opts.signal) {
       if (opts.signal.aborted) {
-        req.destroy(new Error('Request aborted'));
-      } else {
-        opts.signal.addEventListener('abort', onAbort, { once: true });
+        onAbort();
+        return;
       }
+      opts.signal.addEventListener('abort', onAbort, { once: true });
     }
+    // True wall-clock deadline (not only an idle/socket timeout) so slow-drip responses are bounded.
+    totalTimer = setTimeout(() => {
+      try { req.destroy(new Error(`Request timed out after ${timeoutMs}ms`)); } catch { /* ignore */ }
+      finish(() => reject(new Error(`Request timed out after ${timeoutMs}ms`)));
+    }, timeoutMs);
+    totalTimer.unref?.();
     req.on('timeout', () => {
-      req.destroy(new Error(`Request timed out after ${opts.timeoutMs ?? 30000}ms`));
+      try { req.destroy(new Error(`Request timed out after ${timeoutMs}ms`)); } catch { /* ignore */ }
+      finish(() => reject(new Error(`Request timed out after ${timeoutMs}ms`)));
     });
     req.on('error', (err) => {
-      opts.signal?.removeEventListener('abort', onAbort);
-      reject(err);
+      finish(() => reject(err));
     });
-    req.on('close', () => opts.signal?.removeEventListener('abort', onAbort));
     if (payload) req.write(payload);
     req.end();
   });
@@ -178,6 +251,13 @@ export interface HttpToolContext {
   cookieJars: Map<string, Map<string, string>>;
   signal?: AbortSignal;
   onScopeViolation?: (url: string, reason: string) => void;
+  governor?: ResourceGovernor;
+  agentName?: string;
+  sessionId?: string | null;
+  runId?: string | null;
+  toolName?: string;
+  maxResponseBytes?: number;
+  maxDecompressedBytes?: number;
 }
 
 export interface HttpToolResult {
@@ -189,12 +269,16 @@ export interface HttpToolResult {
   headers?: Record<string, string>;
   body?: string | null;
   body_bytes?: number;
+  wire_bytes?: number;
   body_truncated?: boolean;
+  decompressed_limit_exceeded?: boolean;
   duration_ms?: number;
   final_url?: string;
   traffic_id?: string;
   traffic_ids?: string[];
   redirect_chain?: Array<{ status: number; location: string; traffic_id: string }>;
+  pinned_address?: string;
+  resource_limit?: boolean;
 }
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -229,28 +313,34 @@ function updateCookieJar(jar: Map<string, string>, setCookie: string | undefined
 }
 
 /**
- * Execute an HTTP request for an agent with scope enforcement, redirect control,
- * cookie-jar support and redacted traffic capture.
+ * Execute an HTTP request for an agent with strict scope + DNS-pinned connections, redirect control,
+ * cookie jars, resource governor enforcement, bounded decompression and redacted traffic capture.
  */
 export async function executeHttpTool(params: HttpToolParams, ctx: HttpToolContext): Promise<HttpToolResult> {
   const method = (params.method ?? 'GET').toUpperCase();
   if (!ALL_METHODS.has(method)) return { ok: false, error: `Unsupported HTTP method: ${method}` };
   let currentUrl = String(params.url ?? '').trim();
   if (!currentUrl) return { ok: false, error: 'url is required' };
-  // Basic SSRF-ish input hygiene: reject non-http schemes before parsing.
   let headersIn: Record<string, string> = {};
   if (params.headers && typeof params.headers === 'object') {
     for (const [k, v] of Object.entries(params.headers)) headersIn[k] = String(v);
   }
-  const jar = params.session ? ctx.cookieJars.get(`${ctx.taskId}:${params.session}`) ?? new Map<string, string>() : undefined;
-  if (params.session && jar) ctx.cookieJars.set(`${ctx.taskId}:${params.session}`, jar);
+  // SESSION: scope cookie jars per task+role+run+session name so verifier runs and specialist sessions never bleed cookies.
+  const jarScope = `${ctx.taskId}:${ctx.role}:${ctx.sessionId ?? ctx.runId ?? 'run'}:${params.session ?? ''}`;
+  const jar = params.session ? ctx.cookieJars.get(jarScope) ?? new Map<string, string>() : undefined;
+  if (params.session && jar) ctx.cookieJars.set(jarScope, jar);
   let body: string | null = params.body !== undefined && params.body !== null ? String(params.body) : null;
   let currentMethod = method;
-  let follow = params.follow_redirects !== false;
+  const follow = params.follow_redirects !== false;
   const timeoutMs = Math.min(Math.max(Number(params.timeout_ms ?? 30000) || 30000, 1000), 120000);
   const trafficIds: string[] = [];
   const redirectChain: Array<{ status: number; location: string; traffic_id: string }> = [];
   let redirects = 0;
+  let lastPinned: string | undefined;
+  let jarOrigin: string | null = null;
+  const limits = ctx.governor?.limits();
+  const maxResponseBytes = ctx.maxResponseBytes ?? limits?.maxResponseBytes;
+  const maxDecompressedBytes = ctx.maxDecompressedBytes ?? limits?.maxDecompressedBytes;
 
   const saveTraffic = (input: { url: string; reqHeaders: Record<string, string>; reqBody: string | null; status: number | null; respHeaders: Record<string, string>; respBody: string | null; truncated: boolean; durationMs: number; error: string | null }): string => {
     const t: HttpTraffic = ctx.traffic.add({
@@ -266,6 +356,10 @@ export async function executeHttpTool(params: HttpToolParams, ctx: HttpToolConte
       responseTruncated: input.truncated,
       durationMs: input.durationMs,
       error: input.error,
+      agentName: ctx.agentName ?? ctx.role,
+      sessionId: ctx.sessionId ?? null,
+      runId: ctx.runId ?? null,
+      toolName: ctx.toolName ?? '',
     });
     trafficIds.push(t.id);
     return t.id;
@@ -277,28 +371,53 @@ export async function executeHttpTool(params: HttpToolParams, ctx: HttpToolConte
       ctx.onScopeViolation?.(currentUrl, check.reason);
       return { ok: false, error: `Scope violation: ${check.reason}`, traffic_ids: trafficIds, redirect_chain: redirectChain };
     }
+    if (!check.pinnedAddress) {
+      ctx.onScopeViolation?.(currentUrl, 'No validated pinned IP address');
+      return { ok: false, error: 'Scope violation: no validated pinned IP address for target host', traffic_ids: trafficIds, redirect_chain: redirectChain };
+    }
+    lastPinned = check.pinnedAddress;
     const reqHeaders: Record<string, string> = { ...headersIn };
+    const currentOrigin = new URL(currentUrl).origin;
     if (jar) {
-      const cookie = applyCookieJar(jar, reqHeaders.cookie ?? reqHeaders.Cookie);
-      if (cookie) reqHeaders.cookie = cookie;
-      for (const k of Object.keys(reqHeaders)) if (k.toLowerCase() === 'cookie') delete reqHeaders[k];
-      reqHeaders.cookie = cookie ?? '';
-      if (!reqHeaders.cookie) delete reqHeaders.cookie;
+      if (!jarOrigin) jarOrigin = currentOrigin;
+      if (jarOrigin === currentOrigin) {
+        const cookie = applyCookieJar(jar, reqHeaders.cookie ?? reqHeaders.Cookie);
+        for (const k of Object.keys(reqHeaders)) if (k.toLowerCase() === 'cookie') delete reqHeaders[k];
+        if (cookie) reqHeaders.cookie = cookie;
+      }
+    }
+    const effectiveReqBody = currentMethod === 'GET' || currentMethod === 'HEAD' ? null : body;
+    let release: (() => void) | undefined;
+    try {
+      if (ctx.governor) {
+        const host = new URL(currentUrl).host;
+        release = await ctx.governor.acquireRequest(ctx.taskId, host, ctx.signal);
+      }
+    } catch (err) {
+      if (err instanceof ResourceLimitError) {
+        return { ok: false, error: err.message, resource_limit: true, traffic_ids: trafficIds, redirect_chain: redirectChain };
+      }
+      return { ok: false, error: (err as Error).message, traffic_ids: trafficIds, redirect_chain: redirectChain };
     }
     let res: RawHttpResponse;
+    const hopStarted = Date.now();
     try {
       res = await rawHttpRequest({
         method: currentMethod,
         url: currentUrl,
         headers: reqHeaders,
-        body: currentMethod === 'GET' || currentMethod === 'HEAD' ? null : body,
+        body: effectiveReqBody,
         timeoutMs,
         insecureTls: Boolean(params.insecure_tls),
         signal: ctx.signal,
+        pinnedAddress: check.pinnedAddress,
+        maxResponseBytes,
+        maxDecompressedBytes,
       });
     } catch (err) {
+      release?.();
       const message = (err as Error).message || 'Request failed';
-      const tid = saveTraffic({ url: currentUrl, reqHeaders, reqBody: body, status: null, respHeaders: {}, respBody: null, truncated: false, durationMs: 0, error: message });
+      const tid = saveTraffic({ url: currentUrl, reqHeaders, reqBody: effectiveReqBody, status: null, respHeaders: {}, respBody: null, truncated: false, durationMs: Date.now() - hopStarted, error: message });
       return {
         ok: false,
         error: `Request failed: ${message}`,
@@ -306,14 +425,16 @@ export async function executeHttpTool(params: HttpToolParams, ctx: HttpToolConte
         traffic_ids: trafficIds,
         redirect_chain: redirectChain,
         final_url: currentUrl,
+        pinned_address: lastPinned,
       };
     }
-    if (jar && res.headers['set-cookie']) updateCookieJar(jar, res.headers['set-cookie']);
+    release?.();
+    if (jar && res.headers['set-cookie'] && (!jarOrigin || jarOrigin === new URL(currentUrl).origin)) updateCookieJar(jar, res.headers['set-cookie']);
     const storedBody = res.body !== null && res.body.length > MAX_RESPONSE_BYTES ? res.body.slice(0, MAX_RESPONSE_BYTES) : res.body;
     const tid = saveTraffic({
       url: currentUrl,
       reqHeaders,
-      reqBody: body,
+      reqBody: effectiveReqBody,
       status: res.status,
       respHeaders: res.headers,
       respBody: storedBody,
@@ -335,17 +456,38 @@ export async function executeHttpTool(params: HttpToolParams, ctx: HttpToolConte
           traffic_id: tid,
           traffic_ids: trafficIds,
           redirect_chain: redirectChain,
+          pinned_address: lastPinned,
         };
       }
       let nextUrl: string;
       try {
         nextUrl = new URL(location!, currentUrl).toString();
       } catch {
-        return { ok: true, status: res.status, status_text: res.statusText, headers: res.headers, body: storedBody, body_bytes: res.bodyBytes, body_truncated: res.bodyTruncated, duration_ms: res.durationMs, final_url: currentUrl, traffic_id: tid, traffic_ids: trafficIds, redirect_chain: redirectChain };
+        return { ok: true, status: res.status, status_text: res.statusText, headers: res.headers, body: storedBody, body_bytes: res.bodyBytes, wire_bytes: res.wireBytes, body_truncated: res.bodyTruncated, decompressed_limit_exceeded: res.decompressedLimitExceeded, duration_ms: res.durationMs, final_url: currentUrl, traffic_id: tid, traffic_ids: trafficIds, redirect_chain: redirectChain, pinned_address: lastPinned };
       }
-      redirectChain.push({ status: res.status, location: nextUrl, traffic_id: tid });
+      redirectChain.push({ status: res.status, location: redactUrl(nextUrl), traffic_id: tid });
+      const nextOrigin = new URL(nextUrl).origin;
+      if (nextOrigin !== new URL(currentUrl).origin) {
+        // Never forward credentials/body across origins, and never carry a state-changing request across an origin boundary under the original approval.
+        for (const k of Object.keys(headersIn)) if (/^(authorization|proxy-authorization|cookie)$/i.test(k)) delete headersIn[k];
+        if (!['GET', 'HEAD', 'OPTIONS'].includes(currentMethod)) {
+          return {
+            ok: false,
+            error: 'Blocked cross-origin redirect of state-changing request (would require fresh operator approval)',
+            status: res.status,
+            status_text: res.statusText,
+            headers: res.headers,
+            body: storedBody,
+            traffic_id: tid,
+            traffic_ids: trafficIds,
+            redirect_chain: redirectChain,
+            pinned_address: lastPinned,
+          };
+        }
+        body = null;
+      }
       const nextCheck = await ctx.scope.checkUrl(nextUrl);
-      if (!nextCheck.allowed) {
+      if (!nextCheck.allowed || !nextCheck.pinnedAddress) {
         ctx.onScopeViolation?.(nextUrl, nextCheck.reason);
         return {
           ok: false,
@@ -355,17 +497,19 @@ export async function executeHttpTool(params: HttpToolParams, ctx: HttpToolConte
           headers: res.headers,
           body: storedBody,
           body_bytes: res.bodyBytes,
+          wire_bytes: res.wireBytes,
           body_truncated: res.bodyTruncated,
           duration_ms: res.durationMs,
           final_url: currentUrl,
           traffic_id: tid,
           traffic_ids: trafficIds,
           redirect_chain: redirectChain,
+          pinned_address: lastPinned,
         };
       }
       currentUrl = nextUrl;
       redirects++;
-      if ((res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === 'POST'))) {
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === 'POST')) {
         currentMethod = 'GET';
         body = null;
         delete headersIn['content-type'];
@@ -374,19 +518,22 @@ export async function executeHttpTool(params: HttpToolParams, ctx: HttpToolConte
       continue;
     }
     return {
-      ok: res.status > 0 && res.status < 500 ? true : true,
+      ok: res.status > 0,
       status: res.status,
       status_text: res.statusText,
       headers: res.headers,
       body: storedBody,
       body_bytes: res.bodyBytes,
+      wire_bytes: res.wireBytes,
       body_truncated: res.bodyTruncated,
+      decompressed_limit_exceeded: res.decompressedLimitExceeded,
       duration_ms: res.durationMs,
       final_url: currentUrl,
       traffic_id: tid,
       traffic_ids: trafficIds,
       redirect_chain: redirectChain,
-      request: { method: currentMethod, url: redactUrl(currentUrl), headers: redactHeaders(reqHeaders), body: currentMethod === 'GET' || currentMethod === 'HEAD' ? null : body },
+      pinned_address: lastPinned,
+      request: { method: currentMethod, url: redactUrl(currentUrl), headers: redactHeaders(reqHeaders), body: effectiveReqBody },
     };
   }
 }

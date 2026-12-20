@@ -26,6 +26,7 @@ function mapApproval(r: ApprovalRow): Approval {
     action: r.action,
     reason: r.reason,
     details: safeParse<Record<string, unknown> | null>(r.details_json, null),
+    risk: (() => { const d = safeParse<Record<string, unknown> | null>(r.details_json, null); const risk = d && typeof d.risk === 'object' ? d.risk as Approval['risk'] : undefined; return risk; })(),
     status: r.status,
     decisionNote: r.decision_note,
     createdAt: r.created_at,
@@ -92,17 +93,18 @@ export class ApprovalService {
    * The calling agent's HTTP request remains open while the task is in
    * waiting_approval; pause/cancel/deny/timeout all resolve the waiter.
    */
-  async request(input: { taskId: string; action: string; reason: string; details?: Record<string, unknown>; timeoutMs?: number }): Promise<{ approvalId: string; decision: ApprovalDecision }> {
+  async request(input: { taskId: string; action: string; reason: string; details?: Record<string, unknown>; timeoutMs?: number; signal?: AbortSignal }): Promise<{ approvalId: string; decision: ApprovalDecision }> {
     const id = newId('apr');
     const ts = nowIso();
-    const details = input.details ? redactDetails(input.details) : null;
+    const baseDetails = input.details ? redactDetails(input.details) : {};
+    const details: Record<string, unknown> = { ...baseDetails, risk: baseDetails.risk ?? scoreActionRisk(input.action, baseDetails) };
     this.db.run(
       `INSERT INTO approvals(id, task_id, action, reason, details_json, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
       id,
       input.taskId,
       input.action,
       input.reason,
-      details ? JSON.stringify(details) : null,
+      JSON.stringify(details),
       ts,
     );
     const task = this.tasks.get(input.taskId);
@@ -123,20 +125,47 @@ export class ApprovalService {
     }
     this.bus.emit('approval.created', { approvalId: id, taskId: input.taskId });
     const timeoutMs = input.timeoutMs ?? Math.max(10, this.settings.get().approvalTimeoutSeconds) * 1000;
-    const decision = await this.wait(id, timeoutMs);
+    const decision = await this.wait(id, timeoutMs, input.signal);
     return { approvalId: id, decision };
   }
 
-  private wait(id: string, timeoutMs: number): Promise<ApprovalDecision> {
+  private wait(id: string, timeoutMs: number, signal?: AbortSignal): Promise<ApprovalDecision> {
     return new Promise<ApprovalDecision>((resolve) => {
+      if (signal?.aborted) {
+        this.abortApproval(id, 'Request aborted before decision');
+        resolve('aborted');
+        return;
+      }
+      const onAbort = () => {
+        this.abortApproval(id, 'Request aborted');
+        this.settleWaiters(id, 'aborted');
+      };
       const timer = setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort);
         this.settleTimeout(id);
       }, timeoutMs);
       timer.unref?.();
+      signal?.addEventListener('abort', onAbort, { once: true });
+      const wrappedResolve = (d: ApprovalDecision) => { signal?.removeEventListener('abort', onAbort); clearTimeout(timer); resolve(d); };
       const list = this.waiters.get(id) ?? [];
-      list.push({ resolve, timer });
+      list.push({ resolve: wrappedResolve, timer });
       this.waiters.set(id, list);
     });
+  }
+
+  private abortApproval(id: string, note: string): void {
+    const row = this.get(id);
+    if (!row || row.status !== 'pending') return;
+    const ts = nowIso();
+    const changed = this.db.run(`UPDATE approvals SET status = 'denied', decision_note = ?, decided_at = ? WHERE id = ? AND status = 'pending'`, note, ts, id).changes;
+    if (!changed) return;
+    const task = this.tasks.get(row.taskId);
+    if (task && task.status === 'waiting_approval') {
+      this.tasks.update(task.id, { status: 'running' });
+      this.tasks.setPreviousStatus(task.id, null);
+    }
+    this.bus.emit('approval.updated', { approvalId: id, taskId: row.taskId, status: 'denied', reason: 'aborted' });
+    this.emitTask(row.taskId);
   }
 
   private settleWaiters(id: string, decision: ApprovalDecision): void {
@@ -151,7 +180,8 @@ export class ApprovalService {
   private settleTimeout(id: string): void {
     const row = this.get(id);
     if (!row || row.status !== 'pending') return;
-    this.db.run(`UPDATE approvals SET status = 'denied', decision_note = ?, decided_at = ? WHERE id = ?`, 'Timed out waiting for operator approval', nowIso(), id);
+    const changed = this.db.run(`UPDATE approvals SET status = 'denied', decision_note = ?, decided_at = ? WHERE id = ? AND status = 'pending'`, 'Timed out waiting for operator approval', nowIso(), id).changes;
+    if (!changed) return;
     const task = this.tasks.get(row.taskId);
     if (task && task.status === 'waiting_approval') {
       this.tasks.update(task.id, { status: 'running' });
@@ -174,7 +204,8 @@ export class ApprovalService {
     }
     const status: Approval['status'] = decision === 'approve' ? 'approved' : 'denied';
     const ts = nowIso();
-    this.db.run(`UPDATE approvals SET status = ?, decision_note = ?, decided_at = ? WHERE id = ? AND status = 'pending'`, status, note, ts, row.id);
+    const changed = this.db.run(`UPDATE approvals SET status = ?, decision_note = ?, decided_at = ? WHERE id = ? AND status = 'pending'`, status, note, ts, row.id).changes;
+    if (!changed) throw new HttpError(409, 'Approval was already decided or timed out');
     if (task) {
       this.tasks.update(task.id, { status: 'running' });
       this.tasks.setPreviousStatus(task.id, null);
@@ -206,7 +237,8 @@ export class ApprovalService {
     const rows = this.db.all<ApprovalRow>(`SELECT a.*, t.title AS task_title FROM approvals a JOIN tasks t ON t.id = a.task_id WHERE a.task_id = ? AND a.status = 'pending'`, taskId);
     const ts = nowIso();
     for (const row of rows) {
-      this.db.run(`UPDATE approvals SET status = 'denied', decision_note = ?, decided_at = ? WHERE id = ? AND status = 'pending'`, note, ts, row.id);
+      const changed = this.db.run(`UPDATE approvals SET status = 'denied', decision_note = ?, decided_at = ? WHERE id = ? AND status = 'pending'`, note, ts, row.id).changes;
+      if (!changed) continue;
       this.settleWaiters(row.id, 'aborted');
       this.bus.emit('approval.updated', { approvalId: row.id, taskId, status: 'denied' });
     }
@@ -249,3 +281,22 @@ function redactDetails(details: Record<string, unknown>): Record<string, unknown
 }
 
 export type { TaskStatus };
+
+
+export interface ActionRisk { score: number; level: 'low' | 'medium' | 'high'; reasons: string[] }
+
+/** Deterministic risk score for a state-changing operator approval request. */
+export function scoreActionRisk(action: string, details: Record<string, unknown> = {}): ActionRisk {
+  let score = 30;
+  const reasons: string[] = [];
+  const method = String(details.method ?? '').toUpperCase();
+  const text = `${action} ${String(details.url ?? '')} ${JSON.stringify(details)}`.toLowerCase();
+  if (method === 'DELETE' || /\bdelete\b|destroy|drop|purge|deactivate/.test(text)) { score += 40; reasons.push('destructive verb/method'); }
+  else if (method === 'PUT' || method === 'PATCH' || /update|modify|role|permission|admin|password|transfer|refund|redeem|checkout|workflow|race/.test(text)) { score += 25; reasons.push('mutating or privileged action'); }
+  else if (method === 'POST' || /create|submit|invite|send|upload|comment|message/.test(text)) { score += 15; reasons.push('creates or submits data'); }
+  if (/admin|internal|debug|config|settings|user|account|billing|payment|auth|token|session|secret/.test(text)) { score += 15; reasons.push('sensitive surface'); }
+  if (/delete|remove|role|permission|password|transfer|refund/.test(text)) { score += 15; reasons.push('high-impact keyword'); }
+  if (/create|update|send|submit|invite|comment/.test(text)) { score += 5; reasons.push('persistent side effect'); }
+  const bounded = Math.min(100, Math.max(0, score));
+  return { score: bounded, level: bounded >= 70 ? 'high' : bounded >= 40 ? 'medium' : 'low', reasons: [...new Set(reasons)] };
+}

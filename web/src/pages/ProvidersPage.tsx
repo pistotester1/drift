@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { del, errorMessage, get, patch, post } from '../api';
 import type { ProviderPublic, ProviderTestResult } from '../../../src/shared/types';
+
+interface ProbeStep { name: string; ok: boolean; status?: number | null; latencyMs?: number; attempts?: number; chunks?: number; error?: string | null; contentPreview?: string }
+interface ProbeResult { ok: boolean; message?: string; model?: string; capabilities?: { chat: boolean; streaming: boolean; toolCalling: boolean; structuredJson: boolean; reasoningParameter: boolean | null }; steps?: ProbeStep[]; usage?: Record<string, unknown> | null; latencyMs?: number }
 import { API_TYPES, PROVIDER_KINDS } from '../../../src/shared/types';
 import { Link } from '../router';
 import { Icon } from '../components/Icon';
@@ -98,6 +101,7 @@ export function ProvidersPage() {
   const [deleteTarget, setDeleteTarget] = useState<ProviderPublic | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [busyId, setBusyId] = useState('');
+  const [probes, setProbes] = useState<Record<string, ProbeResult>>({});
 
   const load = () => get<ProviderPublic[]>('/api/providers').then((p) => { setProviders(p); setError(''); }).catch((e) => setError(errorMessage(e)));
   useEffect(() => {
@@ -112,6 +116,14 @@ export function ProvidersPage() {
       const r = await post<ProviderTestResult>(`/api/providers/${p.id}/test`, {});
       toast.push(r.ok ? `${p.name}: ${r.message}` : `${p.name}: ${r.message}`, r.ok ? 'success' : 'error');
       await load();
+    } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusyId(''); }
+  };
+  const probeProvider = async (p: ProviderPublic) => {
+    setBusyId(p.id);
+    try {
+      const r = await post<ProbeResult>(`/api/providers/${encodeURIComponent(p.id)}/probe`, { model: p.defaultModel || undefined });
+      setProbes((prev) => ({ ...prev, [p.id]: r }));
+      toast.push(r.ok ? `${p.name}: ${r.message ?? 'model probe ready'}` : `${p.name}: ${r.message ?? 'model probe failed'}`, r.ok ? 'success' : 'error');
     } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusyId(''); }
   };
   const setDefault = async (p: ProviderPublic) => {
@@ -167,14 +179,30 @@ export function ProvidersPage() {
                 <div className="small muted mb-8">Models <span className="mono">({p.models.length})</span>{p.defaultModel && <> · default <span className="mono" style={{ color: 'var(--accent-strong)' }}>{p.defaultModel}</span></>}</div>
                 {p.models.length === 0 ? <div className="small muted">No models cached. Test the connection to refresh the catalogue, or edit the provider to add models.</div> : (
                   <div className="model-chips">
-                    {p.models.slice(0, 14).map((m) => <span key={m.id} className={`model-chip ${m.id === p.defaultModel ? 'default' : ''}`}>{m.id}</span>)}
+                    {p.models.slice(0, 14).map((m) => <span key={m.id} className={`model-chip ${m.id === p.defaultModel ? 'default' : ''}`} title={m.free ? 'Free model (zero cost)' : m.pricing ? `$${m.pricing.input}/M in · $${m.pricing.output}/M out` : 'Pricing not reported'}>{m.id}{(m.free || m.pricing?.input === 0 && m.pricing?.output === 0) ? ' · free' : ''}</span>)}
                     {p.models.length > 14 && <span className="model-chip">+{p.models.length - 14} more</span>}
                   </div>
                 )}
               </div>
               {p.models.some((m) => m.source === 'seed') && <div className="tiny muted">Some models are seed examples — run Test &amp; refresh models with a valid key to load your live TokenRouter catalogue.</div>}
+              {probes[p.id] && (
+                <div className="card card-pad" style={{ padding: '10px 12px', background: 'var(--bg-inset, rgba(255,255,255,.02))' }}>
+                  <div className="row wrap" style={{ gap: 6, marginBottom: 6 }}>
+                    <span className={`badge badge-${probes[p.id].ok ? 'confirmed' : 'high'}`}>{probes[p.id].ok ? 'Model probe ready' : 'Model probe failed'}</span>
+                    {probes[p.id].model && <span className="tiny mono muted">{probes[p.id].model}</span>}
+                    {probes[p.id].latencyMs !== undefined && <span className="tiny muted">{probes[p.id].latencyMs}ms</span>}
+                  </div>
+                  {probes[p.id].capabilities && (
+                    <div className="row wrap" style={{ gap: 5, marginBottom: 6 }}>
+                      {Object.entries(probes[p.id].capabilities!).map(([k, v]) => <span key={k} className={`badge badge-${v === true ? 'confirmed' : v === false ? 'neutral' : 'outline'}`}>{k}: {v === null ? 'n/a' : String(v)}</span>)}
+                    </div>
+                  )}
+                  {(probes[p.id].steps ?? []).map((st) => <div key={st.name} className="tiny muted"><span style={{ color: st.ok ? 'var(--green)' : 'var(--red)' }}>{st.ok ? '✔' : '✘'}</span> {st.name}{st.latencyMs !== undefined ? ` · ${st.latencyMs}ms` : ''}{st.attempts && st.attempts > 1 ? ` · ${st.attempts} attempts` : ''}{st.error ? ` · ${truncate(st.error, 120)}` : ''}</div>)}
+                </div>
+              )}
               <div className="provider-actions">
                 <button className="btn btn-secondary btn-sm" onClick={() => testProvider(p)} disabled={busyId === p.id || !p.hasKey} title={!p.hasKey ? 'Set an API key first' : 'Test connectivity and refresh models'}>{busyId === p.id ? <span className="spinner" /> : <Icon name="refresh" size={14} />}Test &amp; refresh models</button>
+                <button className="btn btn-secondary btn-sm" onClick={() => probeProvider(p)} disabled={busyId === p.id || !p.hasKey} title={!p.hasKey ? 'Set an API key first' : 'Live probe: streaming, tool calling, structured JSON, reasoning parameter and usage'}>{busyId === p.id ? <span className="spinner" /> : <Icon name="zap" size={14} />}Probe model</button>
                 <button className="btn btn-secondary btn-sm" onClick={() => setModal({ mode: 'edit', provider: p })}><Icon name="edit" size={14} />Edit {p.hasKey ? '/ key' : '& key'}</button>
                 {!p.isDefault && <button className="btn btn-ghost btn-sm" onClick={() => setDefault(p)} disabled={busyId === p.id}><Icon name="check" size={14} />Set default</button>}
                 <button className="btn btn-ghost btn-icon btn-sm" onClick={() => setDeleteTarget(p)} title="Delete provider"><Icon name="trash" size={14} /></button>

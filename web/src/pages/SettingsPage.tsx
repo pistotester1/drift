@@ -37,6 +37,7 @@ export function SettingsPage() {
     setSettings((prev) => prev ? { ...prev, agentRoles: { ...prev.agentRoles, [role]: { ...prev.agentRoles[role], ...patch } } } : prev);
   };
   const setValue = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => setSettings((prev) => (prev ? { ...prev, [key]: value } : prev));
+  const setLimit = (key: keyof AppSettings['limits'], value: number) => setSettings((prev) => (prev ? { ...prev, limits: { ...prev.limits, [key]: value } } : prev));
 
   const save = async () => {
     setSaving(true);
@@ -102,6 +103,23 @@ export function SettingsPage() {
             <div className="form-grid mt-16">
               <div className="field"><label>Approval timeout (seconds)</label><input className="input" type="number" min={5} max={3600} value={settings.approvalTimeoutSeconds} onChange={(e) => setValue('approvalTimeoutSeconds', Number(e.target.value))} /><span className="field-hint">Unanswered approval requests are denied after this period (default 900s).</span></div>
               <div className="field"><label>Graceful stop grace period (seconds)</label><input className="input" type="number" min={5} max={600} value={settings.stopGraceSeconds} onChange={(e) => setValue('stopGraceSeconds', Number(e.target.value))} /><span className="field-hint">How long an agent has to finish and checkpoint after Stop before being aborted.</span></div>
+            </div>
+          </div>
+
+          <div className="card card-pad">
+            <div className="section-title"><Icon name="activity" size={14} /> Resource limits &amp; blast-radius controls</div>
+            <div className="small muted mb-12">Server-enforced per-task budgets for HTTP requests, rate/concurrency, response/decompression size, tool calls and external adapter executions. Requests beyond a limit are rejected and logged; DNS answers are pinned and private/reserved addresses are blocked unless explicitly scoped.</div>
+            <div className="form-grid">
+              <div className="field"><label>Max requests per task</label><input className="input" type="number" min={10} max={100000} value={settings.limits.maxRequestsPerTask} onChange={(e) => setLimit('maxRequestsPerTask', Number(e.target.value))} /><span className="field-hint">Total scoped HTTP requests (agent + browser proxy + adapters).</span></div>
+              <div className="field"><label>Max requests per host</label><input className="input" type="number" min={5} max={50000} value={settings.limits.maxRequestsPerHost} onChange={(e) => setLimit('maxRequestsPerHost', Number(e.target.value))} /></div>
+              <div className="field"><label>Max concurrent requests per host</label><input className="input" type="number" min={1} max={64} value={settings.limits.maxConcurrentPerHost} onChange={(e) => setLimit('maxConcurrentPerHost', Number(e.target.value))} /></div>
+              <div className="field"><label>Requests per second (per task)</label><input className="input" type="number" min={1} max={500} value={settings.limits.requestsPerSecond} onChange={(e) => setLimit('requestsPerSecond', Number(e.target.value))} /><span className="field-hint">Token-bucket sustained rate; burst allowance below.</span></div>
+              <div className="field"><label>Burst requests</label><input className="input" type="number" min={1} max={500} value={settings.limits.burstRequests} onChange={(e) => setLimit('burstRequests', Number(e.target.value))} /></div>
+              <div className="field"><label>Max raw response bytes</label><input className="input" type="number" min={1024} max={67108864} value={settings.limits.maxResponseBytes} onChange={(e) => setLimit('maxResponseBytes', Number(e.target.value))} /><span className="field-hint">Hard cap while reading response bytes (~{Math.round(settings.limits.maxResponseBytes / 1024 / 1024 * 10) / 10} MB).</span></div>
+              <div className="field"><label>Max decompressed bytes</label><input className="input" type="number" min={1024} max={134217728} value={settings.limits.maxDecompressedBytes} onChange={(e) => setLimit('maxDecompressedBytes', Number(e.target.value))} /><span className="field-hint">Bounds gzip/deflate/br decompression bombs (~{Math.round(settings.limits.maxDecompressedBytes / 1024 / 1024 * 10) / 10} MB).</span></div>
+              <div className="field"><label>Max tool calls per task</label><input className="input" type="number" min={10} max={100000} value={settings.limits.maxToolCalls} onChange={(e) => setLimit('maxToolCalls', Number(e.target.value))} /></div>
+              <div className="field"><label>Max external tool runs</label><input className="input" type="number" min={0} max={500} value={settings.limits.maxExternalToolRuns} onChange={(e) => setLimit('maxExternalToolRuns', Number(e.target.value))} /><span className="field-hint">Total confined adapter executions (nuclei, ffuf, semgrep, ...).</span></div>
+              <div className="field"><label>External tool timeout (seconds)</label><input className="input" type="number" min={5} max={900} value={settings.limits.externalToolTimeoutSeconds} onChange={(e) => setLimit('externalToolTimeoutSeconds', Number(e.target.value))} /></div>
             </div>
           </div>
 

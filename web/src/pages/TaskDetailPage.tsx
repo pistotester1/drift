@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { del, errorMessage, get, patch, post } from '../api';
-import type { Approval, Finding, HttpTraffic, PlanItem, Report, Retest, Task, TaskArtifact, TaskEvent, TaskStatus } from '../../../src/shared/types';
+import type { Approval, CoverageEntry, CoverageSummary, EvidenceManifest, Finding, HttpTraffic, PlanItem, Report, ResourceStats, Retest, Task, TaskArtifact, TaskEvent, TaskRun, TaskStatus, ToolExecution } from '../../../src/shared/types';
 import { Link, navigate } from '../router';
 import { Icon } from '../components/Icon';
 import { ConfirmDialog, EmptyState, ErrorBanner, InfoBanner, KindBadge, LoadingBlock, MethodBadge, ProgressBar, RetestBadge, SeverityBadge, StatusBadge, VerificationBadge } from '../components/ui';
@@ -8,8 +8,8 @@ import { useLiveState, useToast } from '../live';
 import { bytes, clock, fmtDate, formatDuration, timeAgo, titleCase, truncate, tryPrettyJson } from '../format';
 
 interface Checkpoint { id: number; kind: string; state: Record<string, unknown>; createdAt: string }
-interface TaskDetail extends Task { checkpoints?: Checkpoint[]; artifacts?: TaskArtifact[]; trafficCount?: number; plan?: PlanItem[]; planCounts?: { total: number; pending: number; inProgress: number; done: number; skipped: number } }
-interface TrafficSummary { id: string; taskId: string; role: string; method: string; url: string; status: number | null; durationMs: number; error: string | null; ts: string; hasRequestBody: boolean; hasResponseBody: boolean; responseTruncated: boolean }
+interface TaskDetail extends Task { checkpoints?: Checkpoint[]; artifacts?: TaskArtifact[]; trafficCount?: number; plan?: PlanItem[]; planCounts?: { total: number; pending: number; inProgress: number; done: number; skipped: number }; runs?: TaskRun[]; coverage?: CoverageSummary; coverageEntries?: CoverageEntry[]; toolExecutions?: ToolExecution[]; resource?: ResourceStats }
+interface TrafficSummary { id: string; taskId: string; role: string; agentName?: string; sessionId?: string | null; runId?: string | null; toolName?: string; method: string; url: string; status: number | null; durationMs: number; error: string | null; ts: string; hasRequestBody: boolean; hasResponseBody: boolean; responseTruncated: boolean }
 
 const TERMINAL: TaskStatus[] = ['completed', 'failed', 'canceled', 'stopped'];
 const ACTIVE_RETEST: TaskStatus[] = ['queued', 'running', 'paused', 'waiting_approval', 'stopping'];
@@ -63,7 +63,7 @@ function TrafficDrawer({ id, onClose }: { id: string; onClose: () => void }) {
             <>
               <div className="http-card">
                 <div className="http-card-head"><MethodBadge method={t.method} /><span className="break grow">{t.url}</span>{t.error ? <span className="status-code status-err">ERROR</span> : <span className={`status-code ${statusCls}`}>{t.status ?? '—'}</span>}</div>
-                <div className="small muted" style={{ padding: '8px 13px 0' }}>Captured {fmtDate(t.ts, true)} · {t.durationMs}ms · role: {t.role} · headers redacted for storage</div>
+                <div className="small muted" style={{ padding: '8px 13px 0' }}>Captured {fmtDate(t.ts, true)} · {t.durationMs}ms · role: {t.role}{t.agentName ? ` / ${t.agentName}` : ''}{t.toolName ? ` · tool: ${t.toolName}` : ''}{t.runId ? ` · run: ${t.runId}` : ''} · headers redacted for storage</div>
               </div>
               <div className="http-card">
                 <div className="http-card-head"><b>Request</b></div>
@@ -114,6 +114,8 @@ export function TaskDetailPage({ id }: { id: string }) {
   const [findings, setFindings] = useState<Finding[]>([]);
   const [traffic, setTraffic] = useState<TrafficSummary[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
+  const [manifests, setManifests] = useState<EvidenceManifest[]>([]);
+  const [manifestVerify, setManifestVerify] = useState<Record<string, { ok: boolean; signatureValid: boolean; digestValid: boolean; chainValid: boolean; liveValid?: boolean }>>({});
   const [planTitle, setPlanTitle] = useState('');
   const [planPhase, setPlanPhase] = useState('testing');
   const [planPriority, setPlanPriority] = useState('2');
@@ -137,14 +139,15 @@ export function TaskDetailPage({ id }: { id: string }) {
     try {
       const t = await get<TaskDetail>(`/api/tasks/${encodeURIComponent(id)}`);
       setTask(t);
-      const [ap, ev, fi, tr, rp] = await Promise.all([
+      const [ap, ev, fi, tr, rp, mf] = await Promise.all([
         get<Approval[]>(`/api/approvals?task_id=${encodeURIComponent(t.id)}&limit=100`),
         get<TaskEvent[]>(`/api/tasks/${encodeURIComponent(t.id)}/events?limit=400&order=desc`),
         get<Finding[]>(`/api/findings?task_id=${encodeURIComponent(t.id)}&limit=200`),
         get<TrafficSummary[]>(`/api/tasks/${encodeURIComponent(t.id)}/traffic?limit=300`),
         get<Report[]>(`/api/reports?task_id=${encodeURIComponent(t.id)}&limit=100`),
+        get<EvidenceManifest[]>(`/api/tasks/${encodeURIComponent(t.id)}/evidence-manifests`),
       ]);
-      setApprovals(ap); setEvents(ev.slice().reverse()); setFindings(fi); setTraffic(tr); setReports(rp);
+      setApprovals(ap); setEvents(ev.slice().reverse()); setFindings(fi); setTraffic(tr); setReports(rp); setManifests(mf);
       if (t.kind === 'retest' && t.findingId) {
         setRetestFindingId(t.findingId);
         try {
@@ -310,6 +313,23 @@ export function TaskDetailPage({ id }: { id: string }) {
     }
   };
 
+  const createManifest = async () => {
+    setBusy('manifest');
+    try {
+      const m = await post<EvidenceManifest>(`/api/tasks/${encodeURIComponent(id)}/evidence-manifest`, {});
+      toast.push(`Evidence manifest #${m.seq} created (${m.id})`, 'success');
+      setManifests((prev) => [m, ...prev]);
+    } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusy(''); }
+  };
+  const verifyManifest = async (manifestId: string, live: boolean) => {
+    setBusy(`verify-${manifestId}`);
+    try {
+      const v = await get<{ ok: boolean; signatureValid: boolean; digestValid: boolean; chainValid: boolean; liveValid?: boolean }>(`/api/evidence-manifests/${encodeURIComponent(manifestId)}/verify${live ? '?live=1' : ''}`);
+      setManifestVerify((prev) => ({ ...prev, [manifestId]: v }));
+      toast.push(v.ok ? 'Manifest verification passed' : 'Manifest verification FAILED', v.ok ? 'success' : 'error');
+    } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusy(''); }
+  };
+
   const addPlanItem = async () => {
     if (planTitle.trim().length < 3) { toast.push('Plan item title must be at least 3 characters', 'error'); return; }
     setBusy('plan');
@@ -350,6 +370,8 @@ export function TaskDetailPage({ id }: { id: string }) {
     { id: 'findings', label: 'Findings', count: findings.length, icon: 'findings' },
     { id: 'traffic', label: 'Traffic', count: traffic.length, icon: 'link' },
     { id: 'artifacts', label: 'Artifacts', count: task.artifacts?.length ?? 0, icon: 'eye' },
+    { id: 'coverage', label: 'Coverage', count: task.coverage?.total ?? 0, icon: 'shield' },
+    { id: 'runs', label: 'Runs & tools', count: (task.runs?.length ?? 0) + (task.toolExecutions?.length ?? 0), icon: 'activity' },
     { id: 'details', label: 'Details & checkpoints', icon: 'info' },
   ];
   if (task.kind === 'assessment') tabs.push({ id: 'reports', label: 'Reports', count: reports.length, icon: 'reports' });
@@ -411,6 +433,7 @@ export function TaskDetailPage({ id }: { id: string }) {
                 <div><div className="approval-title"><Icon name="lock" size={14} style={{ verticalAlign: -2, marginRight: 5 }} />Operator approval required: {a.action}</div><div className="approval-reason">{a.reason} · requested {timeAgo(a.createdAt)} · <span className="mono">{a.id}</span></div></div>
                 <span className="badge badge-waiting-approval">Task waiting</span>
               </div>
+              {a.risk && <div className="row wrap mt-8" style={{ gap: 6 }}><span className={`badge badge-${a.risk.level === 'high' ? 'high' : a.risk.level === 'medium' ? 'medium' : 'low'}`}>Risk {a.risk.level} · {a.risk.score}/100</span>{a.risk.reasons.map((r) => <span key={r} className="tiny muted">{r}</span>)}</div>}
               {a.details && Object.keys(a.details).length > 0 && <details className="event-detail mt-8"><summary>Request details</summary><pre>{JSON.stringify(a.details, null, 2)}</pre></details>}
               <div className="approval-actions">
                 <input className="input input-sm" placeholder="Optional note for the audit log…" value={approvalNotes[a.id] ?? ''} onChange={(e) => setApprovalNotes((p) => ({ ...p, [a.id]: e.target.value }))} />
@@ -530,7 +553,7 @@ export function TaskDetailPage({ id }: { id: string }) {
                         <td><span className="traffic-url" title={t.url}>{t.url}</span></td>
                         <td>{t.error ? <span className="status-code status-err">ERROR</span> : <span className={`status-code ${t.status && t.status < 300 ? 'status-2' : t.status && t.status < 400 ? 'status-3' : t.status && t.status < 500 ? 'status-4' : 'status-5'}`}>{t.status ?? '—'}</span>}</td>
                         <td className="small muted mono">{t.durationMs}ms</td>
-                        <td className="small">{t.role}</td>
+                        <td className="small">{t.role}{t.agentName && t.agentName !== t.role ? ` / ${t.agentName}` : ''}{t.toolName ? <div className="tiny faint mono">{t.toolName}{t.runId ? ` · ${t.runId}` : ''}</div> : null}</td>
                         <td className="tiny mono faint">{t.id}</td>
                       </tr>
                     ))}
@@ -551,6 +574,131 @@ export function TaskDetailPage({ id }: { id: string }) {
                 ))}
               </div>
             )
+          )}
+
+          {tab === 'coverage' && (
+            <div className="stack">
+              <div className="card card-pad">
+                <div className="section-title"><Icon name="shield" size={14} /> Coverage ledger</div>
+                {!task.coverage || task.coverage.total === 0 ? <div className="small muted">No coverage cells recorded yet. Controlled tests (drift_test) and findings record coverage automatically; agents and operators can also record cells.</div> : (
+                  <>
+                    <div className="row wrap mb-12" style={{ gap: 8 }}>
+                      <span className="badge badge-neutral">{task.coverage.total} cells</span>
+                      {Object.entries(task.coverage.byStatus).map(([st, n]) => <span key={st} className="badge badge-outline">{st}: {n}</span>)}
+                      {task.coverage.gaps.length > 0 ? <span className="badge badge-medium">{task.coverage.gaps.length} endpoint(s) with gaps</span> : <span className="badge badge-confirmed">no gaps</span>}
+                    </div>
+                    {task.coverage.gaps.length > 0 && <div className="banner banner-warn small mb-12"><Icon name="alert" size={15} style={{ flex: '0 0 15px', marginTop: 2 }} /><div>{task.coverage.gaps.slice(0, 8).map((g) => `${g.method} ${g.endpoint} — missing ${g.missingClasses.join(', ')}`).join(' · ')}{task.coverage.gaps.length > 8 ? ` · +${task.coverage.gaps.length - 8} more` : ''}</div></div>}
+                    <div className="table-wrap">
+                      <table className="table">
+                        <thead><tr><th>Endpoint</th><th>Method</th><th>Class</th><th>Identity</th><th>Status</th><th>Result</th><th>Updated</th></tr></thead>
+                        <tbody>
+                          {(task.coverageEntries ?? []).map((c) => (
+                            <tr key={c.id}>
+                              <td><span className="mono small break">{c.endpoint}</span></td>
+                              <td><MethodBadge method={c.method} /></td>
+                              <td className="small">{c.vulnClass}</td>
+                              <td className="small muted">{c.identity}</td>
+                              <td><span className={`badge badge-${c.status === 'candidate' || c.status === 'verified' ? 'high' : c.status === 'negative' || c.status === 'falsified' ? 'confirmed' : 'neutral'}`}>{c.status}</span></td>
+                              <td className="small muted">{truncate(c.result, 34)}</td>
+                              <td className="tiny muted nowrap">{fmtDate(c.updatedAt, true)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'runs' && (
+            <div className="stack">
+              <div className="card card-pad">
+                <div className="section-title"><Icon name="activity" size={14} /> Execution ledger ({(task.runs ?? []).length})</div>
+                {(task.runs ?? []).length === 0 ? <div className="small muted">No agent runs recorded for this task yet.</div> : (
+                  <div className="table-wrap">
+                    <table className="table">
+                      <thead><tr><th>Role / agent</th><th>Status</th><th>Provider / model</th><th>Turns</th><th>Tokens in / out</th><th>Cost</th><th>Basis</th><th>Error</th></tr></thead>
+                      <tbody>
+                        {task.runs!.map((r) => (
+                          <tr key={r.id}>
+                            <td><div className="cell-title">{r.role}{r.specialistType ? ` · ${r.specialistType}` : ''}</div><div className="cell-sub mono">{r.agentName} · {r.id}</div></td>
+                            <td><span className={`badge badge-${r.status === 'completed' ? 'confirmed' : r.status === 'running' ? 'running' : r.status === 'aborted' || r.status === 'failed' ? 'high' : 'neutral'}`}>{r.status}</span></td>
+                            <td className="small mono break">{r.providerId ?? 'default'} / {r.model || 'default'}</td>
+                            <td className="mono small">{r.turns}</td>
+                            <td className="mono small">{r.tokensIn.toLocaleString()} / {r.tokensOut.toLocaleString()}</td>
+                            <td className="mono small">${r.cost.toFixed(4)}</td>
+                            <td className="small muted">{r.costBasis}</td>
+                            <td className="small" style={{ color: r.error ? 'var(--red)' : undefined }}>{truncate(r.error, 40)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+              <div className="card card-pad">
+                <div className="section-title"><Icon name="externalTool" size={14} /> External tool executions ({(task.toolExecutions ?? []).length})</div>
+                {(task.toolExecutions ?? []).length === 0 ? <div className="small muted">No external adapter executions. Agents can use confined adapters (nuclei, httpx, subfinder, katana, naabu, dnsx, ffuf, semgrep, zap) through drift_tool when installed.</div> : (
+                  <div className="table-wrap">
+                    <table className="table">
+                      <thead><tr><th>Tool</th><th>Status</th><th>Exit</th><th>Duration</th><th>By</th><th>Artifact</th><th>Error</th></tr></thead>
+                      <tbody>
+                        {task.toolExecutions!.map((e) => (
+                          <tr key={e.id}>
+                            <td><div className="cell-title">{e.toolName}</div><div className="cell-sub mono">{e.id}</div></td>
+                            <td><span className={`badge badge-${e.status === 'completed' ? 'confirmed' : e.status === 'running' ? 'running' : 'high'}`}>{e.status}</span></td>
+                            <td className="mono small">{e.exitCode ?? '—'}</td>
+                            <td className="mono small">{e.durationMs}ms</td>
+                            <td className="small muted">{e.createdByRole} / {e.agentName}</td>
+                            <td className="tiny mono">{e.artifactId ?? '—'}</td>
+                            <td className="small" style={{ color: e.error ? 'var(--red)' : undefined }}>{truncate(e.error, 50)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {task.resource && (
+                  <div className="small muted mt-12">Resource usage: {task.resource.requests}/{task.resource.limits.maxRequestsPerTask} requests · {task.resource.toolCalls}/{task.resource.limits.maxToolCalls} tool calls · {task.resource.externalToolRuns}/{task.resource.limits.maxExternalToolRuns} external runs · active {task.resource.activeRequests}</div>
+                )}
+              </div>
+              <div className="card card-pad">
+                <div className="between wrap mb-12">
+                  <div className="section-title" style={{ margin: 0 }}><Icon name="file" size={14} /> Signed evidence manifests ({manifests.length})</div>
+                  <button className="btn btn-primary btn-sm" onClick={createManifest} disabled={busy === 'manifest'}>{busy === 'manifest' ? <span className="spinner" /> : <Icon name="shield" size={14} />}Create manifest snapshot</button>
+                </div>
+                <div className="small muted mb-12">Snapshots include findings, evidence, traffic and artifact digests in a signed, hash-chained manifest. Verify later to detect DB/file tampering; publish the digest externally to anchor beyond this host.</div>
+                {manifests.length === 0 ? <div className="small muted">No evidence manifests yet.</div> : (
+                  <div className="table-wrap">
+                    <table className="table">
+                      <thead><tr><th>Seq</th><th>Manifest</th><th>Digest</th><th>Created</th><th>Verification</th></tr></thead>
+                      <tbody>
+                        {manifests.map((m) => {
+                          const v = manifestVerify[m.id];
+                          return (
+                            <tr key={m.id}>
+                              <td className="mono">#{m.seq}</td>
+                              <td><div className="cell-title mono small">{m.id}</div><div className="cell-sub">prev {m.previousDigest ? m.previousDigest.slice(0, 16) + '…' : 'genesis'}</div></td>
+                              <td className="mono tiny break">{m.digest.slice(0, 24)}…</td>
+                              <td className="small muted nowrap">{fmtDate(m.createdAt, true)}</td>
+                              <td>
+                                <div className="row wrap" style={{ gap: 6 }}>
+                                  <button className="btn btn-secondary btn-sm" onClick={() => verifyManifest(m.id, false)} disabled={busy === `verify-${m.id}`}>Verify</button>
+                                  <button className="btn btn-ghost btn-sm" onClick={() => verifyManifest(m.id, true)} disabled={busy === `verify-${m.id}`}>Verify + live</button>
+                                  {v && <span className={`badge badge-${v.ok ? 'confirmed' : 'high'}`}>{v.ok ? 'valid' : 'INVALID'}{v.liveValid === false ? ' · live mismatch' : ''}</span>}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
           )}
 
           {tab === 'details' && (

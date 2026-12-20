@@ -198,3 +198,14 @@ export async function integrationsUpdate(client: ApiClient, id: string, opts: Cl
   if (opts.json) { printJson(updated); return; }
   process.stdout.write(`${pc.green('Webhook updated')}: ${updated.name} → ${updated.url}\n`);
 }
+
+export async function assetsEdges(client: ApiClient, opts: CliOptions & { project?: string; relation?: string; limit?: number }): Promise<void> {
+  const qs = new URLSearchParams();
+  if (opts.project) qs.set('project_id', opts.project);
+  if (opts.relation) qs.set('relation', opts.relation);
+  if (opts.limit) qs.set('limit', String(opts.limit));
+  const edges = await client.get<Array<{ id: string; relation: string; fromType: string; fromValue: string; toType: string; toValue: string; createdAt: string }>>(`/api/assets/edges?${qs.toString()}`);
+  if (opts.json) { printJson(edges); return; }
+  if (!edges.length) { process.stdout.write('No asset relationships recorded yet.\n'); return; }
+  process.stdout.write(table(['Relation', 'From', 'To', 'Created'], edges.map((e) => [e.relation, truncate(`${e.fromType}:${e.fromValue}`, 46), truncate(`${e.toType}:${e.toValue}`, 46), fmtDate(e.createdAt)]), { maxWidth: 46 }) + '\n');
+}

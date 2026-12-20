@@ -1,6 +1,6 @@
 {
   "name": "drift-security",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "DRIFT \u2014 unified AI-powered penetration testing and bug hunting platform with independent verification",
   "type": "module",
   "bin": {
@@ -24,7 +24,10 @@
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",
+    "acorn": "^8.19.2",
+    "acorn-walk": "^8.3.5",
     "commander": "^14.0.2",
+    "node-html-parser": "^9.0.22",
     "picocolors": "^1.1.1",
     "playwright-core": "^1.57.0",
     "typebox": "^1.0.0",

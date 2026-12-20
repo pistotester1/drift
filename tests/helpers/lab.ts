@@ -25,6 +25,9 @@ export function createLab(): Lab {
     2: { id: 2, name: 'Bob Victim', email: 'bob@lab.example', role: 'user', secret: 'lab-bob-private' },
   };
   const server = http.createServer(async (req, res) => {
+    req.on('error', () => { /* client reset */ });
+    res.on('error', () => { /* client reset */ });
+    try {
     let raw = '';
     for await (const c of req) raw += c;
     const u = new URL(req.url || '/', 'http://127.0.0.1');
@@ -86,7 +89,11 @@ export function createLab(): Lab {
       return send(200, 'APP_ENV=lab\nDATABASE_URL=postgres://lab:lab@db.internal/lab\nAPP_KEY=lab-not-a-real-secret\n', { 'content-type': 'text/plain' });
     }
     return send(404, '<h1>Not found</h1>');
+    } catch {
+      try { if (!res.headersSent) { res.writeHead(500); res.end('lab error'); } else res.end(); } catch { /* client aborted */ }
+    }
   });
+  server.on('clientError', (_err, socket) => { try { socket.destroy(); } catch { /* ignore */ } });
   return {
     state,
     get port() { return boundPort; },

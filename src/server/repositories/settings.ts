@@ -1,6 +1,21 @@
-import type { AppSettings } from '../../shared/types.js';
+import type { AppSettings, ResourceLimits } from '../../shared/types.js';
 import { Database } from '../db.js';
 import { nowIso } from '../crypto.js';
+
+export function defaultLimits(): ResourceLimits {
+  return {
+    maxRequestsPerTask: 1500,
+    maxRequestsPerHost: 1000,
+    maxConcurrentPerHost: 6,
+    requestsPerSecond: 100,
+    burstRequests: 50,
+    maxResponseBytes: 3_000_000,
+    maxDecompressedBytes: 5_000_000,
+    maxToolCalls: 500,
+    maxExternalToolRuns: 25,
+    externalToolTimeoutSeconds: 120,
+  };
+}
 
 export function defaultSettings(): AppSettings {
   return {
@@ -19,6 +34,7 @@ export function defaultSettings(): AppSettings {
     stopGraceSeconds: 30,
     browserEnabled: true,
     defaultAllowStateChanges: false,
+    limits: defaultLimits(),
   };
 }
 
@@ -39,6 +55,7 @@ export class SettingsRepo {
           verifier: { ...defaults.agentRoles.verifier, ...(stored.agentRoles?.verifier ?? {}) },
           retest: { ...defaults.agentRoles.retest, ...(stored.agentRoles?.retest ?? {}) },
         },
+        limits: { ...defaults.limits, ...(stored.limits ?? {}) },
       };
     } catch {
       return defaults;
@@ -55,6 +72,7 @@ export class SettingsRepo {
         verifier: { ...current.agentRoles.verifier, ...(patch.agentRoles?.verifier ?? {}) },
         retest: { ...current.agentRoles.retest, ...(patch.agentRoles?.retest ?? {}) },
       },
+      limits: { ...current.limits, ...(patch.limits ?? {}) },
     };
     this.db.run(
       `INSERT INTO settings(key, value, updated_at) VALUES ('app', ?, ?)

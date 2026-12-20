@@ -199,7 +199,7 @@ export async function startServer(platform: Platform, opts: StartServerOptions):
 }
 
 function createRequestHandler(platform: Platform, opts: StartServerOptions): (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> {
-  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db } = platform;
+  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, toolExecutions, evidence, adapters } = platform;
   const webDist = webDistDir();
   const sessionExpected = sessionCookieValue(platform.apiToken);
 
@@ -534,7 +534,17 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           timestamp: nowIso(), version: VERSION, platform: process.platform, arch: process.arch, node: process.version, pid: process.pid, uptimeSeconds: Math.round(process.uptime()),
           memory: { rssBytes: mem.rss, heapUsedBytes: mem.heapUsed, heapTotalBytes: mem.heapTotal },
           storage, checks, recentErrors,
-          counts: { activeRuns: orchestrator.activeRunCount(), tasks: tasks.countByStatus(), pendingApprovals: approvals.pendingCount(), providers: providerCounts, webhooks: webhookList.length, assets: assets.summary().total, knowledge: Number(db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM knowledge_entries`)?.c ?? 0) },
+          counts: {
+            activeRuns: orchestrator.activeRunCount(), tasks: tasks.countByStatus(), pendingApprovals: approvals.pendingCount(), providers: providerCounts, webhooks: webhookList.length,
+            assets: assets.summary().total, knowledge: Number(db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM knowledge_entries`)?.c ?? 0),
+            toolExecutions: Number(db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM tool_executions`)?.c ?? 0),
+            evidenceManifests: Number(db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM evidence_manifests`)?.c ?? 0),
+            coverageCells: Number(db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM test_coverage`)?.c ?? 0),
+            activeRequests: governor.stats().activeRequests,
+          },
+          governor: governor.stats(),
+          limits: settings.get().limits,
+          adapters: (await adapters.list(false) as { adapters?: unknown[] }).adapters ?? [],
           externalTools: detectExternalTools(false).filter((x) => x.installed).map((x) => ({ name: x.name, version: x.version })),
         });
         return;
@@ -546,6 +556,13 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         const resolved = projectId ? projects.resolve(projectId) : undefined;
         if (projectId && !resolved) { sendJson(res, 200, []); return; }
         sendJson(res, 200, assets.list({ projectId: resolved?.id, type: queryOne(url, 'type'), search: queryOne(url, 'search'), limit: toInt(queryOne(url, 'limit'), 400) }));
+        return;
+      }
+      if (pathname === '/api/assets/edges' && method === 'GET') {
+        const projectId = queryOne(url, 'project_id');
+        const resolved = projectId ? projects.resolve(projectId) : undefined;
+        if (projectId && !resolved) { sendJson(res, 200, []); return; }
+        sendJson(res, 200, assets.edges(resolved?.id, queryOne(url, 'relation'), toInt(queryOne(url, 'limit'), 500)));
         return;
       }
       if (pathname === '/api/assets/summary' && method === 'GET') {
@@ -711,6 +728,24 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           if (!TASK_PROFILES.includes(body.defaultProfile as TaskProfile)) throw new HttpError(400, 'Invalid default profile');
           patch.defaultProfile = body.defaultProfile;
         }
+        if (body.limits && typeof body.limits === 'object') {
+          const rawLimits = body.limits as Record<string, unknown>;
+          const currentLimits = current.limits;
+          const bounds: Record<keyof typeof currentLimits, [number, number]> = {
+            maxRequestsPerTask: [10, 100000], maxRequestsPerHost: [5, 50000], maxConcurrentPerHost: [1, 64], requestsPerSecond: [1, 500], burstRequests: [1, 500],
+            maxResponseBytes: [1024, 64 * 1024 * 1024], maxDecompressedBytes: [1024, 128 * 1024 * 1024], maxToolCalls: [10, 100000], maxExternalToolRuns: [0, 500],
+            externalToolTimeoutSeconds: [5, 900],
+          };
+          const nextLimits = { ...currentLimits };
+          for (const [key, [min, max]] of Object.entries(bounds) as Array<[keyof typeof currentLimits, [number, number]]>) {
+            if (rawLimits[key] !== undefined) {
+              const n = Number(rawLimits[key]);
+              if (!Number.isFinite(n)) throw new HttpError(400, `limits.${key} must be a number`);
+              nextLimits[key] = Math.min(max, Math.max(min, Math.round(n)));
+            }
+          }
+          patch.limits = nextLimits;
+        }
         if (body.agentRoles && typeof body.agentRoles === 'object') {
           const roles: Record<string, { providerId: string; model: string; thinking?: ThinkingLevel }> = {};
           for (const role of ['assessment', 'verifier', 'retest'] as const) {
@@ -789,7 +824,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           return;
         }
       }
-      m = pathname.match(/^\/api\/providers\/([^/]+)\/(test|refresh-models|default|models)$/);
+      m = pathname.match(/^\/api\/providers\/([^/]+)\/(test|refresh-models|default|models|probe)$/);
       if (m) {
         const id = decodeURIComponent(m[1]);
         const action = m[2];
@@ -800,7 +835,15 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           return;
         }
         if (action === 'default' && method === 'POST') {
+          audit.add(actor, 'provider.default_set', 'provider', id);
           sendJson(res, 200, providers.setDefault(id));
+          return;
+        }
+        if (action === 'probe') {
+          if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+          const body = asObject(await readBody(req));
+          const result = await providers.probe(id, { model: body.model ? String(body.model) : undefined, thinking: body.thinking ? String(body.thinking) : undefined });
+          sendJson(res, 200, result);
           return;
         }
         if (action === 'models' && method === 'GET') {
@@ -911,7 +954,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           profile: (body.profile as TaskProfile | undefined) ?? undefined,
           authorized: body.authorized === true,
           authorizationNote: String(body.authorizationNote ?? body.authorization_note ?? ''),
-          allowStateChanges: body.allowStateChanges !== undefined ? Boolean(body.allowStateChanges) : body.allow_destructive !== undefined ? Boolean(body.allow_destructive) : false,
+          allowStateChanges: body.allowStateChanges !== undefined ? Boolean(body.allowStateChanges) : body.allow_destructive !== undefined ? Boolean(body.allow_destructive) : settings.get().defaultAllowStateChanges,
           providerId: body.providerId ? String(body.providerId) : body.provider_id ? String(body.provider_id) : undefined,
           model: body.model ? String(body.model) : undefined,
           verifierProviderId: body.verifierProviderId ? String(body.verifierProviderId) : undefined,
@@ -921,6 +964,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           timeoutSeconds: body.timeoutSeconds !== undefined ? Number(body.timeoutSeconds) : body.timeout_seconds !== undefined ? Number(body.timeout_seconds) : undefined,
           start: Boolean(body.start),
         };
+        if (input.thinking && !(THINKING_LEVELS as readonly string[]).includes(input.thinking)) throw new HttpError(400, `Invalid thinking level: ${input.thinking}`);
         const task = await orchestrator.createTask(input, actor);
         sendJson(res, 201, task);
         return;
@@ -931,7 +975,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         if (method === 'GET') {
           const task = orchestrator.resolveTask(id);
           const detail = tasks.get(task.id)!;
-          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id) });
+          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id) });
           return;
         }
         if (method === 'PATCH') {
@@ -1008,7 +1052,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         sendJson(
           res,
           200,
-          rows.map((t) => ({ id: t.id, taskId: t.taskId, role: t.role, method: t.method, url: t.url, status: t.status, durationMs: t.durationMs, error: t.error, ts: t.ts, hasRequestBody: Boolean(t.requestBody), hasResponseBody: Boolean(t.responseBody), responseTruncated: t.responseTruncated })),
+          rows.map((t) => ({ id: t.id, taskId: t.taskId, role: t.role, agentName: t.agentName, sessionId: t.sessionId, runId: t.runId, toolName: t.toolName, method: t.method, url: t.url, status: t.status, durationMs: t.durationMs, error: t.error, ts: t.ts, hasRequestBody: Boolean(t.requestBody), hasResponseBody: Boolean(t.responseBody), responseTruncated: t.responseTruncated })),
         );
         return;
       }
@@ -1058,6 +1102,121 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
       }
 
       // ---- Traffic detail ----
+      // ---- v3: runs, coverage, tool executions, evidence manifests, resources, adapters ----
+      const runsMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/runs$/);
+      if (runsMatch && method === 'GET') {
+        const task = orchestrator.resolveTask(decodeURIComponent(runsMatch[1]));
+        sendJson(res, 200, runs.list(task.id, toInt(queryOne(url, 'limit'), 100)));
+        return;
+      }
+      const coverageMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/coverage$/);
+      if (coverageMatch) {
+        const task = orchestrator.resolveTask(decodeURIComponent(coverageMatch[1]));
+        if (method === 'GET') { sendJson(res, 200, { summary: coverage.summary(task.id), entries: coverage.list(task.id, { limit: toInt(queryOne(url, 'limit'), 500) }) }); return; }
+        if (method === 'POST') {
+          const body = asObject(await readBody(req));
+          const endpoint = String(body.endpoint ?? '').trim();
+          if (!endpoint) throw new HttpError(400, 'endpoint is required');
+          const statuses = ['planned', 'testing', 'tested', 'negative', 'candidate', 'verified', 'falsified', 'blocked', 'skipped'];
+          const status = String(body.status ?? 'tested').toLowerCase();
+          if (!statuses.includes(status)) throw new HttpError(400, `status must be one of ${statuses.join(', ')}`);
+          const evidenceIds = Array.isArray(body.evidenceTrafficIds) ? body.evidenceTrafficIds.map(String) : Array.isArray(body.evidence_traffic_ids) ? body.evidence_traffic_ids.map(String) : [];
+          for (const tid of evidenceIds) { const t = traffic.get(tid); if (!t || t.taskId !== task.id) throw new HttpError(400, `traffic ${tid} does not belong to task`); }
+          const entry = coverage.upsert({ taskId: task.id, endpoint, method: body.method ? String(body.method).toUpperCase() : 'GET', vulnClass: String(body.vulnClass ?? body.vuln_class ?? 'general'), identity: String(body.identity ?? actor), status: status as Parameters<typeof coverage.upsert>[0]['status'], result: String(body.result ?? 'operator-recorded'), notes: String(body.notes ?? '').slice(0, 1000), evidenceTrafficIds: evidenceIds });
+          audit.add(actor, 'coverage.updated', 'task', task.id, { coverageId: entry.id, endpoint, vulnClass: entry.vulnClass, status });
+          sendJson(res, 200, { entry, summary: coverage.summary(task.id) });
+          return;
+        }
+      }
+      const toolExecMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/tool-executions$/);
+      if (toolExecMatch && method === 'GET') {
+        const task = orchestrator.resolveTask(decodeURIComponent(toolExecMatch[1]));
+        sendJson(res, 200, toolExecutions.list(task.id, toInt(queryOne(url, 'limit'), 50)));
+        return;
+      }
+      const manifestListMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/evidence-manifests$/);
+      if (manifestListMatch) {
+        const task = orchestrator.resolveTask(decodeURIComponent(manifestListMatch[1]));
+        if (method === 'GET') { sendJson(res, 200, evidence.list(task.id)); return; }
+        if (method === 'POST') {
+          const manifest = evidence.createManifest(task.id, actor);
+          sendJson(res, 201, manifest);
+          return;
+        }
+      }
+      const manifestCreateMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/evidence-manifest$/);
+      if (manifestCreateMatch && method === 'POST') {
+        const task = orchestrator.resolveTask(decodeURIComponent(manifestCreateMatch[1]));
+        sendJson(res, 201, evidence.createManifest(task.id, actor));
+        return;
+      }
+      const manifestMatch = pathname.match(/^\/api\/evidence-manifests\/([^/]+)(?:\/(verify))?$/);
+      if (manifestMatch) {
+        const id = decodeURIComponent(manifestMatch[1]);
+        if (manifestMatch[2] === 'verify' && method === 'GET') {
+          const verifyRes = evidence.verify(id, { live: queryOne(url, 'live') === '1' });
+          if (!verifyRes) throw new HttpError(404, 'Evidence manifest not found');
+          sendJson(res, 200, verifyRes);
+          return;
+        }
+        if (method === 'GET') {
+          const m = evidence.get(id);
+          if (!m) throw new HttpError(404, 'Evidence manifest not found');
+          sendJson(res, 200, m);
+          return;
+        }
+      }
+      if (pathname === '/api/resources' && method === 'GET') {
+        sendJson(res, 200, governor.stats());
+        return;
+      }
+      if (pathname === '/api/adapters' && method === 'GET') {
+        sendJson(res, 200, await adapters.list(queryOne(url, 'probe') === '1'));
+        return;
+      }
+      const adapterRunMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/adapters\/run$/);
+      if (pathname === '/api/adapters/run' || (adapterRunMatch && method === 'POST')) {
+        if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+        const body = asObject(await readBody(req));
+        const task = adapterRunMatch ? orchestrator.resolveTask(decodeURIComponent(adapterRunMatch[1])) : orchestrator.resolveTask(String(body.taskId ?? body.task_id ?? ''));
+        const tool = String(body.tool ?? '').trim();
+        if (!tool) throw new HttpError(400, 'tool is required');
+        const args = body.args && typeof body.args === 'object' ? body.args as Record<string, unknown> : {};
+        const controller = new AbortController();
+        res.on('close', () => { if (!res.writableEnded) controller.abort(); });
+        const result = await adapters.run(task, { role: 'assessment', session: { id: 'operator', role: 'assessment', name: 'operator', runId: null, findingId: null } }, { action: 'run', tool, args }, controller.signal);
+        audit.add(actor, 'adapter.operator_run', 'task', task.id, { tool, ok: result.ok });
+        sendJson(res, 200, { ok: result.ok, text: result.text, data: result.data ?? null, error: result.error ?? null });
+        return;
+      }
+      const operatorToolMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/tool$/);
+      if (operatorToolMatch && method === 'POST') {
+        const task = orchestrator.resolveTask(decodeURIComponent(operatorToolMatch[1]));
+        const body = asObject(await readBody(req));
+        const toolName = String(body.tool ?? body.toolName ?? '').trim();
+        if (!toolName) throw new HttpError(400, 'tool is required');
+        const args = body.args && typeof body.args === 'object' ? body.args as Record<string, unknown> : {};
+        const controller = new AbortController();
+        res.on('close', () => { if (!res.writableEnded) controller.abort(); });
+        const result = await gateway.executeOperatorTool({ taskId: task.id, toolName, args, signal: controller.signal });
+        audit.add(actor, 'tool.operator_run', 'task', task.id, { tool: toolName, ok: result.ok });
+        sendJson(res, 200, result);
+        return;
+      }
+      const testsMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/tests$/);
+      if (testsMatch && method === 'POST') {
+        const task = orchestrator.resolveTask(decodeURIComponent(testsMatch[1]));
+        const body = asObject(await readBody(req));
+        const actionName = String(body.action ?? '').trim();
+        if (!actionName) throw new HttpError(400, 'action is required');
+        const args = { ...body, action: actionName };
+        const controller = new AbortController();
+        res.on('close', () => { if (!res.writableEnded) controller.abort(); });
+        const result = await gateway.executeOperatorTool({ taskId: task.id, toolName: 'drift_test', args, signal: controller.signal });
+        audit.add(actor, 'test.operator_run', 'task', task.id, { action: actionName, ok: result.ok });
+        sendJson(res, 200, result);
+        return;
+      }
       m = pathname.match(/^\/api\/traffic\/([^/]+)$/);
       if (m && method === 'GET') {
         const t = traffic.get(decodeURIComponent(m[1]));
@@ -1208,7 +1367,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           } catch (err) { detail = `Verification error: ${(err as Error).message}`; }
           return { id: e.id, kind: e.kind, title: e.title, ok, expectedSha256: e.sha256, actualSha256: actual, detail };
         });
-        const digest = sha256(items.map((i) => `${i.id}:${i.expectedSha256}`).sort().join('|'));
+        const digest = sha256(items.map((i) => `${i.id}:${i.expectedSha256}:${i.actualSha256}:${i.ok ? 'ok' : 'fail'}`).sort().join('|'));
         const ok = items.length > 0 && items.every((i) => i.ok);
         audit.add(actor, 'finding.evidence_integrity_checked', 'finding', finding.id, { ok, items: items.length });
         sendJson(res, 200, { findingId: finding.id, ok, noEvidence: items.length === 0, digest, checkedAt: nowIso(), items });
@@ -1342,7 +1501,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           headers['content-security-policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
           headers['x-frame-options'] = 'SAMEORIGIN';
         }
-        res.writeHead(200, headers);
+        res.writeHead(200, securityHeaders(headers));
         res.end(payload.content);
         return;
       }

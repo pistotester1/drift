@@ -3,14 +3,15 @@ import { VERSION } from '../shared/types.js';
 import { ApiError, getClient, type CliOptions } from './client.js';
 import { pc } from './render.js';
 import { runDoctor, runLogs, runRestart, runServe, runStart, runStatus, runStop } from './commands/server.js';
-import { providersAdd, providersDefault, providersDelete, providersList, providersModels, providersSetKey, providersShow, providersTest, providersUpdate } from './commands/providers.js';
+import { providersAdd, providersDefault, providersDelete, providersList, providersModels, providersProbe, providersSetKey, providersShow, providersTest, providersUpdate } from './commands/providers.js';
 import { projectsCreate, projectsDelete, projectsList, projectsShow, projectsUpdate, scopesAdd, scopesList, scopesRemove } from './commands/projects.js';
 import { tasksAction, tasksCreate, tasksDelete, tasksList, tasksLogs, tasksRestart, tasksShow, tasksWatch } from './commands/tasks.js';
 import { findingsDelete, findingsEvidence, findingsIntegrity, findingsList, findingsRetest, findingsShow, findingsUpdate } from './commands/findings.js';
 import { approvalsDecide, approvalsList, auditList, reportsCreate, reportsDelete, reportsDownload, reportsList, reportsShow, retestsAction, retestsList, retestsShow } from './commands/misc.js';
 import { runRepl } from './repl.js';
 import { settingsSet, settingsShow } from './commands/settings.js';
-import { assetsDelete, assetsList, assetsSummary, catalogView, integrationsAdd, integrationsDelete, integrationsList, integrationsTest, integrationsToggle, integrationsUpdate, knowledgeAdd, knowledgeDelete, knowledgeList, knowledgeUpdate, planAdd, planDelete, planShow, planUpdate, systemHealth } from './commands/ops.js';
+import { assetsDelete, assetsEdges, assetsList, assetsSummary, catalogView, integrationsAdd, integrationsDelete, integrationsList, integrationsTest, integrationsToggle, integrationsUpdate, knowledgeAdd, knowledgeDelete, knowledgeList, knowledgeUpdate, planAdd, planDelete, planShow, planUpdate, systemHealth } from './commands/ops.js';
+import { adaptersList, adaptersRun, evidenceCreate, evidenceList, evidenceShow, evidenceVerify, tasksArtifacts, tasksCoverage, tasksRuns, tasksTestRun, tasksToolRun, tasksTools, tasksTraffic } from './commands/v3.js';
 
 function collect(value: string, previous: string[]): string[] {
   return [...(previous ?? []), value];
@@ -180,6 +181,12 @@ export function buildProgram(): Command {
     .command('refresh <id>')
     .description('Refresh the model catalogue (tests the connection)')
     .action(action(async (id, _o, cmd) => providersTest(await getClient(globals(cmd)), id, globals(cmd))));
+  providers
+    .command('probe <id>')
+    .description('Live model integration probe: chat streaming, tool calling, structured JSON, reasoning parameter and usage')
+    .option('--model <id>', 'Model id to probe (defaults to provider default)')
+    .option('--thinking <level>', 'Thinking/reasoning effort level to probe')
+    .action(action(async (id, opts, cmd) => { const g = globals(cmd); await providersProbe(await getClient(g), id, { ...g, model: opts.model, thinking: opts.thinking }); }));
   providers
     .command('models <id>')
     .description('List cached models for a provider')
@@ -387,6 +394,24 @@ export function buildProgram(): Command {
     .action(action(async (id, _o, cmd) => tasksWatch(await getClient(globals(cmd)), id, globals(cmd))));
 
   // ---------------- Findings ----------------
+  tasks.command('runs <id>').description('Execution ledger: role runs, models, turns, tokens, cost basis and errors').option('--limit <n>').action(action(async (id, opts, cmd) => { const g = globals(cmd); await tasksRuns(await getClient(g), id, { ...g, limit: intOpt(opts.limit) }); }));
+  tasks.command('tools <id>').description('External tool execution ledger for a task').option('--limit <n>').action(action(async (id, opts, cmd) => { const g = globals(cmd); await tasksTools(await getClient(g), id, { ...g, limit: intOpt(opts.limit) }); }));
+  tasks.command('coverage <id>').description('Show coverage summary/entries/gaps, or record a cell with --record')
+    .option('--record', 'Record/update a coverage cell')
+    .option('--endpoint <path>', 'Endpoint path (with --record)')
+    .option('--method <method>', 'HTTP method')
+    .option('--vuln-class <class>', 'Vulnerability class (xss, sqli, authz, business_logic, ...)')
+    .option('--status <status>', 'planned|testing|tested|negative|candidate|verified|falsified|blocked|skipped')
+    .option('--identity <name>', 'Identity label')
+    .option('--result <text>', 'Result summary')
+    .option('--notes <text>', 'Notes')
+    .option('--traffic <ids>', 'Comma-separated evidence traffic IDs')
+    .action(action(async (id, opts, cmd) => { const g = globals(cmd); await tasksCoverage(await getClient(g), id, { ...g, record: opts.record, endpoint: opts.endpoint, method: opts.method, vulnClass: opts.vulnClass, status: opts.status, identity: opts.identity, result: opts.result, notes: opts.notes, traffic: opts.traffic }); }));
+  tasks.command('traffic <id>').description('Inspect captured HTTP traffic with provenance').option('--limit <n>').option('--search <text>').option('--method <method>').option('--status <code>').action(action(async (id, opts, cmd) => { const g = globals(cmd); await tasksTraffic(await getClient(g), id, { ...g, limit: intOpt(opts.limit), search: opts.search, method: opts.method, status: opts.status !== undefined ? intOpt(opts.status) : undefined }); }));
+  tasks.command('artifacts <id>').description('Inspect task artifacts with provenance').action(action(async (id, _o, cmd) => tasksArtifacts(await getClient(globals(cmd)), id, globals(cmd))));
+  tasks.command('tool <id> <tool>').description('Run an operator tool (drift_test, drift_http, drift_recon, drift_coverage, drift_tool, ...) against a task').option('--args <json>', 'JSON arguments').action(action(async (id, tool, opts, cmd) => { const g = globals(cmd); await tasksToolRun(await getClient(g), id, tool, { ...g, args: opts.args }); }));
+  tasks.command('test <id>').description('Run a controlled drift_test action (xss_scan, sqli_scan, authz_matrix, diff, ssrf_probe, cors, race, workflow ...)').requiredOption('--action <action>').option('--args <json>', 'Extra JSON arguments').option('--target-url <url>', 'Target URL to test (in scope)').option('--parameter <name>').option('--method <method>').action(action(async (id, opts, cmd) => { const g = globals(cmd); await tasksTestRun(await getClient(g), id, { ...g, action: opts.action, args: opts.args, url: opts.targetUrl, parameter: opts.parameter, method: opts.method }); }));
+
   const findings = program.command('findings').description('Inspect, triage, retest and export vulnerability findings');
   findings
     .command('list')
@@ -587,6 +612,7 @@ export function buildProgram(): Command {
   const assetsCmd = program.command('assets').description('Inspect the automatically discovered project attack-surface graph');
   assetsCmd.command('summary').description('Asset counts by type').option('--project <id>').action(action(async (opts, cmd) => { const g = globals(cmd); await assetsSummary(await getClient(g), { ...g, project: opts.project }); }));
   assetsCmd.command('list').description('List assets (domains, IPs, endpoints, services, technologies, parameters, certificates)').option('--project <id>').option('--type <type>').option('--search <text>').option('--limit <n>').action(action(async (opts, cmd) => { const g = globals(cmd); await assetsList(await getClient(g), { ...g, project: opts.project, type: opts.type, search: opts.search, limit: intOpt(opts.limit) }); }));
+  assetsCmd.command('edges').description('List asset relationships (loads-script, references-endpoint, form-submits-to, exposes-endpoint, ...)').option('--project <id>').option('--relation <type>').option('--limit <n>').action(action(async (opts, cmd) => { const g = globals(cmd); await assetsEdges(await getClient(g), { ...g, project: opts.project, relation: opts.relation, limit: intOpt(opts.limit) }); }));
   assetsCmd.command('remove <id>').description('Remove an asset from the project graph').action(action(async (id, _o, cmd) => assetsDelete(await getClient(globals(cmd)), id, globals(cmd))));
 
   const knowledgeCmd = program.command('knowledge').description('Inspect or add durable project knowledge (agent memory)');
@@ -600,6 +626,17 @@ export function buildProgram(): Command {
   planCmd.command('add <task> <title>').description('Add a plan item').option('--phase <phase>', 'phase', 'testing').option('--priority <n>').option('--notes <notes>').action(action(async (taskId, title, opts, cmd) => { const g = globals(cmd); await planAdd(await getClient(g), taskId, title, { ...g, phase: opts.phase, priority: intOpt(opts.priority), notes: opts.notes }); }));
   planCmd.command('update <task> <item>').description('Update plan item status/notes/title/priority').option('--status <status>', 'pending|in_progress|done|skipped').option('--notes <notes>').option('--title <title>').option('--priority <n>').action(action(async (taskId, itemId, opts, cmd) => { const g = globals(cmd); await planUpdate(await getClient(g), taskId, itemId, { ...g, status: opts.status, notes: opts.notes, title: opts.title, priority: intOpt(opts.priority) }); }));
   planCmd.command('delete <task> <item>').description('Delete a plan item').action(action(async (taskId, itemId, _o, cmd) => { const g = globals(cmd); await planDelete(await getClient(g), taskId, itemId, g); }));
+
+  // ---------------- Evidence manifests & external tool adapters ----------------
+  const evidenceCmd = program.command('evidence').description('Signed hash-chained evidence manifests (create, list, show, verify)');
+  evidenceCmd.command('list <task>').description('List evidence manifests for a task').action(action(async (task, _o, cmd) => evidenceList(await getClient(globals(cmd)), task, globals(cmd))));
+  evidenceCmd.command('create <task>').description('Create a signed manifest snapshot of current task evidence').action(action(async (task, _o, cmd) => evidenceCreate(await getClient(globals(cmd)), task, globals(cmd))));
+  evidenceCmd.command('show <manifest>').description('Show manifest metadata and payload summary').action(action(async (manifest, _o, cmd) => evidenceShow(await getClient(globals(cmd)), manifest, globals(cmd))));
+  evidenceCmd.command('verify <manifest>').description('Verify signature, digest, chain and optionally live evidence state').option('--live', 'Also compare live DB/file evidence hashes against the manifest payload').action(action(async (manifest, opts, cmd) => evidenceVerify(await getClient(globals(cmd)), manifest, { ...globals(cmd), live: Boolean(opts.live) })));
+
+  const adaptersCmd = program.command('adapters').description('Confined external tool adapters (nuclei, httpx, subfinder, katana, naabu, dnsx, ffuf, semgrep, zap)');
+  adaptersCmd.command('list').description('List adapters, availability and versions').option('--probe', 'Probe binary versions').action(action(async (opts, cmd) => adaptersList(await getClient(globals(cmd)), { ...globals(cmd), probe: Boolean(opts.probe) })));
+  adaptersCmd.command('run <task> <tool>').description('Run an adapter against a task scope (operator-initiated)').option('--args <json>', 'Adapter input arguments').action(action(async (task, tool, opts, cmd) => { const g = globals(cmd); await adaptersRun(await getClient(g), task, tool, { ...g, args: opts.args }); }));
 
   // ---------------- Agents / tools / skills / integrations / health ----------------
   program.command('agents').description('Show built-in DRIFT agents (lead, specialists, verifier, retest) and their models').action(action(async (_o, cmd) => catalogView(await getClient(globals(cmd)), 'agents', globals(cmd))));
@@ -639,6 +676,16 @@ export function buildProgram(): Command {
     .option('--browser <on|off>', 'Enable browser testing tools')
     .option('--approval-timeout <seconds>', 'Approval request timeout')
     .option('--stop-grace <seconds>', 'Graceful stop grace period')
+    .option('--max-requests-per-task <n>', 'Resource limit: max requests per task')
+    .option('--max-requests-per-host <n>', 'Resource limit: max requests per host')
+    .option('--max-concurrent-per-host <n>', 'Resource limit: max concurrent requests per host')
+    .option('--requests-per-second <n>', 'Resource limit: sustained requests per second')
+    .option('--burst-requests <n>', 'Resource limit: burst requests')
+    .option('--max-response-bytes <n>', 'Resource limit: max raw response bytes')
+    .option('--max-decompressed-bytes <n>', 'Resource limit: max decompressed bytes')
+    .option('--max-tool-calls <n>', 'Resource limit: max tool calls per task')
+    .option('--max-external-tool-runs <n>', 'Resource limit: max external tool executions per task')
+    .option('--external-tool-timeout-seconds <seconds>', 'Resource limit: external tool timeout')
     .option('--assessment-provider <id|default>', 'Provider id for assessment role')
     .option('--assessment-model <model|default>', 'Model for assessment role')
     .option('--verifier-provider <id|default>', 'Provider id for verifier role')

@@ -21,6 +21,12 @@ import { BrowserManager } from './tools/browser.js';
 import { ToolGateway } from './tools/gateway.js';
 import { ReportService } from './reports/service.js';
 import { Orchestrator } from './agent/orchestrator.js';
+import { ResourceGovernor } from './services/governor.js';
+import { EvidenceService } from './services/evidence.js';
+import { RunRepo } from './repositories/runs.js';
+import { CoverageRepo } from './repositories/coverage.js';
+import { ToolExecutionRepo } from './repositories/tool-executions.js';
+import { AdapterService } from './tools/adapters/service.js';
 
 export interface Platform {
   config: ServerConfig;
@@ -45,6 +51,12 @@ export interface Platform {
   gateway: ToolGateway;
   reports: ReportService;
   orchestrator: Orchestrator;
+  governor: ResourceGovernor;
+  runs: RunRepo;
+  coverage: CoverageRepo;
+  toolExecutions: ToolExecutionRepo;
+  evidence: EvidenceService;
+  adapters: AdapterService;
   apiToken: string;
   secretBox: SecretBox;
   close(): Promise<void>;
@@ -84,10 +96,17 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const plans = new PlanRepo(db);
   const webhooks = new WebhookRepo(db);
   const notifications = new NotificationService({ webhooks, box: secretBox, bus, tasks, findings, approvals });
+  const governor = new ResourceGovernor(settings);
+  const runs = new RunRepo(db);
+  const coverage = new CoverageRepo(db);
+  const toolExecutions = new ToolExecutionRepo(db);
+  const evidence = new EvidenceService(db, masterKeyHex, tasks, traffic, findings, audit, bus, paths.evidenceDir);
   const providers = new ProviderService(db, masterKeyHex, bus, settings, tasks, audit);
   providers.seedDefaults();
-  const browser = new BrowserManager(paths.browserProfilesDir, tasks, paths.evidenceDir, () => settings.get().browserEnabled);
-  const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus, assets, knowledge, plans });
+  const browser = new BrowserManager(paths.browserProfilesDir, tasks, paths.evidenceDir, () => settings.get().browserEnabled, traffic, governor);
+  const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus, assets, knowledge, plans, governor, coverage });
+  const adapters = new AdapterService({ paths, tasks, traffic, assets, toolExecutions, coverage, governor, bus, scopeFor: (task) => gateway.scopeForTask(task) });
+  gateway.setAdapter((task, context, args, signal) => adapters.run(task, context, args, signal));
   const reports = new ReportService({ paths, reports: reportsRepo, projects, tasks, findings, bus, audit });
   const config: ServerConfig = {
     host,
@@ -116,6 +135,10 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
     audit,
     knowledge,
     plans,
+    coverage,
+    governor,
+    runs,
+    clearHttpState: (taskId) => gateway.clearTaskCookies(taskId),
   });
   gateway.setDelegate((task, session, args, signal) => orchestrator.delegate(task, session, args, signal));
   notifications.attach();
@@ -143,6 +166,12 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
     gateway,
     reports,
     orchestrator,
+    governor,
+    runs,
+    coverage,
+    toolExecutions,
+    evidence,
+    adapters,
     apiToken,
     secretBox,
     async close() {

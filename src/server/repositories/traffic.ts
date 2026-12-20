@@ -18,6 +18,10 @@ export interface TrafficRow {
   duration_ms: number;
   error: string | null;
   ts: string;
+  agent_name: string;
+  session_id: string | null;
+  run_id: string | null;
+  tool_name: string;
 }
 
 export function trafficFromRow(r: TrafficRow): HttpTraffic {
@@ -36,6 +40,10 @@ export function trafficFromRow(r: TrafficRow): HttpTraffic {
     durationMs: Number(r.duration_ms ?? 0),
     error: r.error,
     ts: r.ts,
+    agentName: r.agent_name || r.role,
+    sessionId: r.session_id ?? null,
+    runId: r.run_id ?? null,
+    toolName: r.tool_name || '',
   };
 }
 
@@ -46,8 +54,8 @@ export class TrafficRepo {
     const id = input.id ?? newId('trf');
     const ts = input.ts ?? nowIso();
     this.db.run(
-      `INSERT INTO http_traffic(id, task_id, role, method, url, request_headers_json, request_body, status, response_headers_json, response_body, response_truncated, duration_ms, error, ts)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO http_traffic(id, task_id, role, method, url, request_headers_json, request_body, status, response_headers_json, response_body, response_truncated, duration_ms, error, ts, agent_name, session_id, run_id, tool_name)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       input.taskId,
       input.role,
@@ -62,8 +70,12 @@ export class TrafficRepo {
       input.durationMs,
       input.error,
       ts,
+      input.agentName ?? input.role,
+      input.sessionId ?? null,
+      input.runId ?? null,
+      input.toolName ?? '',
     );
-    return { ...input, id, ts };
+    return { ...input, id, ts, agentName: input.agentName ?? input.role, sessionId: input.sessionId ?? null, runId: input.runId ?? null, toolName: input.toolName ?? '' };
   }
 
   get(id: string): HttpTraffic | undefined {

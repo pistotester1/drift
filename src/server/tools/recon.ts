@@ -3,6 +3,8 @@ import net from 'node:net';
 import tls from 'node:tls';
 import { URL } from 'node:url';
 import { executeHttpTool, type HttpToolContext, type HttpToolParams, type HttpToolResult } from './http.js';
+import { analyzeJsSource, analyzeSourceMap, extractSecretsFromText, parseHtmlDocument, type DiscoveredForm, type JsEndpoint, type ParsedHtml } from './recon-intel.js';
+import { classifyIpAddress } from '../security/network.js';
 
 export interface ReconContext extends HttpToolContext {}
 
@@ -23,7 +25,7 @@ function hostFromInput(hostOrUrl: string): string {
 export async function dnsLookup(hostOrUrl: string, types?: string[]): Promise<Record<string, unknown>> {
   const host = hostFromInput(hostOrUrl);
   if (!host) throw new Error('host is required');
-  const wanted = (types?.length ? types : ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'CAA']).map((t) => t.toUpperCase());
+  const wanted = (types?.length ? types : ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'CAA', 'SOA']).map((t) => t.toUpperCase());
   const out: Record<string, unknown> = { host, records: {} };
   const records: Record<string, unknown> = {};
   for (const type of wanted) {
@@ -35,6 +37,7 @@ export async function dnsLookup(hostOrUrl: string, types?: string[]): Promise<Re
       else if (type === 'TXT') records.TXT = (await dns.resolveTxt(host)).map((chunks) => chunks.join(''));
       else if (type === 'NS') records.NS = await dns.resolveNs(host);
       else if (type === 'CAA') records.CAA = await dns.resolveCaa(host);
+      else if (type === 'SOA') records.SOA = await dns.resolveSoa(host);
       else records[type] = `Unsupported record type: ${type}`;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
@@ -43,7 +46,20 @@ export async function dnsLookup(hostOrUrl: string, types?: string[]): Promise<Re
     }
   }
   try {
-    records.lookup = await dns.lookup(host, { all: true });
+    const lookup = await dns.lookup(host, { all: true });
+    records.lookup = lookup;
+    records.classifiedAddresses = lookup.map((l) => ({ address: l.address, family: l.family, ...classifyIpAddress(l.address) }));
+    const txt = (records.TXT as string[] | undefined) ?? [];
+    const spf = txt.filter((t) => /^v=spf1/i.test(t));
+    records.emailSecurity = {
+      spf: spf.length ? spf : null,
+      spfPolicy: spf.length ? (/-all\b/i.test(spf[0]!) ? 'strict' : /~all\b/i.test(spf[0]!) ? 'softfail' : /\?all\b/i.test(spf[0]!) ? 'neutral' : /\+all\b/i.test(spf[0]!) ? 'permissive' : 'other') : 'missing',
+    };
+    try {
+      const dmarc = (await dns.resolveTxt(`_dmarc.${host}`)).map((chunks) => chunks.join(''));
+      records.dmarc = dmarc;
+      (records.emailSecurity as Record<string, unknown>).dmarc = dmarc.length ? dmarc : null;
+    } catch { (records.emailSecurity as Record<string, unknown>).dmarc = null; }
   } catch {
     /* ignore */
   }
@@ -51,12 +67,13 @@ export async function dnsLookup(hostOrUrl: string, types?: string[]): Promise<Re
   return out;
 }
 
-export async function tlsInfo(hostOrUrl: string, port = 443, timeoutMs = 8000): Promise<Record<string, unknown>> {
+export async function tlsInfo(hostOrUrl: string, port = 443, timeoutMs = 8000, pinnedAddress?: string): Promise<Record<string, unknown>> {
   const host = hostFromInput(hostOrUrl);
   return new Promise((resolve, reject) => {
+    const connectHost = pinnedAddress || host;
     const socket = tls.connect(
       {
-        host,
+        host: connectHost,
         port,
         servername: net.isIP(host) ? undefined : host,
         rejectUnauthorized: false,
@@ -67,17 +84,42 @@ export async function tlsInfo(hostOrUrl: string, port = 443, timeoutMs = 8000): 
           const cert = socket.getPeerCertificate(true);
           const cipher = socket.getCipher();
           const protocol = socket.getProtocol();
+          let hostnameValid: boolean | null = null;
+          let hostnameReason: string | null = null;
+          try {
+            const ident = tls.checkServerIdentity(host, cert);
+            hostnameValid = !ident;
+            hostnameReason = ident ? ident.message : null;
+          } catch (err) {
+            hostnameValid = false;
+            hostnameReason = (err as Error).message;
+          }
+          const san = String(cert.subjectaltname ?? '').split(/,\s*/).filter(Boolean).slice(0, 100);
+          const chain: Array<Record<string, unknown>> = [];
+          let cur: tls.PeerCertificate | undefined = cert;
+          const seen = new Set<string>();
+          while (cur && chain.length < 10 && !seen.has(cur.fingerprint256 ?? cur.fingerprint)) {
+            seen.add(cur.fingerprint256 ?? cur.fingerprint);
+            chain.push({ subject: cur.subject ?? null, issuer: cur.issuer ?? null, validFrom: cur.valid_from ?? null, validTo: cur.valid_to ?? null, fingerprint256: cur.fingerprint256 ?? null, selfSigned: cur.issuer && cur.subject ? cur.issuer.CN === cur.subject.CN && cur.issuer.O === cur.subject.O : null });
+            const next: tls.PeerCertificate | undefined = (cur as unknown as { issuerCertificate?: tls.PeerCertificate }).issuerCertificate;
+            if (!next || next === cur || next.fingerprint === cur.fingerprint) break;
+            cur = next;
+          }
           const result: Record<string, unknown> = {
             host,
             port,
+            pinnedAddress: connectHost,
             authorized: socket.authorized,
             authorizationError: socket.authorizationError ? String(socket.authorizationError) : null,
+            hostnameValid,
+            hostnameReason,
             protocol,
             cipher: cipher ? { name: cipher.name, version: cipher.version } : null,
             alpnProtocol: socket.alpnProtocol || null,
             subject: cert.subject ?? null,
             issuer: cert.issuer ?? null,
             subjectAltName: cert.subjectaltname ?? null,
+            san,
             validFrom: cert.valid_from ?? null,
             validTo: cert.valid_to ?? null,
             serialNumber: cert.serialNumber ?? null,
@@ -86,6 +128,7 @@ export async function tlsInfo(hostOrUrl: string, port = 443, timeoutMs = 8000): 
             weakProtocol: protocol ? /TLSv1(\.[01])?$/.test(protocol) : false,
             daysUntilExpiry: cert.valid_to ? Math.floor((new Date(cert.valid_to).getTime() - Date.now()) / 86400000) : null,
             selfSigned: cert.issuer && cert.subject ? cert.issuer.CN === cert.subject.CN && cert.issuer.O === cert.subject.O : null,
+            chain,
           };
           socket.end();
           resolve(result);
@@ -105,7 +148,7 @@ export async function tlsInfo(hostOrUrl: string, port = 443, timeoutMs = 8000): 
 
 export const COMMON_PORTS = [21, 22, 23, 25, 53, 80, 110, 143, 443, 445, 1433, 2375, 3000, 3306, 3389, 5000, 5432, 6379, 8000, 8080, 8443, 8888, 9000, 9200, 11211, 27017];
 
-function probePort(host: string, port: number, timeoutMs: number): Promise<{ port: number; open: boolean; service: string }> {
+function probePort(host: string, port: number, timeoutMs: number, pinnedAddress?: string): Promise<{ port: number; open: boolean; service: string; address?: string }> {
   const service = knownService(port);
   return new Promise((resolve) => {
     const socket = new net.Socket();
@@ -114,13 +157,13 @@ function probePort(host: string, port: number, timeoutMs: number): Promise<{ por
       if (settled) return;
       settled = true;
       socket.destroy();
-      resolve({ port, open, service });
+      resolve({ port, open, service, address: pinnedAddress || host });
     };
     socket.setTimeout(timeoutMs);
     socket.once('connect', () => done(true));
     socket.once('timeout', () => done(false));
     socket.once('error', () => done(false));
-    socket.connect(port, host);
+    socket.connect(port, pinnedAddress || host);
   });
 }
 
@@ -150,21 +193,29 @@ export async function portScan(host: string, portsInput: number[] | string | und
   }
   ports = [...new Set(ports.filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535))].slice(0, 100);
   if (!ports.length) throw new Error('No valid ports specified');
-  const allowed: number[] = [];
+  const allowed: Array<{ port: number; pinnedAddress: string }> = [];
   const blocked: Array<{ port: number; reason: string }> = [];
   for (const port of ports) {
     const check = await ctx.scope.checkHostPort(hostName, port);
-    if (check.allowed) allowed.push(port);
+    if (check.allowed && check.pinnedAddress) allowed.push({ port, pinnedAddress: check.pinnedAddress });
     else blocked.push({ port, reason: check.reason });
   }
   if (!allowed.length) return { host: hostName, error: blocked[0]?.reason ?? 'Target out of scope', blocked };
-  const results: Array<{ port: number; open: boolean; service: string }> = [];
-  const concurrency = 20;
+  const results: Array<{ port: number; open: boolean; service: string; address?: string }> = [];
+  const concurrency = Math.min(12, Math.max(1, ctx.governor?.limits().maxConcurrentPerHost ?? 12));
   let idx = 0;
   async function worker() {
     while (idx < allowed.length) {
-      const p = allowed[idx++];
-      results.push(await probePort(hostName, p, timeoutMs));
+      const item = allowed[idx++];
+      let release: (() => void) | undefined;
+      try {
+        if (ctx.governor) release = await ctx.governor.acquireRequest(ctx.taskId, hostName, ctx.signal);
+        results.push(await probePort(hostName, item.port, timeoutMs, item.pinnedAddress));
+      } catch (err) {
+        blocked.push({ port: item.port, reason: (err as Error).message });
+      } finally {
+        release?.();
+      }
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, allowed.length) }, () => worker()));
@@ -184,38 +235,58 @@ function extractTitle(html: string): string {
   return m ? m[1].replace(/\s+/g, ' ').trim().slice(0, 200) : '';
 }
 
-function analyzeHtml(body: string): Record<string, unknown> {
-  const scripts = [...body.matchAll(/<script[^>]*?(?:src=["']([^"']+)["'])?[^>]*>/gi)].map((m) => m[1] ?? '(inline)');
-  const links = [...body.matchAll(/<a[^>]+href=["']([^"']+)["']/gi)].map((m) => m[1]).slice(0, 50);
-  const forms = [...body.matchAll(/<form[^>]*>([\s\S]*?)<\/form>/gi)].map((m) => {
-    const tag = m[0].match(/<form[^>]*>/i)?.[0] ?? '';
-    const action = tag.match(/action=["']([^"']*)["']/i)?.[1] ?? '';
-    const method = (tag.match(/method=["']([^"']*)["']/i)?.[1] ?? 'GET').toUpperCase();
-    const inputs = [...m[1].matchAll(/<(?:input|textarea|select)[^>]*>/gi)].map((i) => {
-      const t = i[0];
-      return { name: t.match(/name=["']([^"']*)["']/i)?.[1] ?? '', type: t.match(/type=["']([^"']*)["']/i)?.[1] ?? 'text' };
-    });
-    return { action, method, inputs };
-  });
-  const generator = body.match(/<meta[^>]+name=["']generator["'][^>]+content=["']([^"']+)["']/i)?.[1] ?? '';
-  return { scripts: scripts.slice(0, 30), links, forms, generator, htmlBytes: Buffer.byteLength(body) };
+function analyzeHtml(body: string, baseUrl = 'http://127.0.0.1/'): Record<string, unknown> {
+  const p = parseHtmlDocument(body, baseUrl);
+  return {
+    title: p.title,
+    scripts: p.scripts.slice(0, 40),
+    inlineScriptCount: p.inlineScripts.length,
+    stylesheets: p.stylesheets,
+    links: p.links.map((l) => l.href).slice(0, 80),
+    forms: p.forms,
+    generator: p.generator,
+    meta: p.meta,
+    comments: p.comments.slice(0, 20),
+    sourceMaps: p.sourceMaps,
+    endpoints: p.endpoints,
+    parameters: p.parameters,
+    htmlBytes: Buffer.byteLength(body),
+  };
 }
 
-function guessTech(headers: Record<string, string>, body: string, generator: string): string[] {
+function guessTech(headers: Record<string, string>, body: string, generator: string, html?: ParsedHtml): string[] {
   const tech = new Set<string>();
   const server = (headers.server ?? '').toLowerCase();
   const powered = (headers['x-powered-by'] ?? '').toLowerCase();
   const cookies = headers['set-cookie'] ?? '';
-  const hay = `${server} ${powered} ${cookies} ${body.slice(0, 20000).toLowerCase()}`;
-  const checks: Array<[RegExp, string]> = [
-    [/nginx/, 'nginx'], [/apache/, 'Apache HTTP Server'], [/express/, 'Express'], [/php/, 'PHP'], [/asp\.net/, 'ASP.NET'],
-    [/wp-content|wordpress/, 'WordPress'], [/drupal/, 'Drupal'], [/joomla/, 'Joomla'], [/react/, 'React'], [/next\.js|__next_data__/, 'Next.js'],
-    [/vue\.js|__vue/, 'Vue.js'], [/angular/, 'Angular'], [/django/, 'Django'], [/flask/, 'Flask'], [/laravel/, 'Laravel'],
-    [/spring/, 'Spring'], [/rails|_rails_session/, 'Ruby on Rails'], [/drupal/, 'Drupal'], [/graphql/, 'GraphQL'], [/swagger|openapi/, 'OpenAPI/Swagger'],
-    [/cloudflare/, 'Cloudflare'], [/jsessionid/, 'Java servlet container'],
+  const meta = JSON.stringify(html?.meta ?? {}).toLowerCase();
+  const scriptSrcs = (html?.scripts ?? []).join(' ').toLowerCase();
+  const headerHay = `${server} ${powered} ${cookies}`;
+  const checks: Array<[RegExp, string, string]> = [
+    [/nginx/, 'nginx', 'header'], [/apache/, 'Apache HTTP Server', 'header'], [/express/, 'Express', 'header'],
+    [/php/, 'PHP', 'header'], [/asp\.net/, 'ASP.NET', 'header'], [/jsessionid/, 'Java servlet container', 'header'],
+    [/wp-content|wordpress/, 'WordPress', 'body'], [/drupal/, 'Drupal', 'body'], [/joomla/, 'Joomla', 'body'],
+    [/__next_data__|\/_next\//, 'Next.js', 'body'], [/react(?:-dom)?[\.\-/]|data-reactroot/, 'React', 'body'],
+    [/vue(?:\.min)?\.js|__vue/, 'Vue.js', 'body'], [/angular(?:\.min)?\.js|ng-version/, 'Angular', 'body'],
+    [/django/, 'Django', 'body'], [/flask/, 'Flask', 'body'], [/laravel/, 'Laravel', 'body'], [/spring/, 'Spring', 'body'],
+    [/ruby on rails|_rails_session/, 'Ruby on Rails', 'body'], [/graphql/, 'GraphQL', 'body'],
+    [/swagger-ui|openapi/, 'OpenAPI/Swagger', 'body'], [/cloudflare/, 'Cloudflare', 'header'],
   ];
-  for (const [re, name] of checks) if (re.test(hay)) tech.add(name);
+  for (const [re, name, where] of checks) {
+    const hay = where === 'header' ? headerHay : where === 'meta' ? meta : `${body.slice(0, 6000).toLowerCase()} ${scriptSrcs}`;
+    if (re.test(hay)) tech.add(name);
+  }
+  // Generator meta, x-powered-by product token and CMS/tech hints from meta/script sources (no arbitrary body-word matches).
   if (generator) tech.add(generator);
+  const poweredProduct = (headers['x-powered-by'] ?? '').split(/[\s/]/)[0];
+  if (poweredProduct) tech.add(poweredProduct);
+  for (const s of html?.scripts ?? []) {
+    if (/\/wp-(?:content|includes)\//.test(s)) tech.add('WordPress');
+    if (/\/_next\/static\//.test(s)) tech.add('Next.js');
+    if (/\/static\/js\/main\.[a-f0-9]+\.js/.test(s) && /react/i.test(meta)) tech.add('React');
+    if (/cdn\.jsdelivr|unpkg\.com/i.test(s)) tech.add('Public CDN asset');
+  }
+  if (/drift/i.test(generator) || /drift/i.test(headers['x-powered-by'] ?? '')) tech.add('DRIFT Lab');
   return [...tech];
 }
 
@@ -316,73 +387,549 @@ function extractJsSecrets(js: string, scriptUrl: string): Array<Record<string, s
 
 export const CONTENT_WORDLIST = ['api', 'api/v1', 'api/v2', 'admin', 'admin/login', 'login', 'signin', 'signup', 'register', 'dashboard', 'account', 'profile', 'settings', 'users', 'api/users', 'api/health', 'health', 'healthz', 'status', 'metrics', 'debug', 'console', 'internal', 'private', 'backup', 'backups', 'backup.zip', 'db.sql', 'dump.sql', 'config', 'config.json', 'swagger', 'swagger-ui', 'swagger-ui.html', 'api-docs', 'v2/api-docs', 'graphql', 'graphiql', 'uploads', 'files', 'download', 'export', 'search', 'upload', 'webhook', 'webhooks', 'actuator', 'actuator/env', 'actuator/health', 'actuator/metrics', 'phpinfo.php', 'info.php', 'test', 'dev', 'staging', '.git/HEAD', '.env', 'server-status', 'crossdomain.xml', 'clientaccesspolicy.xml', '.well-known/openid-configuration'];
 
+const EXPANDED_WORDLIST = ['api', 'api/v1', 'api/v2', 'api/v3', 'admin', 'admin/login', 'administrator', 'login', 'logout', 'signin', 'signout', 'signup', 'register', 'dashboard', 'account', 'accounts', 'profile', 'settings', 'preferences', 'users', 'api/users', 'api/health', 'health', 'healthz', 'ready', 'live', 'status', 'metrics', 'debug', 'console', 'internal', 'private', 'backup', 'backups', 'backup.zip', 'backup.sql', 'db.sql', 'dump.sql', 'config', 'config.json', 'config.yml', 'configuration', 'swagger', 'swagger-ui', 'swagger-ui.html', 'swagger.json', 'openapi.json', 'api-docs', 'v2/api-docs', 'v3/api-docs', 'graphql', 'graphiql', 'api/graphql', 'uploads', 'files', 'download', 'export', 'search', 'upload', 'webhook', 'webhooks', 'actuator', 'actuator/env', 'actuator/health', 'actuator/metrics', 'actuator/beans', 'actuator/mappings', 'phpinfo.php', 'info.php', 'test', 'dev', 'staging', 'demo', 'portal', 'auth', 'auth/login', 'oauth', 'oauth2', 'oauth/token', '.well-known/openid-configuration', '.well-known/security.txt', '.git/HEAD', '.git/config', '.env', '.env.local', '.env.production', '.svn/entries', 'server-status', 'crossdomain.xml', 'clientaccesspolicy.xml', 'robots.txt', 'sitemap.xml', 'trace', 'server-info', 'jolokia', 'jolokia/list', 'api/swagger.json', 'api/openapi.json', 'rest', 'rest/api', 'internal/api', 'private/api', 'manage', 'management', 'manage/health', 'adminer', 'pma', 'phpmyadmin', 'cgi-bin/', 'console/login', 'monitoring', 'prometheus', 'kibana', 'grafana', 'api/docs', 'docs', 'api-version', 'version', 'about', 'contact', 'support'];
+
+function baseDirUrl(u: URL): string {
+  if (u.pathname.endsWith('/')) return u.href;
+  const dir = u.pathname.slice(0, u.pathname.lastIndexOf('/') + 1) || '/';
+  return `${u.origin}${dir}`;
+}
+
+function normalizeSoftBody(body: string): string {
+  return body
+    .replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi, '<uuid>')
+    .replace(/[0-9a-f]{16,}/gi, '<hex>')
+    .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/g, '<ts>')
+    .replace(/\b\d+\b/g, '<n>')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60_000);
+}
+
+function looksSoft404(baseline: { status: number | null; norm: string; length: number }, res: { status?: number; body?: string | null; body_bytes?: number }): boolean {
+  if (res.status !== baseline.status) return false;
+  const body = res.body ?? '';
+  if (!body) return false;
+  const norm = normalizeSoftBody(body);
+  if (norm && norm === baseline.norm) return true;
+  const len = res.body_bytes ?? body.length;
+  if (baseline.length > 200 && Math.abs(len - baseline.length) / baseline.length < 0.03) {
+    // Similar length + same status + shared title/boilerplate is likely a dynamic 404 template.
+    const baseHead = baseline.norm.slice(0, 120);
+    if (baseHead.length > 30 && norm.slice(0, 120) === baseHead) return true;
+  }
+  return false;
+}
+
 async function crawlSite(startUrl: string, args: Record<string, unknown>, ctx: ReconContext): Promise<Record<string, unknown>> {
+  const checkStart = await ctx.scope.checkUrl(startUrl);
+  if (!checkStart.allowed) throw new ScopeViolation(checkStart.reason);
   const start = new URL(startUrl);
-  const maxPages = Math.min(Math.max(Number(args.max_pages ?? 12) || 12, 1), 25);
-  const maxDepth = Math.min(Math.max(Number(args.depth ?? 2) || 2, 0), 3);
+  const maxPages = Math.min(Math.max(Number(args.max_pages ?? 12) || 12, 1), 50);
+  const maxDepth = Math.min(Math.max(Number(args.depth ?? 2) || 2, 0), 4);
   const queue: Array<{ url: string; depth: number }> = [{ url: start.toString(), depth: 0 }];
   const seen = new Set<string>([start.toString()]);
+  const startOrigin = start.origin;
   const pages: Array<Record<string, unknown>> = [];
   const scripts = new Set<string>();
-  const forms: Array<Record<string, unknown>> = [];
+  const forms: Array<DiscoveredForm> = [];
+  const sourceMaps = new Set<string>();
+  const endpoints = new Map<string, { endpoint: string; source: string; methods: string[]; context?: string }>();
+  const parameters = new Map<string, { name: string; source: string; kind: string; endpoint?: string }>();
   const errors: Array<{ url: string; error: string }> = [];
   const skipExt = /\.(?:png|jpe?g|gif|svg|ico|css|woff2?|ttf|eot|map|mp4|webm|pdf|zip|tar|gz|rar|7z|exe|dmg|apk|docx?|xlsx?|pptx?)(?:\?|$)/i;
+  const addParam = (name: string, source: string, kind: string, endpoint?: string) => {
+    if (!name || name.length > 80 || parameters.has(`${name}|${source}|${kind}`)) return;
+    parameters.set(`${name}|${source}|${kind}`, { name, source, kind, endpoint });
+  };
+  const addEndpoint = (ep: string, source: string, methods: string[] = [], context?: string) => {
+    if (!ep || endpoints.size >= 300) return;
+    const key = ep.toLowerCase();
+    const cur = endpoints.get(key);
+    if (cur) { for (const m of methods) if (!cur.methods.includes(m)) cur.methods.push(m); return; }
+    endpoints.set(key, { endpoint: ep.slice(0, 240), source, methods, context });
+  };
   while (queue.length && pages.length < maxPages) {
     const { url, depth } = queue.shift()!;
     const res = await runHttp(ctx, { method: 'GET', url, follow_redirects: true });
-    if (!res.ok || !res.status) {
-      errors.push({ url, error: res.error || 'request failed' });
-      continue;
-    }
+    if (!res.status) { errors.push({ url, error: res.error || 'request failed' }); continue; }
+    const finalUrl = res.final_url ?? url;
     const ct = String(res.headers?.['content-type'] ?? '');
     const body = res.body ?? '';
     if (!/html|xml|text\/plain/i.test(ct) && body.length > 0) {
-      pages.push({ url: res.final_url ?? url, status: res.status, contentType: ct, title: '', skipped: 'non-html' });
+      pages.push({ url: finalUrl, depth, status: res.status, contentType: ct, title: '', skipped: 'non-html', traffic_id: res.traffic_id });
       continue;
     }
-    const finalUrl = res.final_url ?? url;
-    const title = extractTitle(body);
-    const links = [...body.matchAll(/<a[^>]+href=["']([^"']+)["']/gi)].map((m) => m[1]);
-    const pageScripts = [...body.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map((m) => m[1]);
-    const pageForms = [...body.matchAll(/<form[^>]*>([\s\S]*?)<\/form>/gi)].map((m) => {
-      const tag = m[0].match(/<form[^>]*>/i)?.[0] ?? '';
-      const action = tag.match(/action=["']([^"']*)["']/i)?.[1] ?? '';
-      return {
-        action: action ? new URL(action, finalUrl).toString() : finalUrl,
-        method: (tag.match(/method=["']([^"']*)["']/i)?.[1] ?? 'GET').toUpperCase(),
-        inputs: [...m[1].matchAll(/<(?:input|textarea|select)[^>]*>/gi)].map((i) => ({ name: i[0].match(/name=["']([^"']*)["']/i)?.[1] ?? '', type: i[0].match(/type=["']([^"']*)["']/i)?.[1] ?? 'text' })),
-      };
-    });
-    forms.push(...pageForms);
-    for (const s of pageScripts) {
+    const parsed = parseHtmlDocument(body, finalUrl);
+    for (const s of parsed.scripts) if (new URL(s).origin === startOrigin) scripts.add(s);
+    for (const sm of parsed.sourceMaps) if (new URL(sm).origin === startOrigin) sourceMaps.add(sm);
+    for (const f of parsed.forms) forms.push(f);
+    for (const ep of parsed.endpoints) addEndpoint(ep.endpoint, ep.source, [], ep.context);
+    for (const p of parsed.parameters) addParam(p.name, p.source, p.kind, p.endpoint);
+    for (const l of parsed.links) {
       try {
-        const abs = new URL(s, finalUrl).toString();
-        if (new URL(abs).origin === start.origin) scripts.add(abs);
+        const u = new URL(l.href);
+        for (const k of u.searchParams.keys()) addParam(k, l.href, 'query', u.pathname);
       } catch { /* ignore */ }
     }
+    for (const f of parsed.forms) {
+      const actionPath = (() => { try { return new URL(f.action).pathname; } catch { return f.action; } })();
+      if (/api|graphql|form|search|submit|login|auth/i.test(f.action)) addEndpoint(actionPath, finalUrl, [f.method]);
+    }
     const resolvedLinks: string[] = [];
-    for (const link of links.slice(0, 150)) {
-      if (!link || /^(?:javascript:|mailto:|tel:|#)/i.test(link)) continue;
+    for (const l of parsed.links.slice(0, 250)) {
       let abs: URL;
-      try { abs = new URL(link, finalUrl); } catch { continue; }
-      if (abs.origin !== start.origin) continue;
+      try { abs = new URL(l.href); } catch { continue; }
+      if (abs.origin !== startOrigin) continue;
       abs.hash = '';
       const clean = abs.toString();
       resolvedLinks.push(clean);
       if (skipExt.test(abs.pathname)) continue;
       const scopeCheck = await ctx.scope.checkUrl(clean);
       if (!scopeCheck.allowed) continue;
-      if (depth + 1 <= maxDepth && !seen.has(clean) && queue.length < 100) {
+      if (depth + 1 <= maxDepth && !seen.has(clean) && queue.length < 200) {
         seen.add(clean);
         queue.push({ url: clean, depth: depth + 1 });
       }
     }
-    pages.push({ url: finalUrl, depth, status: res.status, title, forms: pageForms, links: resolvedLinks.slice(0, 80), scripts: pageScripts.slice(0, 30), traffic_id: res.traffic_id });
+    pages.push({
+      url: finalUrl, depth, status: res.status, title: parsed.title,
+      forms: parsed.forms, links: resolvedLinks.slice(0, 100), scripts: parsed.scripts.slice(0, 40),
+      sourceMaps: parsed.sourceMaps, endpoints: parsed.endpoints.slice(0, 80), parameters: parsed.parameters.slice(0, 80),
+      meta: parsed.meta, comments: parsed.comments.slice(0, 10), traffic_id: res.traffic_id,
+    });
   }
-  return { url: startUrl, pagesVisited: pages.length, maxPages, maxDepth, pages, scripts: [...scripts], forms, errors, note: 'GET-only same-origin crawl; only in-scope URLs are fetched. Links to other hosts are not followed.' };
+  // Fetch a bounded set of discovered same-origin scripts to find source maps and endpoint literals.
+  for (const scriptUrl of [...scripts].slice(0, 8)) {
+    try {
+      const check = await ctx.scope.checkUrl(scriptUrl);
+      if (!check.allowed) continue;
+      const js = await runHttp(ctx, { method: 'GET', url: scriptUrl, follow_redirects: true });
+      if (!js.status || !js.body) continue;
+      for (const m of js.body.matchAll(/sourceMappingURL=([^\s*]+)/g)) {
+        try {
+          const sm = new URL(m[1] ?? '', js.final_url ?? scriptUrl).toString();
+          if (new URL(sm).origin === startOrigin) sourceMaps.add(sm);
+        } catch { /* ignore invalid source map URL */ }
+      }
+      const analyzed = analyzeJsSource(js.body, js.final_url ?? scriptUrl);
+      for (const ep of analyzed.endpoints) addEndpoint(ep.endpoint, ep.source, ep.methods, ep.context);
+    } catch { /* ignore individual script failures */ }
+  }
+  return {
+    url: startUrl, pagesVisited: pages.length, maxPages, maxDepth,
+    pages, scripts: [...scripts], forms, sourceMaps: [...sourceMaps],
+    endpoints: [...endpoints.values()], parameters: [...parameters.values()],
+    errors,
+    note: 'GET-only same-origin crawl using an HTML parser; forms, links, scripts, source maps and parameters are extracted and scope-checked. Links to other hosts are not followed.',
+  };
 }
 
-/** Added v2 reconnaissance capabilities (crawl, JS analysis, OpenAPI, GraphQL, JWT, content discovery). */
+async function jsAnalysis(args: Record<string, unknown>, ctx: ReconContext): Promise<Record<string, unknown>> {
+  const rawUrl = typeof args.url === 'string' ? args.url : '';
+  const urls: string[] = [];
+  if (rawUrl) urls.push(rawUrl);
+  if (Array.isArray(args.urls)) urls.push(...(args.urls as unknown[]).map(String));
+  if (!urls.length) throw new Error('url or urls is required');
+  const scripts = [...new Set(urls)].slice(0, 12);
+  const endpoints = new Map<string, JsEndpoint>();
+  const secrets: Array<Record<string, string>> = [];
+  const sourceMaps = new Set<string>();
+  const scanned: Array<Record<string, unknown>> = [];
+  const sourceMapAnalysis: Array<Record<string, unknown>> = [];
+  const dynamicChunks = new Set<string>();
+  const graphqlOperations: Array<{ name: string; type: string }> = [];
+  const comments: string[] = [];
+  const addEndpoints = (list: JsEndpoint[]) => { for (const e of list) if (!endpoints.has(e.endpoint.toLowerCase()) && endpoints.size < 400) endpoints.set(e.endpoint.toLowerCase(), e); };
+  for (const scriptUrl of scripts) {
+    const check = await ctx.scope.checkUrl(scriptUrl);
+    if (!check.allowed) { scanned.push({ url: scriptUrl, error: check.reason }); continue; }
+    const res = await runHttp(ctx, { method: 'GET', url: scriptUrl, follow_redirects: true });
+    if (!res.status) { scanned.push({ url: scriptUrl, error: res.error, status: null }); continue; }
+    const js = res.body ?? '';
+    const base = res.final_url ?? scriptUrl;
+    const analysis = analyzeJsSource(js, base);
+    addEndpoints(analysis.endpoints);
+    for (const s of analysis.secrets) if (secrets.length < 40) secrets.push(s);
+    for (const sm of analysis.sourceMaps) sourceMaps.add(sm);
+    for (const ch of analysis.dynamicChunks) dynamicChunks.add(ch);
+    for (const g of analysis.graphqlOperations) graphqlOperations.push(g);
+    for (const c of analysis.comments.slice(0, 10)) comments.push(`${base}: ${c}`);
+    scanned.push({ url: base, status: res.status, bytes: res.body_bytes ?? js.length, parsed: analysis.parsed, parseError: analysis.parseError, endpointsFound: analysis.endpoints.length, secretsFound: analysis.secrets.length, sourceMaps: analysis.sourceMaps, traffic_id: res.traffic_id });
+    // Fetch and analyze source maps within scope (bounded).
+    if (args.fetch_source_maps !== false) {
+      for (const sm of analysis.sourceMaps.slice(0, 3)) {
+        if (sourceMapAnalysis.length >= 5) break;
+        const smCheck = await ctx.scope.checkUrl(sm);
+        if (!smCheck.allowed) continue;
+        const smRes = await runHttp(ctx, { method: 'GET', url: sm, follow_redirects: true });
+        if (!smRes.status || smRes.status !== 200 || !smRes.body) { sourceMapAnalysis.push({ url: sm, valid: false, status: smRes.status ?? null, error: smRes.error || 'not available' }); continue; }
+        const parsedMap = analyzeSourceMap(smRes.body, sm);
+        sourceMapAnalysis.push({ ...parsedMap, status: smRes.status, traffic_id: smRes.traffic_id });
+        for (const e of (parsedMap.endpoints as JsEndpoint[] | undefined) ?? []) { if (!endpoints.has(e.endpoint.toLowerCase()) && endpoints.size < 400) endpoints.set(e.endpoint.toLowerCase(), e); }
+        for (const sec of (parsedMap.secrets as Array<Record<string, string>> | undefined) ?? []) if (secrets.length < 40) secrets.push(sec);
+      }
+    }
+  }
+  return {
+    scriptsScanned: scanned,
+    endpoints: [...endpoints.values()],
+    secrets,
+    sourceMaps: [...sourceMaps],
+    sourceMapAnalysis,
+    dynamicChunks: [...dynamicChunks].slice(0, 80),
+    graphqlOperations: [...new Map(graphqlOperations.map((g) => [`${g.type}:${g.name}`, g])).values()],
+    comments: comments.slice(0, 20),
+    note: 'AST-based JavaScript analysis (acorn) with regex fallback. Endpoint paths, methods, parameters, source maps, chunks and GraphQL operations are extracted; secret-like values are shown redacted. Validate real exposure before reporting.',
+  };
+}
+
+function resolveLocalRef(spec: Record<string, any>, obj: Record<string, any>): Record<string, any> {
+  if (!obj || typeof obj !== 'object' || typeof obj.$ref !== 'string') return obj;
+  const ref = obj.$ref;
+  if (!ref.startsWith('#/')) return obj;
+  let cur: any = spec;
+  for (const part of ref.slice(2).split('/')) {
+    cur = cur?.[part.replace(/~1/g, '/').replace(/~0/g, '~')];
+    if (cur === undefined) return obj;
+  }
+  return cur && typeof cur === 'object' ? cur : obj;
+}
+
+async function openapiAnalysis(rawUrl: string, ctx: ReconContext): Promise<Record<string, unknown>> {
+  const u = new URL(rawUrl);
+  const origin = u.origin;
+  const baseDir = baseDirUrl(u);
+  const candidates = /\.(?:json|yaml|yml)(?:\?|$)/i.test(u.pathname)
+    ? [rawUrl]
+    : [...new Set([rawUrl, `${baseDir}openapi.json`, `${baseDir}swagger.json`, `${baseDir}openapi.yaml`, `${baseDir}api-docs`, `${baseDir}v3/api-docs`, `${baseDir}api/openapi.json`, `${baseDir}swagger/v1/swagger.json`, `${baseDir}api/swagger.json`, `${baseDir}api-docs/swagger.json`, `${origin}/openapi.json`, `${origin}/swagger.json`, `${origin}/v3/api-docs`])];
+  const tried: Array<{ url: string; status: number | null; note: string }> = [];
+  let found: Record<string, unknown> | null = null;
+  for (const candidate of candidates.slice(0, 16)) {
+    const check = await ctx.scope.checkUrl(candidate);
+    if (!check.allowed) { tried.push({ url: candidate, status: null, note: check.reason }); continue; }
+    const res = await runHttp(ctx, { method: 'GET', url: candidate, follow_redirects: true });
+    if (!res.status || res.status !== 200 || !res.body) { tried.push({ url: candidate, status: res.status ?? null, note: res.error || 'not a valid response' }); continue; }
+    let spec: Record<string, any>;
+    try {
+      if (/\.ya?ml(?:\?|$)/i.test(candidate) || !/^\s*[{[]/.test(res.body)) {
+        const YAML = await import('yaml');
+        spec = YAML.parse(res.body) as Record<string, any>;
+      } else spec = JSON.parse(res.body) as Record<string, any>;
+    } catch { tried.push({ url: candidate, status: res.status, note: 'not valid JSON/YAML' }); continue; }
+    if (!spec || typeof spec !== 'object' || !spec.paths || typeof spec.paths !== 'object') { tried.push({ url: candidate, status: res.status, note: 'no OpenAPI paths object' }); continue; }
+    let baseUrl = `${origin}${baseDirUrl(new URL(candidate)).slice(origin.length)}`;
+    if (Array.isArray(spec.servers) && spec.servers[0]?.url) {
+      try { baseUrl = new URL(spec.servers[0].url, origin).toString().replace(/\/+$/, ''); } catch { /* keep origin */ }
+    } else if (spec.host) baseUrl = `${(spec.schemes?.[0] || u.protocol.replace(':', ''))}://${spec.host}${spec.basePath || ''}`;
+    const endpoints: Array<Record<string, unknown>> = [];
+    const operations: Array<Record<string, unknown>> = [];
+    const httpMethods = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace'];
+    const globalSecurity = Array.isArray(spec.security) ? spec.security : null;
+    for (const [p, itemRaw] of Object.entries(spec.paths)) {
+      if (!itemRaw || typeof itemRaw !== 'object') continue;
+      const item = itemRaw as Record<string, any>;
+      const methods = httpMethods.filter((m) => Boolean(item[m]));
+      const params = new Set<string>();
+      const pathParams = (Array.isArray(item.parameters) ? item.parameters : []).map((x: any) => resolveLocalRef(spec, x)).map((x: any) => x?.name).filter(Boolean);
+      for (const m of methods) {
+        const op = item[m] ?? {};
+        const opParams = [...(Array.isArray(item.parameters) ? item.parameters : []), ...(Array.isArray(op.parameters) ? op.parameters : [])].map((x: any) => resolveLocalRef(spec, x));
+        const paramDetails = opParams.filter((x: any) => x?.name).map((x: any) => ({ name: String(x.name), in: String(x.in ?? 'query'), required: Boolean(x.required), schema: x.schema?.type ?? x.type ?? null }));
+        for (const prm of [...paramDetails.map((x) => x.name), ...pathParams, ...[...String(p).matchAll(/\{([^}]+)\}/g)].map((mm) => mm[1])]) params.add(prm);
+        if (baseUrl && spec.basePath && baseUrl.endsWith(String(spec.basePath).replace(/\/+$/, ''))) {
+          // Swagger 2 basePath already included in baseUrl
+        }
+        const rbRaw = op.requestBody ? resolveLocalRef(spec, op.requestBody) : null;
+        const rbContentMap = rbRaw?.content && typeof rbRaw.content === 'object' ? (rbRaw.content as Record<string, any>) : null;
+        const rbContent = rbContentMap ? Object.keys(rbContentMap) : [];
+        const rbSchemaRef = rbContent.length && rbContentMap ? (rbContentMap[rbContent[0]!]?.schema as any) : null;
+        const rbSchema = rbSchemaRef ? resolveLocalRef(spec, rbSchemaRef) : null;
+        const rbFields = rbSchema?.properties && typeof rbSchema.properties === 'object' ? Object.keys(rbSchema.properties) : [];
+        for (const f of rbFields) params.add(f);
+        const security = Array.isArray(op.security) ? op.security : globalSecurity;
+        const responses = op.responses && typeof op.responses === 'object' ? Object.keys(op.responses) : [];
+        operations.push({ path: String(p), method: m.toUpperCase(), operationId: op.operationId ?? null, summary: String(op.summary ?? '').slice(0, 200), tags: Array.isArray(op.tags) ? op.tags : [], parameters: paramDetails, requestBodyContentTypes: rbContent, requestBodyFields: rbFields, security: security ?? [], responses });
+      }
+      endpoints.push({
+        path: baseUrl + (String(p).startsWith('/') ? String(p) : '/' + String(p)),
+        rawPath: p, methods: methods.map((m) => m.toUpperCase()), parameters: [...params],
+        summary: String(item.get?.summary ?? item.post?.summary ?? '').slice(0, 160),
+      });
+      if (endpoints.length >= 500) break;
+    }
+    const schemes = spec.components?.securitySchemes ?? spec.securityDefinitions ?? {};
+    const authSchemes = Object.entries(schemes).map(([name, v]: [string, any]) => ({ name, type: v?.type ?? null, scheme: v?.scheme ?? null, bearerFormat: v?.bearerFormat ?? null, flows: v?.flows ? Object.keys(v.flows) : undefined }));
+    found = {
+      found: true, specUrl: candidate, title: String(spec.info?.title ?? ''), version: String(spec.info?.version ?? ''), specVersion: String(spec.openapi ?? spec.swagger ?? ''),
+      servers: Array.isArray(spec.servers) ? spec.servers.map((s: any) => s?.url).filter(Boolean) : [], baseUrl,
+      endpointCount: endpoints.length, operationCount: operations.length, endpoints, operations,
+      authSchemes: Object.keys(schemes), securitySchemes: authSchemes, tags: Array.isArray(spec.tags) ? spec.tags.map((t: any) => t?.name).filter(Boolean) : [],
+      traffic_id: res.traffic_id,
+    };
+    break;
+  }
+  return found ?? { found: false, tried, note: 'No OpenAPI/Swagger specification found at common locations. Try other paths with drift_http or provide a spec URL.' };
+}
+
+async function graphqlAnalysis(rawUrl: string, args: Record<string, unknown>, ctx: ReconContext): Promise<Record<string, unknown>> {
+  const u = new URL(rawUrl);
+  const baseDir = baseDirUrl(u);
+  const candidates = [...new Set([rawUrl, `${baseDir}graphql`, `${baseDir}api/graphql`, `${baseDir}v1/graphql`, `${u.origin}/graphql`, `${u.origin}/api/graphql`])].slice(0, 6);
+  const tried: Array<Record<string, unknown>> = [];
+  for (const endpoint of candidates) {
+    const check = await ctx.scope.checkUrl(endpoint);
+    if (!check.allowed) { tried.push({ endpoint, status: null, note: check.reason }); continue; }
+    const probe = await runHttp(ctx, { method: 'GET', url: `${endpoint}${endpoint.includes('?') ? '&' : '?'}query=${encodeURIComponent('{__typename}')}`, follow_redirects: false });
+    if (!probe.status || probe.status !== 200) {
+      tried.push({ endpoint, status: probe.status ?? null, note: probe.status === 405 ? 'GET not allowed (POST required — use drift_http POST, approval-gated)' : 'no GraphQL response' });
+      continue;
+    }
+    let parsed: any; try { parsed = JSON.parse(probe.body ?? ''); } catch { tried.push({ endpoint, status: probe.status, note: 'non-JSON response' }); continue; }
+    if (!parsed?.data?.__typename) { tried.push({ endpoint, status: probe.status, note: 'no GraphQL data.__typename' }); continue; }
+    const introQuery = '{__schema{queryType{name fields{name args{name type{name kind ofType{name kind ofType{name kind}}}} type{name kind ofType{name kind}} isDeprecated}} mutationType{name fields{name args{name type{name kind ofType{name kind ofType{name kind}}}} type{name kind ofType{name kind}} isDeprecated}} subscriptionType{name fields{name args{name}}} types{name kind fields{name args{name}} inputFields{name} enumValues{name}} directives{name locations}}}';
+    const intro = await runHttp(ctx, { method: 'GET', url: `${endpoint}${endpoint.includes('?') ? '&' : '?'}query=${encodeURIComponent(introQuery)}`, follow_redirects: false });
+    let schema: any = null; try { schema = JSON.parse(intro.body ?? ''); } catch { /* ignore */ }
+    const sc = schema?.data?.__schema;
+    const argTypeName = (a: any) => a?.type?.name ?? a?.type?.ofType?.name ?? a?.type?.kind ?? 'unknown';
+    const mapField = (f: any) => ({
+      name: f.name,
+      args: (f.args ?? []).map((a: any) => String(a.name)),
+      argTypes: (f.args ?? []).map((a: any) => ({ name: a.name, type: argTypeName(a) })),
+      returnType: f.type?.name ?? f.type?.ofType?.name ?? f.type?.kind ?? 'unknown',
+    });
+    const rawQueries = (sc?.queryType?.fields ?? []).slice(0, 150);
+    const rawMutations = (sc?.mutationType?.fields ?? []).slice(0, 150);
+    const rawSubscriptions = (sc?.subscriptionType?.fields ?? []).slice(0, 50);
+    const queries = rawQueries.map(mapField);
+    const mutations = rawMutations.map(mapField);
+    const subscriptions = rawSubscriptions.map(mapField);
+    const sensitiveMutations = rawMutations.filter((m: any) => /delete|remove|destroy|update|create|admin|role|permission|password|token|invite|transfer|approve/i.test(m.name) || (m.args ?? []).some((a: any) => /admin|role|owner|userId|accountId|orgId|tenantId/i.test(a.name))).map((m: any) => ({ name: m.name, args: (m.args ?? []).map((a: any) => String(a.name)) }));
+    const parameterLeads = [...new Set([...rawQueries, ...rawMutations].flatMap((f: any) => (f.args ?? []).filter((a: any) => /^id$|Id$|uuid|email|username|token|role|admin|owner|tenant/i.test(a.name)).map((a: any) => `${f.name}(${a.name}: ${argTypeName(a)})`)))].slice(0, 100);
+    const extra = { queries, mutations, subscriptions, sensitiveMutations, parameterLeads, fieldCount: queries.length + mutations.length, typeCount: sc?.types?.length ?? 0, types: (sc?.types ?? []).map((t: any) => ({ name: t.name, kind: t.kind })).slice(0, 100), directives: (sc?.directives ?? []).map((d: any) => d.name).slice(0, 50) };
+    return {
+      found: true, endpoint, typename: parsed.data.__typename, introspectionEnabled: Boolean(sc),
+      queryType: sc?.queryType?.name ?? null, mutationType: sc?.mutationType?.name ?? null,
+      ...extra, traffic_id: intro.traffic_id ?? probe.traffic_id,
+    };
+  }
+  return { found: false, tried, note: 'No GET-introspectable GraphQL endpoint found. If a POST-only endpoint exists, use drift_http POST (requires approval) with an introspection query.' };
+}
+
+function jwtAnalyze(args: Record<string, unknown>): Record<string, unknown> {
+  const token = String(args.token ?? '').trim().replace(/^Bearer\s+/i, '');
+  if (!token) throw new Error('token is required (pass the JWT string without the Bearer prefix)');
+  const parts = token.split('.');
+  if (parts.length < 2) throw new Error('Not a JWT (expected header.payload.signature)');
+  const decode = (p: string) => JSON.parse(Buffer.from(p.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
+  let header: Record<string, any>; let payload: Record<string, any>;
+  try { header = decode(parts[0]!); payload = decode(parts[1]!); } catch { throw new Error('JWT header or payload is not valid base64url JSON'); }
+  const findings: Array<{ issue: string; severity: 'info' | 'low' | 'medium' | 'high'; detail: string }> = [];
+  const attackIdeas: Array<{ idea: string; safe_test: string }> = [];
+  const alg = String(header.alg ?? '');
+  if (/^none$/i.test(alg)) {
+    findings.push({ issue: 'alg_none', severity: 'high', detail: 'JWT declares alg=none. Test whether the server accepts an unsigned token (remove signature) using an authorized request.' });
+    attackIdeas.push({ idea: 'alg=none acceptance', safe_test: 'Replay the same token with signature removed / alg none and compare protected endpoint response with the valid token.' });
+  }
+  if (/^HS/i.test(alg)) {
+    findings.push({ issue: 'hmac_algorithm', severity: 'info', detail: `Symmetric ${alg} JWT: assess whether a weak secret allows forgery within authorized limits; never attempt credential cracking outside scope.` });
+    attackIdeas.push({ idea: 'algorithm confusion (RS256 -> HS256)', safe_test: 'If the service also exposes an RSA public key, test whether a token signed with the public key as HMAC secret is accepted.' });
+  }
+  if (/^RS|^ES|^PS/i.test(alg)) {
+    findings.push({ issue: 'asymmetric_algorithm', severity: 'info', detail: `Asymmetric ${alg} JWT: verify key discovery (jku/x5u) is pinned; test alg confusion only with authorization.` });
+  }
+  if (parts.length === 2 || !parts[2]) findings.push({ issue: 'missing_signature', severity: 'high', detail: 'JWT has no signature segment; if accepted this is an authentication bypass.' });
+  if (header.jku || header.x5u) findings.push({ issue: 'remote_key_reference', severity: 'medium', detail: `Header references remote key material (${header.jku ? 'jku' : 'x5u'}); verify the server allows only trusted key URLs.` });
+  if (typeof header.kid === 'string' && /[./\\]|\.\.|http/i.test(header.kid)) findings.push({ issue: 'suspicious_kid', severity: 'medium', detail: `kid header contains path/URL-like characters (${header.kid.slice(0, 80)}); test path traversal/key injection server-side with approval.` });
+  const now = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp !== 'number') findings.push({ issue: 'no_expiry', severity: 'medium', detail: 'No exp claim; tokens may remain valid indefinitely.' });
+  else if (payload.exp < now) findings.push({ issue: 'expired', severity: 'info', detail: `Token expired at ${new Date(payload.exp * 1000).toISOString()}. If accepted, expiry is not enforced.` });
+  if (typeof payload.nbf === 'number' && payload.nbf > now + 60) findings.push({ issue: 'not_before_in_future', severity: 'low', detail: 'nbf is in the future; check clock/validation handling.' });
+  if (payload.role || payload.roles || payload.is_admin || payload.admin || payload.scope || payload.scopes || payload.permissions) findings.push({ issue: 'privileged_claims', severity: 'info', detail: 'Token carries authorization claims: ' + JSON.stringify({ role: payload.role, roles: payload.roles, admin: payload.admin ?? payload.is_admin, scope: payload.scope ?? payload.scopes, permissions: payload.permissions }) });
+  if (payload.sub || payload.userId || payload.uid) attackIdeas.push({ idea: 'claim tampering / privilege comparison', safe_test: 'Query object endpoints with this token and a second authorized identity; compare accessible object IDs/permissions.' });
+  return { header, payload, signaturePresent: Boolean(parts[2]), findings, attackIdeas, note: 'Offline decode only — signature was NOT verified and no request was sent. Use the claims and attack ideas to design authorized auth tests.' };
+}
+
+async function contentDiscovery(rawUrl: string, args: Record<string, unknown>, ctx: ReconContext): Promise<Record<string, unknown>> {
+  const u = new URL(rawUrl);
+  const checkStart = await ctx.scope.checkUrl(rawUrl);
+  if (!checkStart.allowed) throw new ScopeViolation(checkStart.reason);
+  const baseDir = baseDirUrl(u);
+  const custom = Array.isArray(args.paths) ? (args.paths as unknown[]).map(String) : [];
+  const words = [...new Set([...custom, ...EXPANDED_WORDLIST].map((p) => p.replace(/^\/+/, '')))].slice(0, Math.min(Number(args.limit ?? 160) || 160, 400));
+  const baselinePath = `__drift_missing_${Math.random().toString(36).slice(2, 10)}__`;
+  const baselineUrl = new URL(baselinePath, baseDir).toString();
+  const baseline = await runHttp(ctx, { method: 'GET', url: baselineUrl, follow_redirects: false });
+  const baselineNorm = normalizeSoftBody(baseline.body ?? '');
+  const baselineInfo = { status: baseline.status ?? null, norm: baselineNorm, length: (baseline.body ?? '').length };
+  const results: Array<Record<string, unknown>> = [];
+  let index = 0;
+  const concurrency = Math.max(1, Math.min(6, ctx.governor?.limits().maxConcurrentPerHost ?? 5));
+  async function worker() {
+    while (index < words.length) {
+      const word = words[index++]!;
+      const target = new URL(word, baseDir).toString();
+      if (!(await ctx.scope.checkUrl(target)).allowed) continue;
+      const res = await runHttp(ctx, { method: 'GET', url: target, follow_redirects: false });
+      const body = (res.body ?? '').trim();
+      const soft404 = looksSoft404(baselineInfo, { status: res.status, body, body_bytes: res.body_bytes });
+      const classification = res.status === 401 || res.status === 403 ? 'protected' : [301, 302, 307, 308].includes(res.status ?? 0) ? 'redirect' : soft404 ? 'soft-404' : res.status === 200 && body.length > 0 ? 'found' : res.status === 200 ? 'empty-200' : 'not-found';
+      if (classification !== 'not-found' && classification !== 'soft-404') {
+        results.push({ path: word.startsWith('/') ? word : `/${word}`, url: target, status: res.status ?? null, classification, size: res.body_bytes ?? body.length, contentType: res.headers?.['content-type'] ?? null, location: res.headers?.location ? redactUrlLocal(String(res.headers.location)) : null, title: extractTitle(body), traffic_id: res.traffic_id });
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, words.length) }, () => worker()));
+  results.sort((a, b) => String(a.path).localeCompare(String(b.path)));
+  return { origin: u.origin, baseUrl: baseDir, tested: words.length, baseline: { status: baselineInfo.status, url: baselineUrl }, results, found: results.filter((r) => r.classification === 'found' || r.classification === 'redirect' || r.classification === 'protected'), note: 'GET-only content discovery with dynamic soft-404 baseline. "found" requires validation of sensitivity; treat redirects/protected resources as leads.' };
+}
+
+function redactUrlLocal(raw: string): string {
+  try { const u = new URL(raw); return u.origin + u.pathname; } catch { return raw; }
+}
+
+async function parameterDiscovery(rawUrl: string, args: Record<string, unknown>, ctx: ReconContext): Promise<Record<string, unknown>> {
+  const check = await ctx.scope.checkUrl(rawUrl);
+  if (!check.allowed) throw new ScopeViolation(check.reason);
+  const res = await runHttp(ctx, { method: 'GET', url: rawUrl, follow_redirects: true });
+  const parsed = parseHtmlDocument(res.body ?? '', res.final_url ?? rawUrl);
+  const params = new Map<string, { name: string; source: string; kind: string; endpoint?: string; example?: string }>();
+  const add = (name: string, source: string, kind: string, endpoint?: string) => { if (name && name.length <= 80 && !/[{}]/.test(name) && !params.has(`${name}|${source}|${kind}`)) params.set(`${name}|${source}|${kind}`, { name, source, kind, endpoint }); };
+  for (const p of parsed.parameters) add(p.name, p.source, p.kind, p.endpoint);
+  const scriptUrls = parsed.scripts.slice(0, 6);
+  for (const s of scriptUrls) {
+    if (!(await ctx.scope.checkUrl(s)).allowed) continue;
+    const jsRes = await runHttp(ctx, { method: 'GET', url: s, follow_redirects: true });
+    if (!jsRes.body) continue;
+    const a = analyzeJsSource(jsRes.body, jsRes.final_url ?? s);
+    for (const ep of a.endpoints) {
+      try { const u = new URL(ep.endpoint, s); for (const k of u.searchParams.keys()) add(k, s, 'query', ep.endpoint); } catch { /* ignore */ }
+      for (const h of ep.parameterHints ?? []) add(h, s, 'template', ep.endpoint);
+    }
+  }
+  const list = [...params.values()];
+  return { url: res.final_url ?? rawUrl, parameterCount: list.length, parameters: list.slice(0, 400), groups: { query: list.filter((p) => p.kind === 'query'), form: list.filter((p) => p.kind === 'form'), hidden: list.filter((p) => p.kind === 'hidden'), template: list.filter((p) => p.kind === 'template'), other: list.filter((p) => !['query', 'form', 'hidden', 'template'].includes(p.kind)) }, traffic_id: res.traffic_id, note: 'Parameters discovered from HTML forms, links, inline scripts and in-scope JavaScript templates. Validate each within scope.' };
+}
+
+async function authSurfaceDiscovery(rawUrl: string, ctx: ReconContext): Promise<Record<string, unknown>> {
+  const check = await ctx.scope.checkUrl(rawUrl);
+  if (!check.allowed) throw new ScopeViolation(check.reason);
+  const res = await runHttp(ctx, { method: 'GET', url: rawUrl, follow_redirects: true });
+  const finalUrl = res.final_url ?? rawUrl;
+  const parsed = parseHtmlDocument(res.body ?? '', finalUrl);
+  const baseDir = baseDirUrl(new URL(finalUrl));
+  const loginForms = parsed.forms.filter((f) => f.hasPassword || /login|signin|auth/i.test(f.action) || f.inputs.some((i) => /user|email|login/i.test(i.name) && i.type !== 'hidden'));
+  const authLinkRe = /login|signin|sign-in|signup|sign-up|register|oauth|sso|saml|forgot|reset-password|password\/reset|auth\//i;
+  const authLinks = parsed.links.filter((l) => authLinkRe.test(l.href) || authLinkRe.test(l.text)).slice(0, 60);
+  const oauthProviders = [...new Set([...parsed.links.map((l) => `${l.href} ${l.text}`), ...parsed.scripts].flatMap((text) => {
+    const found: string[] = [];
+    for (const p of ['google', 'github', 'facebook', 'microsoft', 'apple', 'okta', 'auth0', 'keycloak', 'azure', 'gitlab']) if (new RegExp(`(?:oauth|sso|auth)[^\\s"']*${p}|${p}[^\\s"']*(?:oauth|sso|login)`, 'i').test(text)) found.push(p);
+    return found;
+  }))];
+  const inline = [...parsed.inlineScripts, ...parsed.comments].join('\n');
+  const tokenStorageHints = [...new Set([...inline.matchAll(/localStorage\.(?:getItem|setItem)\(\s*["']([^"']+)["']/g)].map((m) => m[1]!).filter(Boolean))].slice(0, 20);
+  const jwtHints = /eyJ[A-Za-z0-9_-]{10,}\./.test(inline) || /Bearer\s/i.test(inline);
+  const cookieNames = String(res.headers?.['set-cookie'] ?? '').split('\n').filter(Boolean).map((l) => l.split('=')[0]?.trim()).filter(Boolean);
+  const candidates = ['/login', '/signin', '/api/auth/login', '/api/login', '/auth/login', '/api/auth/session', '/api/me', '/me', '/.well-known/openid-configuration'];
+  const probed: Array<Record<string, unknown>> = [];
+  for (const p of candidates.slice(0, 8)) {
+    const target = new URL(p.replace(/^\//, ''), baseDir).toString();
+    if (!(await ctx.scope.checkUrl(target)).allowed) continue;
+    const r = await runHttp(ctx, { method: 'GET', url: target, follow_redirects: false });
+    if (r.status && r.status !== 404) probed.push({ path: p, url: target, status: r.status, contentType: r.headers?.['content-type'] ?? null, authHint: r.status === 401 ? 'requires-auth' : r.status === 200 ? 'reachable' : r.status === 403 ? 'forbidden' : null, traffic_id: r.traffic_id });
+  }
+  return {
+    url: finalUrl,
+    authMechanisms: [...new Set([...(cookieNames.length ? ['cookie-session'] : []), ...(jwtHints ? ['jwt/bearer-hint'] : []), ...(oauthProviders.length ? ['oauth/sso'] : []), ...(parsed.forms.some((f) => f.hasPassword) ? ['password-form'] : [])])],
+    loginForms,
+    passwordForms: parsed.forms.filter((f) => f.hasPassword),
+    authLinks,
+    oauthProviders,
+    candidateAuthEndpoints: probed,
+    cookies: cookieNames,
+    tokenStorageKeys: tokenStorageHints,
+    csrfProtectedForms: parsed.forms.filter((f) => f.hasCsrfToken).length,
+    jwtOrBearerHintsInClient: jwtHints,
+    note: 'Authentication surface mapped from HTML forms/links/scripts and GET probes of common auth endpoints. POST login attempts are state-changing and should be performed via drift_http with operator approval using dedicated test accounts.',
+  };
+}
+
+async function apiInventory(rawUrl: string, args: Record<string, unknown>, ctx: ReconContext): Promise<Record<string, unknown>> {
+  const check = await ctx.scope.checkUrl(rawUrl);
+  if (!check.allowed) throw new ScopeViolation(check.reason);
+  const res = await runHttp(ctx, { method: 'GET', url: rawUrl, follow_redirects: true });
+  const finalUrl = res.final_url ?? rawUrl;
+  const parsed = parseHtmlDocument(res.body ?? '', finalUrl);
+  const inventory = new Map<string, { endpoint: string; methods: string[]; parameters: string[]; source: string[]; authHints: string[]; kind: string }>();
+  const add = (ep: string, method: string | null, params: string[], source: string, kind: string) => {
+    let path = ep;
+    try { if (/^https?:\/\//i.test(ep)) { const u = new URL(ep); path = u.pathname + u.search; } } catch { /* ignore */ }
+    if (!path || path.length > 300 || /\.(?:png|jpe?g|css|woff2?|svg|ico)(?:\?|$)/i.test(path)) return;
+    const key = path.toLowerCase();
+    let cur = inventory.get(key);
+    if (!cur) { cur = { endpoint: path, methods: [], parameters: [], source: [], authHints: [], kind }; inventory.set(key, cur); }
+    if (method && !cur.methods.includes(method.toUpperCase())) cur.methods.push(method.toUpperCase());
+    for (const p of params) if (p && !cur.parameters.includes(p)) cur.parameters.push(p);
+    if (!cur.source.includes(source)) cur.source.push(source);
+    if (!/^(?:GET|HEAD)$/.test(method ?? 'GET')) cur.authHints.push('state-changing');
+  };
+  for (const f of parsed.forms) {
+    let path = f.action; try { path = new URL(f.action).pathname; } catch { /* ignore */ }
+    add(path, f.method, f.inputs.map((i) => i.name).filter(Boolean), finalUrl, 'html-form');
+    if (f.hasCsrfToken) inventory.get(path.toLowerCase())?.authHints.push('csrf-token');
+  }
+  for (const ep of parsed.endpoints) add(ep.endpoint, null, [], ep.source, 'html-inline');
+  const relationships: Array<{ from: string; to: string; type: string; label?: string }> = [{ from: 'page', to: finalUrl, type: 'document' }];
+  for (const s of parsed.scripts.slice(0, 5)) {
+    if (!(await ctx.scope.checkUrl(s)).allowed) continue;
+    const jsRes = await runHttp(ctx, { method: 'GET', url: s, follow_redirects: true });
+    if (!jsRes.body) continue;
+    const a = analyzeJsSource(jsRes.body, jsRes.final_url ?? s);
+    relationships.push({ from: finalUrl, to: s, type: 'loads-script' });
+    for (const ep of a.endpoints) {
+      add(ep.endpoint, ep.methods[0] ?? null, ep.parameterHints ?? [], s, 'javascript');
+      relationships.push({ from: s, to: ep.endpoint, type: 'references-endpoint', label: ep.methods.join(',') || undefined });
+    }
+    for (const e of a.endpoints) for (const p of e.parameterHints ?? []) relationships.push({ from: e.endpoint, to: p, type: 'has-parameter' });
+  }
+  let spec: Record<string, unknown> | null = null;
+  if (args.include_openapi !== false) {
+    const oa = await openapiAnalysis(finalUrl, ctx);
+    if (oa.found) {
+      spec = { specUrl: oa.specUrl, title: oa.title, version: oa.version, endpointCount: oa.endpointCount, authSchemes: oa.authSchemes };
+      for (const ep of (oa.endpoints as Array<Record<string, unknown>>) ?? []) {
+        add(String(ep.path), ((ep.methods as string[]) ?? [])[0] ?? null, (ep.parameters as string[]) ?? [], String(oa.specUrl), 'openapi');
+        for (const m of (ep.methods as string[]) ?? []) add(String(ep.path), m, (ep.parameters as string[]) ?? [], String(oa.specUrl), 'openapi');
+      }
+      relationships.push({ from: 'openapi', to: String(oa.specUrl), type: 'specification' });
+    }
+  }
+  let gql: Record<string, unknown> | null = null;
+  if (args.include_graphql !== false) {
+    const g = await graphqlAnalysis(finalUrl, args, ctx);
+    if (g.found) {
+      gql = { endpoint: g.endpoint, introspectionEnabled: g.introspectionEnabled, queries: (g.queries as unknown[] | undefined)?.length ?? 0, mutations: (g.mutations as unknown[] | undefined)?.length ?? 0, sensitiveMutations: g.sensitiveMutations };
+      add(String(g.endpoint), null, [], 'graphql', 'graphql');
+      relationships.push({ from: finalUrl, to: String(g.endpoint), type: 'graphql-endpoint' });
+    }
+  }
+  const apiEndpoints = [...inventory.values()].filter((e) => /api|graphql|auth|login|admin|v\d|webhook|upload|export|user|order|account|profile|search|form/i.test(e.endpoint) || e.kind === 'openapi' || e.kind === 'graphql');
+  return {
+    url: finalUrl,
+    endpointCount: apiEndpoints.length,
+    endpoints: apiEndpoints.slice(0, 300),
+    parameters: [...new Set(apiEndpoints.flatMap((e) => e.parameters))].slice(0, 200),
+    authSchemes: spec?.authSchemes ?? [],
+    openapi: spec,
+    graphql: gql,
+    relationships: relationships.slice(0, 400),
+    technologies: guessTech(res.headers ?? {}, res.body ?? '', parsed.generator, parsed),
+    traffic_id: res.traffic_id,
+    note: 'API inventory built from HTML forms, in-scope JavaScript AST analysis, OpenAPI/Swagger discovery and GraphQL introspection with endpoint/parameter/document relationships. Leads still require manual/differential validation.',
+  };
+}
+
+/** Enhanced reconnaissance actions (crawl, JS/AST, API specs, GraphQL, JWT, content/parameter/auth discovery, API inventory). */
 async function reconActionV2(action: string, args: Record<string, unknown>, ctx: ReconContext): Promise<Record<string, unknown> | null> {
   const rawUrl = typeof args.url === 'string' ? args.url : '';
   switch (action) {
@@ -390,145 +937,33 @@ async function reconActionV2(action: string, args: Record<string, unknown>, ctx:
       if (!rawUrl) throw new Error('url is required');
       return crawlSite(rawUrl, args, ctx);
     }
-    case 'js_analysis': {
-      const urls: string[] = [];
-      if (rawUrl) urls.push(rawUrl);
-      if (Array.isArray(args.urls)) urls.push(...(args.urls as unknown[]).map(String));
-      if (!urls.length) throw new Error('url or urls is required');
-      const scripts = [...new Set(urls)].slice(0, 8);
-      const endpoints = new Map<string, { endpoint: string; source: string; methods: string[] }>();
-      const secrets: Array<Record<string, string>> = [];
-      const sourceMaps = new Set<string>();
-      const scanned: Array<Record<string, unknown>> = [];
-      for (const scriptUrl of scripts) {
-        const res = await runHttp(ctx, { method: 'GET', url: scriptUrl, follow_redirects: true });
-        if (!res.ok) { scanned.push({ url: scriptUrl, error: res.error, status: res.status ?? null }); continue; }
-        const js = res.body ?? '';
-        const base = res.final_url ?? scriptUrl;
-        const eps = extractEndpointsFromJs(js, base);
-        for (const ep of eps) if (!endpoints.has(ep.endpoint.toLowerCase())) endpoints.set(ep.endpoint.toLowerCase(), ep);
-        for (const s of extractJsSecrets(js, base)) if (secrets.length < 30) secrets.push(s);
-        for (const m of js.matchAll(/sourceMappingURL=([^\s*]+)/g)) {
-          try { sourceMaps.add(new URL(m[1], base).toString()); } catch { /* ignore */ }
-        }
-        scanned.push({ url: base, status: res.status, bytes: res.body_bytes ?? js.length, endpointsFound: eps.length, traffic_id: res.traffic_id });
-      }
-      return { scriptsScanned: scanned, endpoints: [...endpoints.values()], secrets, sourceMaps: [...sourceMaps], note: 'Endpoint paths and secret-like patterns are extracted from untrusted JavaScript. Secrets are shown redacted; validate any real exposure before reporting.' };
-    }
+    case 'js_analysis':
+      return jsAnalysis(args, ctx);
     case 'openapi': {
       if (!rawUrl) throw new Error('url is required');
-      const u = new URL(rawUrl);
-      const origin = u.origin;
-      const candidates = /\.(?:json|yaml|yml)(?:\?|$)/i.test(u.pathname)
-        ? [rawUrl]
-        : [...new Set([rawUrl, `${origin}/openapi.json`, `${origin}/swagger.json`, `${origin}/api-docs`, `${origin}/v3/api-docs`, `${origin}/api/openapi.json`, `${origin}/swagger/v1/swagger.json`, `${origin}/api/swagger.json`, `${origin}/openapi.yaml`])];
-      const tried: Array<{ url: string; status: number | null; note: string }> = [];
-      let found: Record<string, unknown> | null = null;
-      for (const candidate of candidates.slice(0, 10)) {
-        const check = await ctx.scope.checkUrl(candidate);
-        if (!check.allowed) { tried.push({ url: candidate, status: null, note: check.reason }); continue; }
-        const res = await runHttp(ctx, { method: 'GET', url: candidate, follow_redirects: true });
-        if (!res.ok || !res.status || res.status !== 200 || !res.body) { tried.push({ url: candidate, status: res.status ?? null, note: res.error || 'not a valid response' }); continue; }
-        let spec: Record<string, any>;
-        try {
-          if (/\.ya?ml(?:\?|$)/i.test(candidate) || !/^\s*[{[]/.test(res.body)) {
-            const YAML = await import('yaml');
-            spec = YAML.parse(res.body) as Record<string, any>;
-          } else spec = JSON.parse(res.body) as Record<string, any>;
-        } catch { tried.push({ url: candidate, status: res.status, note: 'not valid JSON/YAML' }); continue; }
-        if (!spec || typeof spec !== 'object' || !spec.paths || typeof spec.paths !== 'object') { tried.push({ url: candidate, status: res.status, note: 'no OpenAPI paths object' }); continue; }
-        let baseUrl = origin;
-        if (Array.isArray(spec.servers) && spec.servers[0]?.url) {
-          try { baseUrl = new URL(spec.servers[0].url, origin).toString().replace(/\/+$/, ''); } catch { /* keep origin */ }
-        } else if (spec.host) baseUrl = `${(spec.schemes?.[0] || u.protocol.replace(':', ''))}://${spec.host}${spec.basePath || ''}`;
-        const endpoints: Array<Record<string, unknown>> = [];
-        const httpMethods = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options'];
-        for (const [p, item] of Object.entries(spec.paths)) {
-          if (!item || typeof item !== 'object') continue;
-          const methods = httpMethods.filter((m) => Boolean((item as Record<string, unknown>)[m]));
-          const params = new Set<string>();
-          for (const m of methods) {
-            const op = (item as Record<string, any>)[m] ?? {};
-            for (const prm of [...(op.parameters ?? []), ...(((item as Record<string, any>).parameters) ?? [])]) if (prm?.name) params.add(String(prm.name));
-            for (const match of String(p).matchAll(/\{([^}]+)\}/g)) params.add(match[1]);
-          }
-          endpoints.push({ path: baseUrl + (String(p).startsWith('/') ? String(p) : '/' + String(p)), rawPath: p, methods: methods.map((m) => m.toUpperCase()), parameters: [...params], summary: String((item as Record<string, any>).get?.summary ?? (item as Record<string, any>).post?.summary ?? '').slice(0, 160) });
-          if (endpoints.length >= 300) break;
-        }
-        const schemes = spec.components?.securitySchemes ?? spec.securityDefinitions ?? {};
-        found = { found: true, specUrl: candidate, title: String(spec.info?.title ?? ''), version: String(spec.info?.version ?? ''), specVersion: String(spec.openapi ?? spec.swagger ?? ''), baseUrl, endpointCount: endpoints.length, endpoints, authSchemes: Object.keys(schemes), traffic_id: res.traffic_id };
-        break;
-      }
-      return found ?? { found: false, tried, note: 'No OpenAPI/Swagger specification found at common locations. Try other paths with drift_http.' };
+      return openapiAnalysis(rawUrl, ctx);
     }
     case 'graphql': {
       if (!rawUrl) throw new Error('url is required');
-      const u = new URL(rawUrl);
-      const candidates = [...new Set([rawUrl, `${u.origin}/graphql`, `${u.origin}/api/graphql`, `${u.origin}/v1/graphql`])].slice(0, 4);
-      const tried: Array<Record<string, unknown>> = [];
-      for (const endpoint of candidates) {
-        const probe = await runHttp(ctx, { method: 'GET', url: `${endpoint}${endpoint.includes('?') ? '&' : '?'}query=${encodeURIComponent('{__typename}')}`, follow_redirects: false });
-        if (!probe.ok || probe.status !== 200) { tried.push({ endpoint, status: probe.status ?? null, note: probe.status === 405 ? 'GET not allowed (POST required — use drift_http POST, approval-gated)' : 'no GraphQL response' }); continue; }
-        let parsed: any; try { parsed = JSON.parse(probe.body ?? ''); } catch { tried.push({ endpoint, status: probe.status, note: 'non-JSON response' }); continue; }
-        if (!parsed?.data?.__typename) { tried.push({ endpoint, status: probe.status, note: 'no GraphQL data.__typename' }); continue; }
-        const introQuery = '{__schema{queryType{name fields{name args{name}} type{name kind ofType{name kind}}} mutationType{name fields{name args{name}} type{name kind ofType{name kind}}} types{name kind fields{name}}}}';
-        const intro = await runHttp(ctx, { method: 'GET', url: `${endpoint}${endpoint.includes('?') ? '&' : '?'}query=${encodeURIComponent(introQuery)}`, follow_redirects: false });
-        let schema: any = null; try { schema = JSON.parse(intro.body ?? ''); } catch { /* ignore */ }
-        const s = schema?.data?.__schema;
-        return {
-          found: true, endpoint, typename: parsed.data.__typename, introspectionEnabled: Boolean(s),
-          queryType: s?.queryType?.name ?? null, mutationType: s?.mutationType?.name ?? null,
-          queries: (s?.queryType?.fields ?? []).slice(0, 100).map((f: any) => ({ name: f.name, args: (f.args ?? []).map((a: any) => a.name) })),
-          mutations: (s?.mutationType?.fields ?? []).slice(0, 100).map((f: any) => ({ name: f.name, args: (f.args ?? []).map((a: any) => a.name) })),
-          typeCount: s?.types?.length ?? 0, traffic_id: intro.traffic_id ?? probe.traffic_id,
-        };
-      }
-      return { found: false, tried, note: 'No GET-introspectable GraphQL endpoint found. If a POST-only endpoint exists, use drift_http POST (requires approval).' };
+      return graphqlAnalysis(rawUrl, args, ctx);
     }
-    case 'jwt_analyze': {
-      const token = String(args.token ?? '').trim().replace(/^Bearer\s+/i, '');
-      if (!token) throw new Error('token is required (pass the JWT string without the Bearer prefix)');
-      const parts = token.split('.');
-      if (parts.length < 2) throw new Error('Not a JWT (expected header.payload.signature)');
-      const decode = (p: string) => JSON.parse(Buffer.from(p.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'));
-      let header: Record<string, any>; let payload: Record<string, any>;
-      try { header = decode(parts[0]); payload = decode(parts[1]); } catch { throw new Error('JWT header or payload is not valid base64url JSON'); }
-      const findings: Array<{ issue: string; severity: 'info' | 'low' | 'medium' | 'high'; detail: string }> = [];
-      const alg = String(header.alg ?? '');
-      if (/^none$/i.test(alg)) findings.push({ issue: 'alg_none', severity: 'high', detail: 'JWT declares alg=none. If the server accepts unsigned tokens, authentication can be bypassed.' });
-      if (/^HS/i.test(alg)) findings.push({ issue: 'hmac_algorithm', severity: 'info', detail: `Symmetric ${alg} JWT: test whether a weak secret allows forgery, but only within authorized testing limits.` });
-      if (parts.length === 2 || !parts[2]) findings.push({ issue: 'missing_signature', severity: 'high', detail: 'JWT has no signature segment.' });
-      const now = Math.floor(Date.now() / 1000);
-      if (typeof payload.exp !== 'number') findings.push({ issue: 'no_expiry', severity: 'medium', detail: 'No exp claim; tokens may remain valid indefinitely.' });
-      else if (payload.exp < now) findings.push({ issue: 'expired', severity: 'info', detail: `Token expired at ${new Date(payload.exp * 1000).toISOString()}. If accepted, expiry is not enforced.` });
-      if (payload.role || payload.roles || payload.is_admin || payload.admin || payload.scope || payload.scopes) findings.push({ issue: 'privileged_claims', severity: 'info', detail: 'Token carries authorization claims: ' + JSON.stringify({ role: payload.role, roles: payload.roles, admin: payload.admin ?? payload.is_admin, scope: payload.scope ?? payload.scopes }) });
-      await Promise.resolve();
-      return { header, payload, signaturePresent: Boolean(parts[2]), findings, note: 'Offline decode only — signature was NOT verified. Use the claims to design authz / expiry / tampering tests.' };
-    }
+    case 'jwt_analyze':
+      return jwtAnalyze(args);
     case 'content_discovery': {
       if (!rawUrl) throw new Error('url is required');
-      const u = new URL(rawUrl);
-      const custom = Array.isArray(args.paths) ? (args.paths as unknown[]).map(String) : [];
-      const words = [...new Set([...custom, ...CONTENT_WORDLIST].map((p) => p.replace(/^\/+/, '')))].slice(0, 100);
-      const baselinePath = `__drift_missing_${Math.random().toString(36).slice(2, 10)}__`;
-      const baseline = await runHttp(ctx, { method: 'GET', url: `${u.origin}/${baselinePath}`, follow_redirects: false });
-      const baselineBody = (baseline.body ?? '').trim();
-      const results: Array<Record<string, unknown>> = [];
-      let index = 0;
-      async function worker() {
-        while (index < words.length) {
-          const word = words[index++];
-          const target = `${u.origin}/${word}`;
-          const res = await runHttp(ctx, { method: 'GET', url: target, follow_redirects: false });
-          const body = (res.body ?? '').trim();
-          const soft404 = res.status === 200 && baseline.status === 200 && body === baselineBody && body.length > 0;
-          const classification = res.status === 401 || res.status === 403 ? 'protected' : [301, 302, 307, 308].includes(res.status ?? 0) ? 'redirect' : soft404 ? 'soft-404' : res.status === 200 && body.length > 0 ? 'found' : res.status === 200 ? 'empty-200' : 'not-found';
-          if (classification !== 'not-found' && classification !== 'soft-404') results.push({ path: `/${word}`, status: res.status ?? null, classification, size: res.body_bytes ?? body.length, contentType: res.headers?.['content-type'] ?? null, location: res.headers?.location ?? null, traffic_id: res.traffic_id });
-        }
-      }
-      await Promise.all(Array.from({ length: 5 }, () => worker()));
-      results.sort((a, b) => String(a.path).localeCompare(String(b.path)));
-      return { origin: u.origin, tested: words.length, results, found: results.filter((r) => r.classification === 'found' || r.classification === 'redirect' || r.classification === 'protected'), note: 'GET-only content discovery with soft-404 baseline. "found" requires validation of sensitivity; treat redirects/protected resources as leads.' };
+      return contentDiscovery(rawUrl, args, ctx);
+    }
+    case 'parameters': {
+      if (!rawUrl) throw new Error('url is required');
+      return parameterDiscovery(rawUrl, args, ctx);
+    }
+    case 'auth_surface': {
+      if (!rawUrl) throw new Error('url is required');
+      return authSurfaceDiscovery(rawUrl, ctx);
+    }
+    case 'api_inventory': {
+      if (!rawUrl) throw new Error('url is required');
+      return apiInventory(rawUrl, args, ctx);
     }
     default:
       return null;
@@ -539,6 +974,10 @@ export async function reconAction(action: string, args: Record<string, unknown>,
   const v2 = await reconActionV2(action, args, ctx);
   if (v2) return v2;
   const rawUrl = typeof args.url === 'string' ? args.url : '';
+  if (rawUrl && ['fingerprint', 'robots', 'security_headers', 'cors', 'methods', 'sensitive_paths'].includes(action)) {
+    const pre = await ctx.scope.checkUrl(rawUrl);
+    if (!pre.allowed) throw new ScopeViolation(pre.reason);
+  }
   switch (action) {
     case 'dns': {
       const host = String(args.host ?? rawUrl ?? '');
@@ -550,8 +989,8 @@ export async function reconAction(action: string, args: Record<string, unknown>,
       const host = hostFromInput(rawUrl);
       const port = Number(args.port ?? (rawUrl.startsWith('http://') ? 80 : 443));
       const check = await ctx.scope.checkHostPort(host, port);
-      if (!check.allowed) throw new ScopeViolation(check.reason);
-      return tlsInfo(host, port);
+      if (!check.allowed || !check.pinnedAddress) throw new ScopeViolation(check.reason);
+      return tlsInfo(host, port, 8000, check.pinnedAddress);
     }
     case 'ports': {
       const host = normalizeHost(String(args.host ?? hostFromInput(rawUrl)));
@@ -566,7 +1005,13 @@ export async function reconAction(action: string, args: Record<string, unknown>,
       const words = ['www', 'api', 'app', 'admin', 'portal', 'auth', 'login', 'dev', 'staging', 'stage', 'test', 'testing', 'uat', 'qa', 'beta', 'demo', 'internal', 'intranet', 'vpn', 'mail', 'webmail', 'smtp', 'ns1', 'ns2', 'cdn', 'static', 'assets', 'media', 'files', 'docs', 'status', 'monitor', 'grafana', 'kibana', 'jenkins', 'ci', 'git', 'gitlab', 'jira', 'confluence', 'vault', 'sso', 'oauth', 'id', 'identity', 'accounts', 'billing', 'pay', 'payments', 'checkout', 'graphql', 'ws', 'socket', 'mobile', 'm', 'support', 'help', 'blog', 'shop', 'store', 'backup', 'db', 'redis', 'metrics'];
       const custom = Array.isArray(args.wordlist) ? (args.wordlist as string[]) : [];
       const candidates = [...new Set([...custom, ...words].map((w) => w.toLowerCase().replace(/[^a-z0-9-]/g, '')).filter(Boolean))].slice(0, 120);
-      const found: Array<{ host: string; ips: string[] }> = [];
+      const wildcardIps = new Set<string>();
+      try {
+        const wild = await dns.lookup(`__drift_wildcard_${Math.random().toString(36).slice(2, 10)}.${root}`, { all: true });
+        for (const w of wild) wildcardIps.add(w.address);
+      } catch { /* no wildcard */ }
+      const danglingPatterns = ['github.io', 'herokuapp.com', 's3.amazonaws.com', 'azurewebsites.net', 'cloudfront.net', 'netlify.app', 'vercel.app', 'pages.dev', 'fly.dev', 'trafficmanager.net', 'appspot.com'];
+      const found: Array<{ host: string; ips: string[]; cname?: string[]; wildcard?: boolean; takeoverCandidate?: { service: string; reason: string } }> = [];
       let idx = 0;
       async function worker() {
         while (idx < candidates.length) {
@@ -576,7 +1021,17 @@ export async function reconAction(action: string, args: Record<string, unknown>,
           if (!allowed.allowed) continue;
           try {
             const ips = await dns.lookup(fqdn, { all: true });
-            if (ips.length) found.push({ host: fqdn, ips: ips.map((i) => i.address) });
+            if (ips.length) {
+              const item: { host: string; ips: string[]; cname?: string[]; wildcard?: boolean; takeoverCandidate?: { service: string; reason: string } } = { host: fqdn, ips: ips.map((i) => i.address) };
+              if (wildcardIps.size && item.ips.every((ip) => wildcardIps.has(ip))) item.wildcard = true;
+              try { item.cname = await dns.resolveCname(fqdn); } catch { /* not CNAME */ }
+              const cname = item.cname?.[0]?.toLowerCase();
+              if (cname) {
+                const svc = danglingPatterns.find((d) => cname === d || cname.endsWith(`.${d}`));
+                if (svc) item.takeoverCandidate = { service: svc, reason: `CNAME points to external service ${cname}; verify whether the target resource is unclaimed (potential subdomain takeover).` };
+              }
+              found.push(item);
+            }
           } catch {
             /* NXDOMAIN */
           }
@@ -584,16 +1039,17 @@ export async function reconAction(action: string, args: Record<string, unknown>,
       }
       await Promise.all(Array.from({ length: 10 }, () => worker()));
       found.sort((a, b) => a.host.localeCompare(b.host));
-      return { domain: root, wordlistSize: candidates.length, found, note: 'DNS-only enumeration; only subdomains covered by scope are queried.' };
+      return { domain: root, wordlistSize: candidates.length, wildcardIps: [...wildcardIps], found, takeoverCandidates: found.filter((f) => f.takeoverCandidate), note: 'DNS-only enumeration; only subdomains covered by scope are queried. Wildcard IPs filtered/marked; CNAMEs flagged as takeover candidates only as leads.' };
     }
     case 'fingerprint': {
       if (!rawUrl) throw new Error('url is required');
       const res = await runHttp(ctx, { method: 'GET', url: rawUrl, follow_redirects: true });
       if (!res.ok) return { ...res, error: res.error };
       const body = res.body ?? '';
-      const html = analyzeHtml(body);
+      const parsedHtml = parseHtmlDocument(body, res.final_url ?? rawUrl);
+      const html = analyzeHtml(body, res.final_url ?? rawUrl);
       const headers = res.headers ?? {};
-      const tech = guessTech(headers, body, String(html.generator ?? ''));
+      const tech = guessTech(headers, body, parsedHtml.generator, parsedHtml);
       const cookies = (headers['set-cookie'] ?? '').split('\n').filter(Boolean).map((line) => {
         const first = line.split(';')[0] ?? '';
         return { name: first.split('=')[0]?.trim() || 'cookie', secure: /;\s*secure\b/i.test(line), httpOnly: /;\s*httponly\b/i.test(line), sameSite: line.match(/samesite=([^;]+)/i)?.[1] ?? 'absent' };
@@ -613,7 +1069,11 @@ export async function reconAction(action: string, args: Record<string, unknown>,
         body_truncated: res.body_truncated ?? false,
         traffic_id: res.traffic_id,
         traffic_ids: res.traffic_ids,
-        securityHeaders: analyzeSecurityHeaders(res, rawUrl),
+        securityHeaders: analyzeSecurityHeaders(res, res.final_url ?? rawUrl),
+        meta: parsedHtml.meta,
+        forms: parsedHtml.forms,
+        endpoints: parsedHtml.endpoints,
+        parameters: parsedHtml.parameters,
       };
     }
     case 'robots': {
@@ -674,20 +1134,22 @@ export async function reconAction(action: string, args: Record<string, unknown>,
     }
     case 'sensitive_paths': {
       const u = new URL(rawUrl);
+      const baseDir = baseDirUrl(u);
       const custom = Array.isArray(args.paths) ? (args.paths as unknown[]).map(String) : [];
-      const defaultPaths = ['/.git/HEAD', '/.env', '/.env.local', '/.git/config', '/server-status', '/actuator/health', '/actuator/env', '/swagger.json', '/openapi.json', '/api-docs', '/v3/api-docs', '/.DS_Store', '/backup.zip', '/config.json', '/.well-known/security.txt'];
-      const paths = [...new Set([...custom, ...defaultPaths].map((p) => (p.startsWith('/') ? p : '/' + p)))].slice(0, 30);
-      // Baseline for soft-404 detection
+      const defaultPaths = ['/.git/HEAD', '/.env', '/.env.local', '/.env.production', '/.git/config', '/server-status', '/actuator/health', '/actuator/env', '/actuator/metrics', '/swagger.json', '/openapi.json', '/api-docs', '/v3/api-docs', '/.DS_Store', '/backup.zip', '/config.json', '/.well-known/security.txt', '/phpinfo.php', '/server-info', '/jolokia/list'];
+      const paths = [...new Set([...custom, ...defaultPaths].map((p) => (p.startsWith('/') ? p : '/' + p)))].slice(0, 60);
       const baselinePath = `/__drift_missing_${Math.random().toString(36).slice(2, 10)}__`;
-      const baseline = await runHttp(ctx, { method: 'GET', url: `${u.origin}${baselinePath}`, follow_redirects: false });
-      const baselineBody = (baseline.body ?? '').trim();
+      const baselineUrl = new URL(baselinePath.replace(/^\//, ''), baseDir).toString();
+      const baseline = await runHttp(ctx, { method: 'GET', url: baselineUrl, follow_redirects: false });
+      const baselineInfo = { status: baseline.status ?? null, norm: normalizeSoftBody(baseline.body ?? ''), length: (baseline.body ?? '').length };
       const results: Array<Record<string, unknown>> = [];
       for (const p of paths) {
-        const target = `${u.origin}${p}`;
+        const target = new URL(p.replace(/^\//, ''), baseDir).toString();
+        if (!(await ctx.scope.checkUrl(target)).allowed) continue;
         const res = await runHttp(ctx, { method: 'GET', url: target, follow_redirects: false });
         const body = res.body ?? '';
         const trimmed = body.trim();
-        const soft404 = res.status === 200 && baseline.status === 200 && trimmed === baselineBody && trimmed.length > 0;
+        const soft404 = looksSoft404(baselineInfo, { status: res.status, body, body_bytes: res.body_bytes });
         const substantive = res.status === 200 && !soft404 && trimmed.length > 0;
         let classification = 'not-found';
         if (res.status === 401 || res.status === 403) classification = 'protected';
@@ -696,16 +1158,14 @@ export async function reconAction(action: string, args: Record<string, unknown>,
         else if (substantive) classification = 'exposed';
         else if (res.status === 200) classification = 'empty-200';
         results.push({
-          path: p,
-          status: res.status ?? null,
-          size: res.body_bytes ?? body.length,
-          classification,
-          contentType: res.headers?.['content-type'] ?? null,
-          preview: classification === 'exposed' ? body.slice(0, 500) : undefined,
+          path: p, url: target, status: res.status ?? null, size: res.body_bytes ?? body.length,
+          classification, contentType: res.headers?.['content-type'] ?? null,
+          preview: classification === 'exposed' ? trimmed.slice(0, 500) : undefined,
+          severityHint: classification === 'exposed' && /\.git\/HEAD|\.env|backup|sql|phpinfo|server-status|actuator\/env/i.test(p) ? 'review-sensitive-content' : undefined,
           traffic_id: res.traffic_id,
         });
       }
-      return { origin: u.origin, baseline: { path: baselinePath, status: baseline.status ?? null }, results, exposed: results.filter((r) => r.classification === 'exposed').map((r) => r.path), note: 'GET-only checks. "exposed" means a non-baseline 200 response; validate actual sensitivity manually.' };
+      return { origin: u.origin, baseUrl: baseDir, baseline: { path: baselinePath, status: baseline.status ?? null }, results, exposed: results.filter((r) => r.classification === 'exposed').map((r) => r.path), note: 'GET-only checks with dynamic soft-404 baseline. "exposed" means a non-baseline 200 response; validate actual sensitivity against captured evidence.' };
     }
     default:
       throw new Error(`Unknown recon action "${action}". Supported: dns, tls, ports, subdomains, fingerprint, robots, security_headers, cors, methods, sensitive_paths, playbook.`);
@@ -719,6 +1179,8 @@ export class ScopeViolation extends Error {
 export async function runPlaybook(name: string, args: Record<string, unknown>, ctx: ReconContext): Promise<Record<string, unknown>> {
   const url = typeof args.url === 'string' ? args.url : '';
   if (!url) throw new Error('url is required');
+  const pre = await ctx.scope.checkUrl(url);
+  if (!pre.allowed) throw new ScopeViolation(pre.reason);
   if (name === 'web-recon' || name === 'api-recon') {
     const result: Record<string, unknown> = { playbook: name, url };
     result.fingerprint = await reconAction('fingerprint', { url }, ctx);

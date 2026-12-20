@@ -127,7 +127,7 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
 
     // v2 capability checks on the win32 runtime: catalog, playbooks, assets, knowledge, plan, integrity, SARIF.
     const agents = await json(['agents']);
-    assert.equal(agents.catalog.specialists.length, 6);
+    assert.equal(agents.catalog.specialists.length, 8);
     const tools = await json(['tools']);
     assert.ok(tools.catalog.tools.some((t: any) => t.name === 'drift_delegate'));
     const skill = await json(['skills', 'show', 'authz-testing']);
@@ -156,6 +156,36 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
     const sarifDl = await json(['reports', 'download', sarifCreated[0].id, '--out', toWin(sarifOutLinux)]);
     assert.equal(sarifDl.format, 'sarif');
     assert.equal(JSON.parse(fs.readFileSync(sarifOutLinux, 'utf8')).version, '2.1.0');
+
+    // v3 capability checks on win32 runtime: limits, coverage/runs/traffic, evidence manifests, adapters, health.
+    const settingsWin = await json(['settings', 'set', '--max-requests-per-task', '900', '--max-tool-calls', '900']);
+    assert.equal(settingsWin.limits.maxRequestsPerTask, 900);
+    assert.equal(settingsWin.limits.maxToolCalls, 900);
+    const runsWin = await json(['tasks', 'runs', task.id]);
+    assert.ok(runsWin.length >= 3);
+    assert.ok(runsWin.some((r: any) => r.role === 'verifier' && r.status === 'completed'));
+    const trafficWin = await json(['tasks', 'traffic', task.id, '--limit', '30']);
+    assert.ok(trafficWin.length >= 1);
+    assert.ok(trafficWin.some((r: any) => r.toolName));
+    const coverageWin = await json(['tasks', 'coverage', task.id]);
+    assert.ok(coverageWin.summary.total >= 1);
+    const manifestWin = await json(['evidence', 'create', task.id]);
+    assert.match(manifestWin.digest, /^[a-f0-9]{64}$/);
+    assert.match(manifestWin.signature, /^[a-f0-9]{64}$/);
+    const manifestsWin = await json(['evidence', 'list', task.id]);
+    assert.equal(manifestsWin.length, 1);
+    const verifyWin = await json(['evidence', 'verify', manifestWin.id, '--live']);
+    assert.equal(verifyWin.ok, true);
+    assert.equal(verifyWin.liveValid, true);
+    const adaptersWin = await json(['adapters', 'list']);
+    assert.equal(adaptersWin.adapters.length, 9);
+    const healthWin = await json(['system', 'health']);
+    assert.equal(healthWin.version, '3.0.0');
+    assert.ok(healthWin.governor && healthWin.governor.limits);
+    assert.ok(Array.isArray(healthWin.adapters) && healthWin.adapters.length === 9);
+    assert.ok(Number.isFinite(healthWin.counts.toolExecutions));
+    const edgesWin = await json(['assets', 'edges', '--project', project.id]);
+    assert.ok(Array.isArray(edgesWin));
 
     // Pause/resume on Windows (Pi session persisted, child process aborted/killed/restarted).
     lab.state.fixed = false;

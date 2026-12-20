@@ -159,3 +159,18 @@ export async function providersDelete(client: ApiClient, id: string, opts: CliOp
 }
 
 export { getClient, statusColor };
+
+export async function providersProbe(client: ApiClient, id: string, opts: CliOptions & { model?: string; thinking?: string }): Promise<void> {
+  const result = await client.post<Record<string, any>>(`/api/providers/${encodeURIComponent(id)}/probe`, { model: opts.model, thinking: opts.thinking }, { timeoutMs: 120000 });
+  if (opts.json) { printJson(result); if (!result.ok) process.exitCode = 1; return; }
+  process.stdout.write(`\n${pc.bold('Model probe')} — ${result.providerName ?? id} / ${result.model ?? '—'} (${result.ok ? pc.green('ready') : pc.red('failed')})\n`);
+  if (result.capabilities) {
+    const caps = result.capabilities;
+    process.stdout.write(`  chat=${caps.chat}  streaming=${caps.streaming}  toolCalling=${caps.toolCalling}  structuredJson=${caps.structuredJson}  reasoningParameter=${caps.reasoningParameter}\n`);
+  }
+  for (const step of result.steps ?? []) {
+    process.stdout.write(`  ${step.ok ? pc.green('✔') : pc.red('✘')} ${String(step.name).padEnd(20)} ${step.latencyMs !== undefined ? `${step.latencyMs}ms` : ''} ${step.status ? `HTTP ${step.status}` : ''} ${step.error ? pc.dim(String(step.error).slice(0, 140)) : ''}\n`);
+  }
+  process.stdout.write(`  ${result.message ?? ''}\n\n`);
+  if (!result.ok) process.exitCode = 1;
+}

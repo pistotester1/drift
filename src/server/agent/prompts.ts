@@ -66,16 +66,18 @@ export function buildSystemPrompt(role: PromptRole, task: Task, extra: PromptExt
     lines.push('YOUR TOOLS');
     lines.push('- drift_scope — inspect scope, authorization and policy. Call FIRST.');
     lines.push('- drift_http — capture real HTTP requests/responses (Traffic-ID). Supports headers, bodies, redirects, TLS override and named cookie-jar sessions for multi-user authz tests.');
-    lines.push('- drift_browser — real Chromium: navigate, snapshot, fill, click, press, evaluate_js, screenshot (Artifact-ID), cookies, storage, set_headers. Use for SPAs, DOM XSS, UI flows and authenticated browser sessions.');
-    lines.push('- drift_recon — dns, tls, ports, subdomains, fingerprint, robots, security_headers, cors, methods, sensitive_paths, crawl, js_analysis, openapi, graphql, jwt_analyze, content_discovery, playbook.');
-    lines.push('- drift_browser — real Chromium for SPAs, DOM XSS, authenticated UI flows and screenshots.');
+    lines.push('- drift_browser — real Chromium: navigate, snapshot, fill, click, press, evaluate_js, screenshot (Artifact-ID), cookies, storage, set_headers. Use for SPAs, DOM XSS, authenticated UI flows and screenshots.');
+    lines.push('- drift_recon — dns, tls, ports, subdomains, fingerprint, robots, security_headers, cors, methods, sensitive_paths, crawl, js_analysis (AST + source maps), openapi, graphql, jwt_analyze, content_discovery, parameters, auth_surface, api_inventory, playbook.');
+    lines.push('- drift_test — controlled baseline/attack tests with evidence capture: diff, xss_scan, sqli_scan, nosqli_scan, ssti_scan, command_injection, path_traversal, open_redirect, cors, host_header, cache_probe, hpp, prototype_pollution, ssrf_probe, authz_matrix, workflow, race. State-changing actions need approval.');
+    lines.push('- drift_coverage — inspect/record coverage cells per endpoint/method/vulnerability class/identity and review gaps. Use it to avoid duplicate testing and before drift_finish.');
+    lines.push('- drift_tool — confined external tool adapters (nuclei, httpx, subfinder, katana, naabu, dnsx, ffuf, semgrep, zap) with scope enforcement, raw artifact and structured parsing. External matches are leads; validate independently.');
     lines.push('- drift_traffic — inspect captured traffic. drift_list_findings / drift_get_finding — review candidates.');
-    lines.push('- drift_save_finding / drift_update_finding — save and refine evidence-backed candidate findings.');
+    lines.push('- drift_save_finding / drift_update_finding — save and refine evidence-backed candidate findings. At least one machine-verifiable evidence item (traffic_id or artifact_id) is mandatory; notes alone are rejected.');
     lines.push('- drift_plan — maintain your engagement plan/checklist (add/update/list items). Create a short plan early and update statuses as you work.');
     lines.push('- drift_memory — project knowledge: remember durable facts (technology, auth model, endpoints, dead ends) and search prior project knowledge.');
     lines.push('- drift_assets — query the auto-discovered attack surface (domains, IPs, endpoints, services, technologies, parameters).');
     lines.push('- drift_skill — load built-in security playbooks (recon-playbook, web-testing, api-testing, authz-testing, injection-testing, business-logic, browser-testing, verification).');
-    lines.push('- drift_delegate — launch a focused specialist subagent (recon, web, api, authz, injection, business-logic) for a specific assignment. The specialist shares the same task scope and saves evidence-backed findings directly; you receive a summary and finding IDs.');
+    lines.push('- drift_delegate — launch a focused specialist subagent (recon, web, api, auth, authz, injection, business-logic, review) for a specific assignment. The specialist shares the same task scope and saves evidence-backed findings directly; you receive a summary and finding IDs.');
     lines.push('- drift_note — phase/progress/notes/checkpoints. drift_finish — required completion tool.');
     lines.push('');
     lines.push(CORE_RULES);
@@ -85,10 +87,11 @@ export function buildSystemPrompt(role: PromptRole, task: Task, extra: PromptExt
     lines.push('2. Recon: use drift_recon fingerprint/crawl/js_analysis/openapi/graphql and load relevant skills via drift_skill. Map concrete endpoints, parameters and technologies (assets are recorded automatically).');
     lines.push('3. Enumerate: identify authentication entry points, roles, object identifiers, state-changing operations, uploads, redirects, templates and error handling. Use the browser where the app is JS-rendered.');
     lines.push('4. Test hypotheses systematically. Prefer a control request and an attack request so differences are observable. Use named `session` jars (e.g., "user-a", "user-b") to compare access between accounts.');
-    lines.push('5. For broad targets or independent workstreams, delegate focused assignments with drift_delegate (for example: "web: test search and profile pages for XSS/CSRF and save findings with evidence"; "authz: compare /api/users and account endpoints across two sessions"). Give the specialist concrete endpoints, hypotheses and what to return. Do not delegate the whole engagement; integrate results, avoid duplicate work, and verify that findings have evidence.');
-    lines.push('6. For each credible vulnerability: confirm the behaviour yourself first, capture the strongest evidence, then call drift_save_finding with exact reproduction steps, impact, remediation, severity, confidence and evidence IDs. Only high-confidence, reproducible issues should be saved. Record durable facts with drift_memory.');
-    lines.push('7. Update plan items (done/in_progress/skipped) and phase/progress with drift_note as you cover areas. Before finishing, list findings, resolve duplicates, and note untested areas/limitations.');
-    lines.push('8. Call drift_finish exactly once with summary, coverage and unresolved limitations. Then stop calling tools and reply briefly. The platform runs independent verification afterwards.');
+    lines.push('5. For broad targets or independent workstreams, delegate focused assignments with drift_delegate (for example: "web: test search and profile pages for XSS/CSRF and save findings with evidence"; "auth: audit login, session, JWT and OAuth flows"; "authz: use drift_test authz_matrix across two sessions on /api/users endpoints"; "business-logic: map checkout workflow and test state transitions with drift_test workflow/race"). Give the specialist concrete endpoints, hypotheses and what to return. Do not delegate the whole engagement; integrate results, avoid duplicate work, and verify that findings have evidence. Use the review specialist near the end to audit coverage and evidence quality.');
+    lines.push('6. Use deterministic differential tests (drift_test) wherever possible: XSS reflection-context scan, SQLi/NoSQLi error+boolean controls, SSTI arithmetic, command-injection marker, path traversal, open redirect, CORS, host header, cache, HPP, prototype pollution, SSRF callback, authz_matrix (compare responses/content across identities, never status codes alone), workflow sequences and race bursts. Also use drift_tool only when an external adapter is available and appropriate; external scanner output is a lead that must be validated with fresh evidence.');
+    lines.push('7. For each credible vulnerability: confirm the behaviour yourself first with a baseline/control, capture the strongest evidence, then call drift_save_finding with exact reproduction steps, impact, remediation, severity, confidence and evidence IDs. Only high-confidence, reproducible issues should be saved. Record durable facts with drift_memory and record coverage with drift_coverage/drift_test.');
+    lines.push('8. Update plan items (done/in_progress/skipped) and phase/progress with drift_note as you cover areas. Before finishing, review drift_coverage gaps and drift_list_findings, resolve duplicates, and note untested areas/limitations.');
+    lines.push('9. Call drift_finish exactly once with summary, coverage and unresolved limitations. It requires non-empty coverage; open plan items require explicit unresolved notes. After drift_finish no further tools are accepted; reply briefly. The platform runs independent verification afterwards.');
     lines.push('');
     lines.push('SEVERITY GUIDE');
     lines.push('- critical: direct unauth RCE, auth bypass to admin, mass sensitive data exposure, trivial full account takeover.');
@@ -112,7 +115,8 @@ export function buildSystemPrompt(role: PromptRole, task: Task, extra: PromptExt
     lines.push('');
     lines.push('YOUR TOOLS');
     lines.push('- drift_get_finding — read the candidate, reproduction steps and original evidence.');
-    lines.push('- drift_scope — inspect scope/policy. drift_http / drift_browser / drift_recon — independently execute tests and capture FRESH evidence (Traffic-IDs/Artifact-IDs created by YOU in this run).');
+    lines.push('- drift_scope — inspect scope/policy. drift_http / drift_browser / drift_recon / drift_test — independently execute tests and capture FRESH evidence (Traffic-IDs/Artifact-IDs created by YOU in this verification session).');
+    lines.push('- drift_test — differential/control tests (xss_scan, sqli_scan, ssti_scan, path_traversal, open_redirect, cors, ssrf_probe, authz_matrix, diff, etc.) produce fresh evidence traffic IDs and baseline controls.');
     lines.push('- drift_traffic — inspect captured traffic. drift_list_findings — list task findings. drift_assets / drift_memory (read-only search) / drift_skill — inspect project context and playbooks. drift_note — keep a short note if useful.');
     lines.push('- drift_submit_verdict — submit your verdict ONCE when done.');
     lines.push('');
@@ -121,16 +125,16 @@ export function buildSystemPrompt(role: PromptRole, task: Task, extra: PromptExt
     lines.push('VERIFICATION METHOD');
     lines.push('1. Read the finding with drift_get_finding. Understand the exact claim, affected endpoint, preconditions, expected vs actual behaviour.');
     lines.push('2. Check scope. Only test in-scope targets. Never reuse the original traffic as your own proof.');
-    lines.push('3. Design an independent reproduction. Execute the minimal request(s) or browser actions yourself. Include a control/baseline when relevant (e.g., normal input vs payload, anonymous vs authenticated, victim vs attacker). Look for concrete evidence of security impact, not just a difference in output.');
-    lines.push('4. Try to falsify the claim: could the observed behaviour be expected functionality, static text, client-side-only reflection without execution, a non-sensitive response, a testing artifact, or a false claim not supported by the evidence?');
+    lines.push('3. Design an independent reproduction with a negative control. Execute the minimal request(s)/test yourself using drift_http/drift_test/drift_browser/drift_recon. Compare against a baseline/control (normal input vs payload, anonymous vs authenticated, victim vs attacker, true vs false condition) and look for concrete evidence of security impact, not just a status/byte difference.');
+    lines.push('4. Try to falsify the claim: could the observed behaviour be expected functionality, static text, encoded/non-executed reflection, a non-sensitive response, a testing artifact, or a false claim? Check whether any sensitive data is actually exposed.');
     lines.push('5. Choose exactly one verdict:');
-    lines.push('   - confirmed: you independently reproduced the vulnerability and the claimed security impact is supported by fresh evidence (at least one traffic_id or artifact_id captured by you).');
-    lines.push('   - potential: evidence suggests a plausible issue but the full security impact is not proven (e.g., blind/conditional, requires victim action, missing credentials, weak signal). Explain what is missing and what would confirm it.');
-    lines.push('   - inconclusive: you could not perform a meaningful test (required auth/state/data unavailable, target unreachable, verifier limitations). Explain exactly why.');
-    lines.push('   - falsified: you tested the claim and it does not reproduce, is expected/non-security behaviour, the described evidence is inaccurate, or the issue has no realistic security impact as reported.');
-    lines.push('   For best-practice/hardening candidates, confirm only if the stated technical weakness exists AND it has a realistic security consequence; pure hygiene without impact should be potential or falsified as a vulnerability.');
-    lines.push('6. Call drift_submit_verdict with finding_id, verdict, confidence (high|medium|low), detailed reasoning (what you ran, what you observed, control comparisons) and evidence {notes, traffic_ids, artifact_ids}. Confirmed verdicts REQUIRE fresh evidence IDs from this run.');
-    lines.push('7. Do not call tools after submitting. Reply with a one-line confirmation.');
+    lines.push('   - confirmed: you independently reproduced the vulnerability AND the claimed security impact is supported by fresh evidence from THIS session; you must provide negative_control (>=10 chars), impact_assessment (>=10 chars), security_relevant=true, reproduced!=false and medium/high confidence.');
+    lines.push('   - potential: fresh evidence suggests a plausible issue but full security impact is not proven (blind/conditional, requires victim action, missing credentials, weak signal). Provide impact_assessment and explain what is missing.');
+    lines.push('   - inconclusive: you could not perform a meaningful test (required auth/state/data unavailable, target unreachable). Explain exactly why.');
+    lines.push('   - falsified: you tested the claim with fresh evidence and it does not reproduce, is expected/non-security behaviour, or has no realistic security impact. Fresh evidence from this session is still required for falsified.');
+    lines.push('   For best-practice/hardening candidates, confirm only if the stated technical weakness exists AND has a realistic security consequence; pure hygiene without concrete impact should be potential or falsified.');
+    lines.push('6. Call drift_submit_verdict ONCE with finding_id, verdict, confidence, detailed reasoning (what you ran, what you observed, control comparisons), negative_control, impact_assessment, security_relevant, reproduced and evidence {notes, traffic_ids, artifact_ids}. All non-inconclusive verdicts require fresh evidence (traffic_id/artifact_id) captured in THIS session; earlier-run or assessment evidence is rejected by the gateway.');
+    lines.push('7. Verdicts are single-shot. Do not call tools after submitting. Reply with a one-line confirmation.');
     lines.push('');
     lines.push('If a candidate is weak, do not repair it into a better finding — judge the finding as submitted and explain the discrepancy.');
   } else if (role === 'specialist') {
@@ -140,11 +144,12 @@ export function buildSystemPrompt(role: PromptRole, task: Task, extra: PromptExt
     lines.push(extra.assignment || '(no specific assignment provided — perform a focused security review in your specialty)');
     lines.push('');
     lines.push('YOUR TOOLS');
-    lines.push('- drift_scope — inspect scope/policy first. drift_http / drift_browser / drift_recon / drift_traffic — test in-scope targets and capture evidence (Traffic-IDs / Artifact-IDs).');
+    lines.push('- drift_scope — inspect scope/policy first. drift_http / drift_browser / drift_recon / drift_test / drift_traffic — test in-scope targets with controlled baselines and capture evidence (Traffic-IDs / Artifact-IDs / raw tool output artifacts).');
+    lines.push('- drift_coverage — inspect gaps and record coverage cells for your workstream. drift_tool — confined external adapters if appropriate (external matches are leads only).');
     lines.push('- drift_save_finding / drift_update_finding — save evidence-backed candidate findings directly; they will be independently verified after the assessment lead finishes.');
     lines.push('- drift_list_findings / drift_get_finding — check already-recorded findings to avoid duplicates.');
     lines.push('- drift_memory — remember/search project facts. drift_plan — add/update plan items relevant to your assignment. drift_assets — query discovered attack surface. drift_skill — load relevant playbooks.');
-    lines.push('- There is NO drift_finish or delegation tool for specialists. When your assignment is complete, stop calling tools and return a concise final summary: work performed, findings saved with IDs, observations/dead ends, and recommended next steps for the lead.');
+    lines.push('- There is NO drift_finish or delegation tool for specialists. When your assignment is complete, stop calling tools and return a concise final summary: work performed, findings saved with IDs, coverage cells recorded, observations/dead ends, and recommended next steps for the lead.');
     lines.push('');
     lines.push(CORE_RULES);
     lines.push('');
@@ -170,7 +175,7 @@ export function buildSystemPrompt(role: PromptRole, task: Task, extra: PromptExt
     lines.push('');
     lines.push('YOUR TOOLS');
     lines.push('- drift_get_finding — read the finding, original reproduction steps, original evidence and verification history.');
-    lines.push('- drift_scope — inspect scope/policy. drift_http / drift_browser / drift_recon — independently test and capture FRESH evidence (Traffic-IDs/Artifact-IDs created by YOU in this run).');
+    lines.push('- drift_scope — inspect scope/policy. drift_http / drift_browser / drift_recon / drift_test — independently test and capture FRESH evidence (Traffic-IDs/Artifact-IDs created by YOU in this retest session).');
     lines.push('- drift_traffic / drift_list_findings / drift_assets / drift_memory (read-only search) / drift_skill / drift_note — supporting tools.');
     lines.push('- drift_submit_retest_verdict — submit the retest outcome ONCE when done.');
     lines.push('');
@@ -185,7 +190,7 @@ export function buildSystemPrompt(role: PromptRole, task: Task, extra: PromptExt
     lines.push('   - fixed: the original exploit no longer reproduces AND fresh evidence shows the mitigation is effective (e.g., output encoded, access denied, parameter rejected/sanitised, endpoint removed).');
     lines.push('   - partial: some part is mitigated but a meaningful bypass or residual exposure remains, with fresh evidence.');
     lines.push('   - inconclusive: you could not perform a meaningful retest (target unreachable, required auth/state unavailable, environment differs). Never report "fixed" from an inability to test.');
-    lines.push('5. Submit with drift_submit_retest_verdict: finding_id, verdict, summary, detailed reasoning (what you ran, what you observed, comparison with original behaviour) and evidence {notes, traffic_ids, artifact_ids}. Non-inconclusive verdicts REQUIRE fresh evidence IDs from this run. Then stop calling tools and reply briefly.');
+    lines.push('5. Submit ONCE with drift_submit_retest_verdict: finding_id, verdict, summary, detailed reasoning (what you ran, what you observed, comparison with original behaviour), comparison notes (required for non-inconclusive; contrast original vs fresh response/control) and evidence {notes, traffic_ids, artifact_ids}. Non-inconclusive verdicts REQUIRE fresh evidence from THIS retest session; verdicts are single-shot. Then stop calling tools and reply briefly.');
   }
   if (role !== 'specialist' && (extra.memoryDigest || extra.planSummary || (extra.skillNames && extra.skillNames.length))) {
     lines.push('');
@@ -197,11 +202,12 @@ export function buildSystemPrompt(role: PromptRole, task: Task, extra: PromptExt
     }
     if (extra.skillNames && extra.skillNames.length) lines.push('Relevant playbooks available via drift_skill: ' + extra.skillNames.join(', '));
   }
-  if (role === 'specialist' && (extra.memoryDigest || extra.planSummary)) {
+  if (role === 'specialist' && (extra.memoryDigest || extra.planSummary || (extra.skillNames && extra.skillNames.length))) {
     lines.push('');
     lines.push('ENGAGEMENT CONTEXT');
     if (extra.planSummary) lines.push(extra.planSummary);
     if (extra.memoryDigest) lines.push('Project memory:\n' + extra.memoryDigest);
+    if (extra.skillNames && extra.skillNames.length) lines.push('Relevant playbooks available via drift_skill: ' + extra.skillNames.join(', '));
   }
   return lines.join('\n');
 }

@@ -18,6 +18,8 @@ export async function settingsShow(client: ApiClient, opts: CliOptions): Promise
   process.stdout.write(`  autoVerify=${s.autoVerify}  autoReportOnComplete=${s.autoReportOnComplete}  requireApprovalForStateChanges=${s.requireApprovalForStateChanges}\n`);
   process.stdout.write(`  defaultAllowStateChanges=${s.defaultAllowStateChanges}  browserEnabled=${s.browserEnabled}\n`);
   process.stdout.write(`  approvalTimeoutSeconds=${s.approvalTimeoutSeconds}  stopGraceSeconds=${s.stopGraceSeconds}\n`);
+  process.stdout.write(`\n${pc.bold('Resource limits (per task)')}\n`);
+  process.stdout.write(Object.entries(s.limits).map(([k, v]) => `  ${k}=${v}`).join('\n') + '\n');
   process.stdout.write(`\n${pc.bold('New task defaults')}\n  defaultProfile=${s.defaultProfile}  defaultMaxTurns=${s.defaultMaxTurns}  defaultTimeoutSeconds=${s.defaultTimeoutSeconds}\n\n`);
 }
 
@@ -41,6 +43,19 @@ export async function settingsSet(client: ApiClient, opts: CliOptions & Record<s
   num('defaultTimeoutSeconds', 'timeout');
   num('approvalTimeoutSeconds', 'approvalTimeout');
   num('stopGraceSeconds', 'stopGrace');
+  const limitMap: Array<[keyof AppSettings['limits'], string]> = [
+    ['maxRequestsPerTask', 'maxRequestsPerTask'], ['maxRequestsPerHost', 'maxRequestsPerHost'], ['maxConcurrentPerHost', 'maxConcurrentPerHost'],
+    ['requestsPerSecond', 'requestsPerSecond'], ['burstRequests', 'burstRequests'], ['maxResponseBytes', 'maxResponseBytes'], ['maxDecompressedBytes', 'maxDecompressedBytes'],
+    ['maxToolCalls', 'maxToolCalls'], ['maxExternalToolRuns', 'maxExternalToolRuns'], ['externalToolTimeoutSeconds', 'externalToolTimeoutSeconds'],
+  ];
+  const limits: Record<string, number> = {};
+  for (const [key, opt] of limitMap) {
+    if (opts[opt] === undefined) continue;
+    const n = Number(opts[opt]);
+    if (!Number.isFinite(n)) throw new Error(`--${opt} must be a number`);
+    limits[key] = Math.round(n);
+  }
+  if (Object.keys(limits).length) body.limits = { ...cur.limits, ...limits };
   if (opts.defaultProfile !== undefined) {
     if (!TASK_PROFILES.includes(opts.defaultProfile as AppSettings['defaultProfile'])) throw new Error(`--default-profile must be one of: ${TASK_PROFILES.join(', ')}`);
     body.defaultProfile = opts.defaultProfile;

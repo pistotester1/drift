@@ -44,11 +44,11 @@ async function tool(taskId: string, role: string, token: string, name: string, a
 
 test('v2 catalog: identity, tools, specialists, skills and optional external tools are exposed', async () => {
   const cat = await t.api('GET', '/api/catalog');
-  assert.deepEqual(cat.app, { name: 'DRIFT', version: '2.0.0' });
+  assert.deepEqual(cat.app, { name: 'DRIFT', version: '3.0.0' });
   const names = cat.tools.map((x: any) => x.name);
   for (const n of ['drift_delegate', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_http', 'drift_submit_verdict']) assert.ok(names.includes(n), n);
   assert.equal(cat.tools.find((x: any) => x.name === 'drift_delegate').roles.join(','), 'assessment');
-  assert.deepEqual(cat.specialists.map((s: any) => s.id).sort(), ['api', 'authz', 'business-logic', 'injection', 'recon', 'web']);
+  assert.deepEqual(cat.specialists.map((s: any) => s.id).sort(), ['api', 'auth', 'authz', 'business-logic', 'injection', 'recon', 'review', 'web']);
   assert.equal(cat.skills.length, 8);
   assert.ok(cat.skills.some((s: any) => s.name === 'authz-testing' && s.tags.includes('idor')));
   assert.ok(Array.isArray(cat.externalTools));
@@ -248,7 +248,7 @@ test('v2 evidence integrity, SARIF export, webhooks notifications and system hea
   // Complete verification via gateway so finding becomes confirmed; add a falsified finding for SARIF exclusion.
   const vtok = switchRole(taskId, 'verifier');
   const vGet = await tool(taskId, 'verifier', vtok, 'drift_http', { method: 'GET', url: `${lab.url}/app.js` });
-  const verdict = await tool(taskId, 'verifier', vtok, 'drift_submit_verdict', { finding_id: findingId, verdict: 'confirmed', confidence: 'medium', reasoning: 'Independently fetched /app.js and confirmed the asset is publicly exposed as claimed.', evidence: { traffic_ids: [vGet.data.traffic_id], notes: 'Fresh verifier capture' } });
+  const verdict = await tool(taskId, 'verifier', vtok, 'drift_submit_verdict', { finding_id: findingId, verdict: 'confirmed', confidence: 'medium', reasoning: 'Independently fetched /app.js and confirmed the asset is publicly exposed as claimed.', negative_control: 'Baseline check of a nonexistent static path returned 404 while /app.js returned 200 JavaScript content.', impact_assessment: 'Public exposure of the script asset matches the reported information disclosure without exposing credentials.', security_relevant: true, reproduced: true, evidence: { traffic_ids: [vGet.data.traffic_id], notes: 'Fresh verifier capture' } });
   assert.equal(verdict.ok, true, verdict.text);
   const savedFalse = await tool(taskId, 'assessment', token, 'drift_save_finding', { title: 'False candidate for SARIF exclusion', category: 'other', severity: 'low', description: 'This candidate will be marked falsified and must be excluded from SARIF results.', endpoint: `${lab.url}/about`, method: 'GET', reproduction_steps: ['GET /about'], evidence: [{ type: 'note', title: 'n', content: 'note' }] });
   // note: assessment token was revoked by switchRole; create a fresh assessment token and save using existing tool requires valid token
@@ -256,7 +256,7 @@ test('v2 evidence integrity, SARIF export, webhooks notifications and system hea
   const atok2 = randomToken(24);
   // preserve verifier session? add assessment session without revoking verifier via createAgentSession
   t.platform.tasks.createAgentSession(taskId, 'assessment', hashToken(atok2), 'assessment');
-  const savedFalse2 = await tool(taskId, 'assessment', atok2, 'drift_save_finding', { title: 'False candidate for SARIF exclusion', category: 'other', severity: 'low', description: 'This candidate will be marked falsified and must be excluded from SARIF results.', endpoint: `${lab.url}/about`, method: 'GET', reproduction_steps: ['GET /about'], evidence: [{ type: 'note', title: 'n', content: 'note' }] });
+  const savedFalse2 = await tool(taskId, 'assessment', atok2, 'drift_save_finding', { title: 'False candidate for SARIF exclusion', category: 'other', severity: 'low', description: 'This candidate will be marked falsified and must be excluded from SARIF results.', endpoint: `${lab.url}/about`, method: 'GET', reproduction_steps: ['GET /about'], evidence: [{ type: 'traffic', id: get.data.traffic_id, title: 'traffic capture' }, { type: 'note', title: 'n', content: 'note' }] });
   assert.equal(savedFalse2.ok, true, savedFalse2.text);
   t.platform.findings.update(savedFalse2.data.findingId, { verificationStatus: 'falsified' });
 
@@ -334,7 +334,7 @@ test('v2 evidence integrity, SARIF export, webhooks notifications and system hea
   // System health + audit coverage
   const health = await t.api('GET', '/api/system/health');
   assert.equal(health.ok, health.checks.every((c: any) => c.status !== 'fail'));
-  assert.equal(health.version, '2.0.0');
+  assert.equal(health.version, '3.0.0');
   const dbCheck = health.checks.find((c: any) => c.id === 'database');
   assert.equal(dbCheck.status, 'ok');
   assert.ok(health.checks.find((c: any) => c.id === 'storage'));

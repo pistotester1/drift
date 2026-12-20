@@ -72,7 +72,7 @@ Result on 2026-12-20: **pass** (1/1 test, 0 fail), plus manual checks of:
 
 ## Not tested
 
-- Native Windows 10/11 (Wine is a compatibility layer, not a Windows kernel). A GitHub Actions workflow (`ci.yml`) is included for native `windows-latest` and `ubuntu-latest` builds/tests, but it was **not executed** for this delivery (no hosted CI run was available from this sandbox).
+- Native Windows 10/11 (Wine is a compatibility layer, not a Windows kernel). An example GitHub Actions workflow for native `windows-latest` and `ubuntu-latest` builds/tests is provided at `docs/ci-example.yml` (copy it to `.github/workflows/ci.yml` to enable CI; it was **not executed** for this delivery — no hosted CI run was available, and the OAuth token used for the initial push lacked the `workflow` scope needed to upload workflow files).
 - NTFS ACL behavior of the data directory/master key (default user-profile directory permissions apply), Windows Defender/firewall interactions, PowerShell/taskkill process-tree termination, native ConPTY behavior of the REPL hidden-prompt.
 - Windows GUI desktop browser tests (see above).
 

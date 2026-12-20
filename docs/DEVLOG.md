@@ -49,7 +49,7 @@ Persistent record of work performed for ProofHound. All times UTC, 2026-12-20.
 - Installed `wine64` 10.0 and downloaded official Windows Node v22.23.3 x64 zip (in `/var/tmp/win`, outside project).
 - Manual Windows runs: `doctor`, daemon `start`/`status`/`stop`, providers, project, full Pi assessment/verification/reports, retest fixed, pause/resume, report download, dashboard loaded via browser against Windows Node server, zero errors.
 - Automated as `tests/windows-wine.test.ts`; passes on final build.
-- Documented Wine vs native Windows limits in `docs/WINDOWS_TESTING.md`; added GitHub Actions workflow for native windows-latest/ubuntu-latest (not executed here).
+- Documented Wine vs native Windows limits in `docs/WINDOWS_TESTING.md`; added example GitHub Actions workflow at `docs/ci-example.yml` for native windows-latest/ubuntu-latest (not executed here; cannot be uploaded under `.github/workflows` with the initial gh OAuth token because it lacks `workflow` scope).
 
 ### 7. Documentation & packaging
 - README, Architecture, CLI reference, User guide, Security, API, Testing, Test report, Windows testing, Research summary, Third-party notices, Dev log, Apache-2.0 LICENSE, `.gitignore`, package metadata, screenshots.

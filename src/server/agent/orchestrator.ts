@@ -17,7 +17,11 @@ import { parseScopeSpec } from '../scope.js';
 import { BrowserManager } from '../tools/browser.js';
 import { hashToken, newId, nowIso, randomToken, redactText } from '../crypto.js';
 import { PiRpcClient, type PiRecord } from './rpc-client.js';
-import { buildInitialUserPrompt, buildResumeUserPrompt, buildRetestResumePrompt, buildRetestUserPrompt, buildStopSteerMessage, buildSystemPrompt, buildVerifierUserPrompt, type PromptRole } from './prompts.js';
+import { buildInitialUserPrompt, buildResumeUserPrompt, buildRetestResumePrompt, buildRetestUserPrompt, buildSpecialistUserPrompt, buildStopSteerMessage, buildSystemPrompt, buildVerifierUserPrompt, type PromptRole } from './prompts.js';
+import { listSkills, SPECIALISTS } from '../catalog.js';
+import type { KnowledgeRepo } from '../repositories/knowledge.js';
+import type { PlanRepo } from '../repositories/plans.js';
+import type { AgentSessionInfo, DelegateResult } from '../tools/gateway.js';
 
 export interface OrchestratorDeps {
   paths: RuntimePaths;
@@ -32,6 +36,8 @@ export interface OrchestratorDeps {
   settings: SettingsRepo;
   approvals: ApprovalService;
   reports: ReportService;
+  knowledge: KnowledgeRepo;
+  plans: PlanRepo;
   browser: BrowserManager;
   bus: EventBus;
   audit: AuditRepo;
@@ -69,6 +75,11 @@ interface ActiveRun {
   timeoutExceeded?: string;
   abortSent?: boolean;
   sessionFile?: string;
+  auxiliary?: boolean;
+  auxKey?: string;
+  sessionId?: string;
+  turnLimit?: number;
+  specialistType?: string;
 }
 
 function delay(ms: number): Promise<void> {
@@ -87,11 +98,11 @@ function cleanPiEnv(baseUrl: string, apiKey: string, agentToken: string, taskId:
   const keep = ['PATH', 'Path', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'windir', 'COMSPEC', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ'];
   const env: NodeJS.ProcessEnv = {};
   for (const k of keep) if (process.env[k] !== undefined) env[k] = process.env[k];
-  env.PROOFHOUND_API_URL = baseUrl;
-  env.PROOFHOUND_AGENT_TOKEN = agentToken;
-  env.PROOFHOUND_TASK_ID = taskId;
-  env.PROOFHOUND_AGENT_ROLE = role;
-  env.PROOFHOUND_LLM_KEY = apiKey;
+  env.DRIFT_API_URL = baseUrl;
+  env.DRIFT_AGENT_TOKEN = agentToken;
+  env.DRIFT_TASK_ID = taskId;
+  env.DRIFT_AGENT_ROLE = role;
+  env.DRIFT_LLM_KEY = apiKey;
   env.PI_CODING_AGENT_DIR = agentDir;
   env.PI_OFFLINE = '1';
   env.NO_COLOR = '1';
@@ -113,7 +124,9 @@ function extractAssistantText(message: Record<string, unknown>): string {
 
 export class Orchestrator {
   private readonly runs = new Map<string, ActiveRun>();
+  private readonly subRuns = new Map<string, ActiveRun>();
   private readonly controlLocks = new Map<string, Promise<void>>();
+  private readonly delegateLocks = new Map<string, Promise<void>>();
   private shuttingDown = false;
 
   constructor(private readonly deps: OrchestratorDeps) {}
@@ -220,9 +233,18 @@ export class Orchestrator {
     } catch {
       /* ignore */
     }
+    if (run.auxiliary) {
+      if (run.sessionId) this.deps.tasks.revokeAgentSession(run.sessionId);
+      if (run.auxKey) this.subRuns.delete(run.auxKey);
+      return;
+    }
     const auth = this.deps.tasks.getAgentAuth(run.taskId);
     if (auth && auth.tokenHash === run.tokenHash) this.deps.tasks.setAgentAuth(run.taskId, null, '');
     if (this.runs.get(run.taskId) === run) this.runs.delete(run.taskId);
+  }
+
+  private auxRunsForTask(taskId: string): ActiveRun[] {
+    return [...this.subRuns.values()].filter((r) => r.taskId === taskId);
   }
 
   /** Wait until a Pi run has fully exited and cleaned up so a new process can safely resume its session file. */
@@ -233,6 +255,18 @@ export class Orchestrator {
     }
     const leftover = this.runs.get(taskId);
     if (leftover) await this.cleanupRun(leftover);
+  }
+
+  private async waitForAuxRemoval(taskId: string, timeoutMs = 6000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (this.auxRunsForTask(taskId).length > 0 && Date.now() < deadline) await delay(40);
+    for (const leftover of this.auxRunsForTask(taskId)) await this.cleanupRun(leftover);
+  }
+
+  private async abortAuxRuns(taskId: string, waitMs = 5000): Promise<void> {
+    const aux = this.auxRunsForTask(taskId);
+    await Promise.allSettled(aux.map((r) => this.abortAndWait(r, waitMs)));
+    await this.waitForAuxRemoval(taskId, waitMs);
   }
 
   // -------------------------------------------------------------------------
@@ -275,8 +309,10 @@ export class Orchestrator {
 
   async interruptAll(reason = 'Server shutting down'): Promise<void> {
     this.shuttingDown = true;
-    const activeIds = new Set<string>(this.runs.keys());
+    const activeIds = new Set<string>([...this.runs.keys()]);
+    for (const r of this.subRuns.values()) activeIds.add(r.taskId);
     for (const t of this.deps.tasks.list({ status: 'running,waiting_approval,stopping', limit: 500 })) activeIds.add(t.id);
+    activeIds.delete('');
     for (const taskId of activeIds) {
       await this.withControl(taskId, async () => {
         const task = this.deps.tasks.get(taskId);
@@ -290,7 +326,7 @@ export class Orchestrator {
         this.emitTask(taskId);
       });
     }
-    const runs = [...this.runs.values()];
+    const runs = [...this.runs.values(), ...this.subRuns.values()];
     await Promise.allSettled(
       runs.map(async (run) => {
         if (!run.settled) {
@@ -728,10 +764,12 @@ export class Orchestrator {
       const run = this.runs.get(fresh.id);
       if (run) {
         await this.abortAndWait(run, 6000);
+        await this.abortAuxRuns(fresh.id, 4000);
         await this.waitForRunRemoval(fresh.id, 6000);
         if (activeRole === 'verifier') await this.deps.browser.closeRole(fresh.id, 'verifier', { wipeProfile: true });
         else if (activeRole === 'assessment') await this.deps.browser.closeRole(fresh.id, 'assessment', { wipeProfile: false });
         else await this.deps.browser.closeRole(fresh.id, 'retest', { wipeProfile: false });
+        if (this.auxRunsForTask(fresh.id).length || (fresh.agentRole === 'assessment')) await this.deps.browser.closeRole(fresh.id, 'specialist', { wipeProfile: false }).catch(() => undefined);
       }
       const out = this.deps.tasks.get(fresh.id)!;
       this.emitTask(fresh.id);
@@ -758,6 +796,7 @@ export class Orchestrator {
         return this.deps.tasks.get(fresh.id)!;
       }
       if (run.role === 'assessment') {
+        if (this.auxRunsForTask(fresh.id).length) await this.abortAuxRuns(fresh.id, 4000);
         try {
           await run.rpc.steer(buildStopSteerMessage(), 10000);
         } catch {
@@ -777,6 +816,7 @@ export class Orchestrator {
       // Verifier/retest agents have no graceful finish tool; abort promptly and mark stopped.
       setImmediate(() => {
         void (async () => {
+          await this.abortAuxRuns(fresh.id, 3000);
           await this.abortAndWait(run, 5000);
           await this.finalizeStopped(fresh.id, 'Stopped by operator').catch(() => undefined);
         })();
@@ -823,10 +863,12 @@ export class Orchestrator {
       }
       this.deps.audit.add(actor, 'task.canceled', 'task', fresh.id);
       this.emitTask(fresh.id);
-      if (activeRun) {
+      const auxRuns = this.auxRunsForTask(fresh.id);
+      if (activeRun || auxRuns.length) {
         void (async () => {
-          await this.abortAndWait(activeRun, 4000);
-          await this.deps.browser.closeRole(fresh.id, role ?? 'assessment', { wipeProfile: true }).catch(() => undefined);
+          await Promise.allSettled([...(activeRun ? [activeRun] : []), ...auxRuns].map((r) => this.abortAndWait(r, 4000)));
+          if (activeRun) await this.deps.browser.closeRole(fresh.id, role ?? 'assessment', { wipeProfile: true }).catch(() => undefined);
+          if (auxRuns.length) await this.deps.browser.closeRole(fresh.id, 'specialist', { wipeProfile: true }).catch(() => undefined);
         })();
       }
       return this.deps.tasks.get(fresh.id)!;
@@ -839,7 +881,7 @@ export class Orchestrator {
       const fresh = this.deps.tasks.resolve(task.id);
       if (!fresh) return;
       if (fresh.status !== 'queued' && !isTerminal(fresh.status)) throw new HttpError(409, `Task is ${fresh.status}. Cancel it first; only queued or finished tasks can be deleted.`);
-      if (this.runs.has(fresh.id)) throw new HttpError(409, 'Task still has an active agent process. Wait for cleanup and retry.');
+      if (this.runs.has(fresh.id) || this.auxRunsForTask(fresh.id).length > 0) throw new HttpError(409, 'Task still has an active agent process. Wait for cleanup and retry.');
       const artifactRows = this.deps.tasks.listArtifacts(fresh.id);
       const retest = fresh.kind === 'retest' ? this.deps.findings.getRetestByTask(fresh.id) : undefined;
       const findingId = fresh.findingId;
@@ -869,7 +911,8 @@ export class Orchestrator {
   // Pi process launch
   // -------------------------------------------------------------------------
 
-  private async launchPiRun(taskId: string, role: PromptRole, opts: { finding?: Finding; retest?: Retest; resume?: boolean } = {}): Promise<ActiveRun> {
+  private async launchPiRun(taskId: string, role: PromptRole, opts: { finding?: Finding; retest?: Retest; resume?: boolean; auxiliary?: { name: string; title: string; assignment: string; maxTurns: number } } = {}): Promise<ActiveRun> {
+    const auxiliary = opts.auxiliary;
     const task = this.deps.tasks.get(taskId);
     if (!task) throw new Error('Task not found');
     if (task.status !== 'running') throw new Error(`Task is ${task.status}; cannot launch agent`);
@@ -893,7 +936,9 @@ export class Orchestrator {
     const resolved = this.deps.providers.resolveForRole(role === 'verifier' ? 'verifier' : role === 'retest' ? 'retest' : 'assessment', task);
     // Persist the resolved provider/model selection for visibility and reports.
     const persist: Parameters<TaskRepo['update']>[1] = {};
-    if (role === 'verifier') {
+    if (role === 'specialist') {
+      // Specialists use the assessment model configuration; do not overwrite task fields.
+    } else if (role === 'verifier') {
       if (task.verifierProviderId !== resolved.provider.id) persist.verifierProviderId = resolved.provider.id;
       if (!task.verifierModel) persist.verifierModel = resolved.model;
     } else {
@@ -906,7 +951,11 @@ export class Orchestrator {
 
     const runId = newId('run').slice(4);
     const taskRoot = path.join(this.deps.paths.tasksDir, taskId);
-    const agentDir = role === 'verifier' ? path.join(taskRoot, 'pi', 'agents', `verifier-${runId}`) : path.join(taskRoot, 'pi', 'agents', role);
+    const agentDir = role === 'verifier'
+      ? path.join(taskRoot, 'pi', 'agents', `verifier-${runId}`)
+      : role === 'specialist'
+        ? path.join(taskRoot, 'pi', 'agents', `specialist-${auxiliary?.name ?? 'general'}-${runId}`)
+        : path.join(taskRoot, 'pi', 'agents', role);
     const sessionsDir = path.join(taskRoot, 'pi', 'sessions', role);
     const promptsDir = path.join(taskRoot, 'prompts');
     const workspace = path.join(this.deps.paths.workspaceDir, taskId);
@@ -919,27 +968,43 @@ export class Orchestrator {
       { mode: 0o600 },
     );
 
-    const systemPrompt = buildSystemPrompt(role, effectiveTask, { finding, retest });
+    const independent = role === 'verifier' || role === 'retest';
+    const memoryDigest = this.deps.knowledge.digest(effectiveTask.projectId, independent ? 10 : 14, { excludeCategories: independent ? ['finding'] : [] });
+    const planSummary = role === 'specialist' ? '' : this.deps.plans.summary(taskId);
+    const skillRole = role === 'specialist' ? 'specialist' : role;
+    const skillNames = listSkills().filter((sk) => sk.roles.includes(skillRole)).map((sk) => sk.name);
+    const systemPrompt = buildSystemPrompt(role, effectiveTask, {
+      finding, retest, memoryDigest, planSummary, skillNames,
+      specialistName: auxiliary?.name, specialistTitle: auxiliary?.title, assignment: auxiliary?.assignment,
+    });
     const promptFile = path.join(promptsDir, `${role}-${runId}.md`);
     fs.writeFileSync(promptFile, systemPrompt, { mode: 0o600 });
 
     // Resume an existing Pi session only for assessment/retest roles.
     let resumeFile: string | null = null;
-    if (role !== 'verifier' && opts.resume && effectiveTask.sessionFile && fs.existsSync(effectiveTask.sessionFile)) {
+    if ((role === 'assessment' || role === 'retest') && opts.resume && effectiveTask.sessionFile && fs.existsSync(effectiveTask.sessionFile)) {
       resumeFile = effectiveTask.sessionFile;
-    } else if (role !== 'verifier' && opts.resume && effectiveTask.sessionFile && !fs.existsSync(effectiveTask.sessionFile)) {
+    } else if ((role === 'assessment' || role === 'retest') && opts.resume && effectiveTask.sessionFile && !fs.existsSync(effectiveTask.sessionFile)) {
       this.addEvent(taskId, { type: 'session_missing', level: 'warn', source: 'system', message: 'Saved Pi session file was missing; starting a fresh agent session for this stage.' });
     }
 
     let userPrompt: string;
-    if (role === 'verifier') userPrompt = buildVerifierUserPrompt(effectiveTask, finding!);
+    if (role === 'specialist') {
+      const existing = this.deps.findings.list({ taskId, limit: 30 }).map((f) => ({ id: f.id, title: f.title, severity: f.severity, verificationStatus: f.verificationStatus }));
+      userPrompt = buildSpecialistUserPrompt(effectiveTask, auxiliary?.title ?? 'Specialist', auxiliary?.assignment ?? '', { existingFindings: existing, memoryDigest, planSummary: this.deps.plans.summary(taskId) });
+    } else if (role === 'verifier') userPrompt = buildVerifierUserPrompt(effectiveTask, finding!);
     else if (role === 'retest') userPrompt = resumeFile ? buildRetestResumePrompt(effectiveTask, finding!, retest!) : buildRetestUserPrompt(effectiveTask, finding!, retest!);
     else userPrompt = resumeFile ? buildResumeUserPrompt(effectiveTask) : buildInitialUserPrompt(effectiveTask, project);
 
     const token = randomToken(24);
     const tokenHash = hashToken(token);
-    this.deps.tasks.setAgentAuth(taskId, tokenHash, role);
-    this.deps.tasks.update(taskId, { currentAgent: role, agentRole: role });
+    let agentSessionId: string | undefined;
+    if (auxiliary) {
+      agentSessionId = this.deps.tasks.createAgentSession(taskId, 'specialist', tokenHash, auxiliary.name);
+    } else {
+      this.deps.tasks.setAgentAuth(taskId, tokenHash, role);
+      this.deps.tasks.update(taskId, { currentAgent: role, agentRole: role });
+    }
 
     const thinking = (['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as string[]).includes(resolved.thinking) ? resolved.thinking : 'medium';
     const args = [
@@ -959,7 +1024,7 @@ export class Orchestrator {
       '--thinking', thinking,
       '--agent-dir', agentDir,
       '--session-dir', sessionsDir,
-      '--name', trunc(effectiveTask.title, 80),
+      '--name', trunc(auxiliary ? `Specialist ${auxiliary.title}` : effectiveTask.title, 80),
       ...(resumeFile ? ['--session', resumeFile] : []),
     ];
     const env = cleanPiEnv(this.deps.baseUrl(), resolved.apiKey, token, taskId, role, agentDir);
@@ -990,6 +1055,10 @@ export class Orchestrator {
       reminders: 0,
       turns: 0,
       cleanupStarted: false,
+      auxiliary: Boolean(auxiliary),
+      sessionId: agentSessionId,
+      turnLimit: auxiliary?.maxTurns,
+      specialistType: auxiliary?.name,
     };
 
     const onEvent = (event: PiRecord) => this.handlePiEvent(run, event);
@@ -1009,13 +1078,17 @@ export class Orchestrator {
       sessionFile = typeof state.sessionFile === 'string' ? state.sessionFile : undefined;
     } catch (err) {
       run.unsubs.forEach((u) => u());
-      const auth = this.deps.tasks.getAgentAuth(taskId);
-      if (auth?.tokenHash === tokenHash) this.deps.tasks.setAgentAuth(taskId, null, '');
+      if (auxiliary) {
+        if (agentSessionId) this.deps.tasks.revokeAgentSession(agentSessionId);
+      } else {
+        const auth = this.deps.tasks.getAgentAuth(taskId);
+        if (auth?.tokenHash === tokenHash) this.deps.tasks.setAgentAuth(taskId, null, '');
+      }
       await rpc.kill();
       throw new Error(`Pi failed to initialise RPC session: ${(err as Error).message}. Check the provider configuration and server log.`);
     }
     run.sessionFile = sessionFile;
-    if (role !== 'verifier' && sessionFile && effectiveTask.sessionFile !== sessionFile) {
+    if (!auxiliary && role !== 'verifier' && role !== 'specialist' && sessionFile && effectiveTask.sessionFile !== sessionFile) {
       this.deps.tasks.update(taskId, { sessionFile });
     }
 
@@ -1031,16 +1104,17 @@ export class Orchestrator {
     }, 10000);
     run.heartbeat.unref?.();
     const startedAtMs = effectiveTask.startedAt ? new Date(effectiveTask.startedAt).getTime() : Date.now();
-    const remaining = effectiveTask.timeoutSeconds * 1000 - (Date.now() - startedAtMs);
+    const remaining = auxiliary ? 300000 : effectiveTask.timeoutSeconds * 1000 - (Date.now() - startedAtMs);
+    const timeoutMessage = auxiliary ? 'Specialist exceeded its 300s time limit' : `Task exceeded its timeout of ${effectiveTask.timeoutSeconds}s`;
     if (remaining <= 0) {
-      run.timeoutExceeded = `Task exceeded its timeout of ${effectiveTask.timeoutSeconds}s`;
+      run.timeoutExceeded = timeoutMessage;
       setImmediate(() => {
         void rpc.abort().catch(() => undefined);
       });
     } else {
       run.timeout = setTimeout(() => {
         if (run.settled) return;
-        run.timeoutExceeded = `Task exceeded its timeout of ${effectiveTask.timeoutSeconds}s`;
+        run.timeoutExceeded = timeoutMessage;
         this.addEvent(taskId, { type: 'timeout_exceeded', level: 'error', source: 'system', message: run.timeoutExceeded });
         void (async () => {
           try {
@@ -1055,18 +1129,25 @@ export class Orchestrator {
       run.timeout.unref?.();
     }
 
-    this.runs.set(taskId, run);
+    if (auxiliary) {
+      run.auxKey = `${taskId}:${runId}`;
+      this.subRuns.set(run.auxKey, run);
+    } else {
+      this.runs.set(taskId, run);
+    }
     this.addEvent(taskId, {
-      type: 'agent_started',
+      type: auxiliary ? 'specialist_started' : 'agent_started',
       level: 'info',
       source: role,
       message:
-        role === 'assessment'
-          ? `Assessment agent started (${resolved.provider.name} / ${resolved.model}${resumeFile ? ', resumed session' : ''})`
-          : role === 'verifier'
-            ? `Independent verifier started for ${finding!.id} (${resolved.provider.name} / ${resolved.model})`
-            : `Independent retest agent started (attempt ${retest!.attempt}, ${resolved.provider.name} / ${resolved.model})`,
-      data: { role, providerId: resolved.provider.id, model: resolved.model, findingId: finding?.id, resumed: Boolean(resumeFile) },
+        role === 'specialist'
+          ? `Specialist "${auxiliary?.title}" started (${resolved.provider.name} / ${resolved.model}) — assignment: ${trunc(auxiliary?.assignment ?? '', 220)}`
+          : role === 'assessment'
+            ? `Assessment agent started (${resolved.provider.name} / ${resolved.model}${resumeFile ? ', resumed session' : ''})`
+            : role === 'verifier'
+              ? `Independent verifier started for ${finding!.id} (${resolved.provider.name} / ${resolved.model})`
+              : `Independent retest agent started (attempt ${retest!.attempt}, ${resolved.provider.name} / ${resolved.model})`,
+      data: { role, providerId: resolved.provider.id, model: resolved.model, findingId: finding?.id, resumed: Boolean(resumeFile), specialist: auxiliary?.name, agent: auxiliary?.name },
     });
     this.emitTask(taskId);
 
@@ -1102,7 +1183,7 @@ export class Orchestrator {
   private handlePiEvent(run: ActiveRun, event: PiRecord): void {
     const type = String(event.type ?? '');
     const taskId = run.taskId;
-    if (process.env.PH_DEBUG_RPC === '1') console.error('[rpc-event]', taskId, run.role, JSON.stringify(event).slice(0, 500));
+    if (process.env.DRIFT_DEBUG_RPC === '1') console.error('[rpc-event]', taskId, run.role, JSON.stringify(event).slice(0, 500));
     const task = this.deps.tasks.get(taskId);
     if (!task) return;
     switch (type) {
@@ -1152,6 +1233,20 @@ export class Orchestrator {
       case 'turn_end': {
         const fresh = this.deps.tasks.get(taskId);
         if (!fresh) break;
+        if (run.role === 'specialist') {
+          run.turns += 1;
+          const limit = run.turnLimit ?? 12;
+          if (run.turns >= limit) {
+            run.limitExceeded = `Specialist turn limit reached (${limit} turns) before it finished. Partial work and any saved findings are returned to the lead.`;
+            this.addEvent(taskId, { type: 'specialist_limit', level: 'warn', source: 'system', message: run.limitExceeded });
+            if (!run.abortSent) {
+              run.abortSent = true;
+              void run.rpc.abort(10000).catch(() => undefined);
+              setTimeout(() => { if (!run.settled) void run.rpc.kill(); }, 7000).unref?.();
+            }
+          }
+          break;
+        }
         const turns = fresh.turns + 1;
         run.turns += 1;
         this.deps.tasks.update(taskId, { turns });
@@ -1208,7 +1303,7 @@ export class Orchestrator {
       }
       case 'tool_execution_start': {
         const toolName = String(event.toolName ?? '');
-        if (toolName && !toolName.startsWith('proofhound_')) {
+        if (toolName && !toolName.startsWith('drift_')) {
           this.addEvent(taskId, { type: 'blocked_tool_attempt', level: 'warn', source: run.role, message: `Blocked non-gateway tool attempt: ${toolName}` });
         }
         break;
@@ -1249,10 +1344,10 @@ export class Orchestrator {
     let task = this.deps.tasks.get(taskId);
     // One reminder if the agent stopped without calling finish and is still active.
     if (task && task.status === 'running' && !task.finishCalled && !info.crashed && !info.aborted && !run.limitExceeded && !run.timeoutExceeded) {
-      this.addEvent(taskId, { type: 'finish_reminder', level: 'warn', source: 'system', message: 'Agent settled without proofhound_finish; requesting one completion attempt' });
+      this.addEvent(taskId, { type: 'finish_reminder', level: 'warn', source: 'system', message: 'Agent settled without drift_finish; requesting one completion attempt' });
       info = await this.promptAgain(
         run,
-        'You ended your turn without calling proofhound_finish. If testing is complete, call proofhound_finish now with summary, coverage and unresolved limitations. If testing is not complete, continue from where you stopped and make sure to call proofhound_finish when done.',
+        'You ended your turn without calling drift_finish. If testing is complete, call drift_finish now with summary, coverage and unresolved limitations. If testing is not complete, continue from where you stopped and make sure to call drift_finish when done.',
       );
       task = this.deps.tasks.get(taskId);
     }
@@ -1281,9 +1376,9 @@ export class Orchestrator {
       return;
     }
     if (!task.finishCalled) {
-      const summary = `Agent ended without calling proofhound_finish after a reminder. Last assistant message: ${trunc(run.lastAssistantText || '(none)', 1500)}`;
+      const summary = `Agent ended without calling drift_finish after a reminder. Last assistant message: ${trunc(run.lastAssistantText || '(none)', 1500)}`;
       this.deps.tasks.update(taskId, { finishCalled: true, finishSummary: summary });
-      this.addEvent(taskId, { type: 'finish_missing', level: 'warn', source: 'system', message: 'Agent did not call proofhound_finish; assessment auto-finalized and findings will still be verified' });
+      this.addEvent(taskId, { type: 'finish_missing', level: 'warn', source: 'system', message: 'Agent did not call drift_finish; assessment auto-finalized and findings will still be verified' });
     }
     const settings = this.deps.settings.get();
     const pending = this.deps.findings.list({ taskId, verificationStatus: 'pending', limit: 1000 });
@@ -1360,7 +1455,7 @@ export class Orchestrator {
           const cur = this.deps.tasks.get(taskId);
           if (cur && cur.status === 'running') {
             this.addEvent(taskId, { type: 'verifier_reminder', level: 'warn', source: 'system', message: `Verifier settled without a verdict for ${finding.id}; requesting one attempt to submit` });
-            info = await this.promptAgain(run, `You ended without submitting a verification verdict for finding ${finding.id}. Call proofhound_submit_verdict now with your verdict, reasoning and fresh evidence IDs from this run. If you still need evidence, capture it first.`);
+            info = await this.promptAgain(run, `You ended without submitting a verification verdict for finding ${finding.id}. Call drift_submit_verdict now with your verdict, reasoning and fresh evidence IDs from this run. If you still need evidence, capture it first.`);
           }
         }
         await this.cleanupRun(run);
@@ -1404,7 +1499,7 @@ export class Orchestrator {
     let task = this.deps.tasks.get(taskId);
     if (task && task.status === 'running' && retest && !retest.verdict && !info.crashed && !info.aborted && !run.limitExceeded && !run.timeoutExceeded) {
       this.addEvent(taskId, { type: 'retest_reminder', level: 'warn', source: 'system', message: 'Retest agent settled without a verdict; requesting one attempt to submit' });
-      info = await this.promptAgain(run, 'You ended without submitting a retest verdict. Call proofhound_submit_retest_verdict now with verdict, summary, reasoning and fresh evidence IDs from this run, or continue testing first.');
+      info = await this.promptAgain(run, 'You ended without submitting a retest verdict. Call drift_submit_retest_verdict now with verdict, summary, reasoning and fresh evidence IDs from this run, or continue testing first.');
       retest = this.deps.findings.getRetestByTask(taskId);
       task = this.deps.tasks.get(taskId);
     }
@@ -1434,6 +1529,106 @@ export class Orchestrator {
   // -------------------------------------------------------------------------
   // Finalization
   // -------------------------------------------------------------------------
+
+  private async withDelegateLock<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.delegateLocks.get(taskId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => { release = resolve; });
+    const chained = prev.catch(() => undefined).then(() => current);
+    this.delegateLocks.set(taskId, chained);
+    await prev.catch(() => undefined);
+    try {
+      return await fn();
+    } finally {
+      release();
+      void chained.finally(() => { if (this.delegateLocks.get(taskId) === chained) this.delegateLocks.delete(taskId); });
+    }
+  }
+
+  /** Run a focused specialist Pi subagent for the assessment lead. Gateway bypasses its task lock for drift_delegate to avoid deadlock. */
+  async delegate(task: Task, session: AgentSessionInfo, args: Record<string, unknown>, signal?: AbortSignal): Promise<DelegateResult> {
+    return this.withDelegateLock(task.id, async () => {
+      const spec = SPECIALISTS.find((sp) => sp.id === String(args.specialist ?? '').trim().toLowerCase());
+      if (!spec) return { ok: false, text: `ERROR: unknown specialist "${String(args.specialist ?? '')}". Choose: ${SPECIALISTS.map((sp) => sp.id).join(', ')}.`, error: 'unknown specialist' };
+      const assignment = String(args.assignment ?? '').trim();
+      if (assignment.length < 12) return { ok: false, text: 'ERROR: assignment must be specific (at least 12 characters).', error: 'assignment too short' };
+      const maxTurns = Math.min(25, Math.max(3, Number.isFinite(Number(args.max_turns)) && Number(args.max_turns) > 0 ? Math.round(Number(args.max_turns)) : spec.defaultMaxTurns));
+      const current = this.deps.tasks.get(task.id);
+      if (!current || current.status !== 'running') return { ok: false, text: `ERROR: task is ${current?.status ?? 'missing'}; delegation requires a running task.`, error: 'task not running' };
+      const startedTs = nowIso();
+      this.addEvent(task.id, {
+        type: 'delegation_started', level: 'info', source: 'delegation',
+        message: `Lead delegated to ${spec.title} (${spec.id})${session.name ? ` via ${session.name}` : ''}: ${trunc(assignment, 220)}`,
+        data: { specialist: spec.id, title: spec.title, assignment: trunc(assignment, 1000), maxTurns, lead: session.name || 'assessment' },
+      });
+      this.emitTask(task.id);
+      const holder: { run: ActiveRun | null } = { run: null };
+      try {
+        await this.withControl(task.id, async () => {
+          const t = this.deps.tasks.get(task.id);
+          if (!t || t.status !== 'running') return;
+          holder.run = await this.launchPiRun(task.id, 'specialist', { auxiliary: { name: spec.id, title: spec.title, assignment, maxTurns } });
+        });
+        const run = holder.run;
+        if (!run) return { ok: false, text: `ERROR: Task is no longer running; specialist "${spec.title}" was not launched.`, error: 'task not running' };
+        const onAbort = () => {
+          if (run.settled || run.abortSent) return;
+          run.abortSent = true;
+          void run.rpc.abort(8000).catch(() => undefined);
+          setTimeout(() => { if (!run.settled) void run.rpc.kill(); }, 5000).unref?.();
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        if (signal?.aborted) onAbort();
+        const info = await run.settle;
+        signal?.removeEventListener('abort', onAbort);
+        const curTask = this.deps.tasks.get(task.id);
+        const saved = this.deps.findings.list({ taskId: task.id, limit: 500 }).filter((f) => f.source === `specialist:${spec.id}` && f.createdAt >= startedTs);
+        const interrupted = Boolean(curTask && !['running', 'waiting_approval'].includes(curTask.status));
+        const partial = Boolean(run.limitExceeded || run.timeoutExceeded || info.crashed || info.aborted || interrupted);
+        const notes: string[] = [];
+        if (run.limitExceeded) notes.push(run.limitExceeded);
+        if (run.timeoutExceeded) notes.push(run.timeoutExceeded);
+        if (info.crashed) notes.push(info.error || 'Specialist process ended unexpectedly');
+        if (interrupted) notes.push(`Task status became ${curTask?.status}; specialist was interrupted.`);
+        let summary = (run.lastAssistantText || '').trim();
+        if (!summary) {
+          const lastMsg = this.deps.tasks.listEvents(task.id, { limit: 200, order: 'desc' }).find((e) => e.type === 'agent_message' && e.source === 'specialist' && e.ts >= startedTs);
+          summary = lastMsg?.message?.trim() ?? '';
+        }
+        const lines = [
+          `Specialist "${spec.title}" ${partial ? 'ended with limits/interruption' : 'completed'} in ${run.turns} turn(s); ${saved.length} finding(s) saved by this specialist.`,
+          ...(notes.length ? [`Notes: ${notes.join(' | ')}`] : []),
+          '',
+          'SPECIALIST SUMMARY:',
+          trunc(summary || '(no final summary text was produced)', 6000),
+          '',
+          saved.length ? 'FINDINGS SAVED BY SPECIALIST:\n' + saved.map((f) => `- ${f.id} [${f.severity.toUpperCase()}/${f.verificationStatus}] ${f.title}`).join('\n') : 'No findings were saved by this specialist.',
+          '',
+          'Lead agent: integrate these results, avoid duplicating saved findings, update your plan/memory, and continue the assessment toward drift_finish.',
+        ];
+        const text = lines.join('\n');
+        this.addEvent(task.id, {
+          type: 'delegation_completed', level: partial ? 'warn' : 'success', source: 'delegation',
+          message: `Specialist "${spec.title}" ${partial ? 'ended (partial)' : 'completed'} — ${run.turns} turn(s), ${saved.length} finding(s)`,
+          data: { specialist: spec.id, title: spec.title, turns: run.turns, partial, findings: saved.map((f) => ({ id: f.id, title: f.title, severity: f.severity, verificationStatus: f.verificationStatus })), summary: trunc(summary, 1500) },
+        });
+        this.deps.tasks.addCheckpoint(task.id, 'delegation', { at: nowIso(), specialist: spec.id, assignment: trunc(assignment, 1000), turns: run.turns, partial, findings: saved.map((f) => f.id), summary: trunc(summary, 1500) });
+        this.emitTask(task.id);
+        return { ok: true, text, data: { specialist: spec.id, title: spec.title, turns: run.turns, partial, findings: saved.map((f) => ({ id: f.id, title: f.title, severity: f.severity, verificationStatus: f.verificationStatus })), summary: trunc(summary, 4000) } };
+      } catch (err) {
+        const msg = redactText((err as Error).message);
+        this.addEvent(task.id, { type: 'delegation_failed', level: 'error', source: 'delegation', message: `Specialist "${spec.title}" failed to run: ${msg}`, data: { specialist: spec.id, error: msg } });
+        return { ok: false, text: `ERROR: specialist "${spec.title}" failed: ${msg}`, error: msg };
+      } finally {
+        const run = holder.run;
+        if (run) {
+          if (!run.settled) await this.abortAndWait(run, 5000).catch(() => undefined);
+          await this.cleanupRun(run);
+          await this.deps.browser.closeRole(task.id, 'specialist', { wipeProfile: false }).catch(() => undefined);
+        }
+      }
+    });
+  }
 
   private async generateAutoReport(taskId: string): Promise<void> {
     try {

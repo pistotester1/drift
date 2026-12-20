@@ -34,7 +34,7 @@ export function resolveDataDir(opts: CliOptions): string {
 }
 
 export function readToken(dataDir: string): string {
-  if (process.env.PROOFHOUND_API_TOKEN) return process.env.PROOFHOUND_API_TOKEN.trim();
+  if (process.env.DRIFT_API_TOKEN) return process.env.DRIFT_API_TOKEN.trim();
   const file = runtimePaths(dataDir).apiTokenFile;
   try {
     return fs.readFileSync(file, 'utf8').trim();
@@ -45,7 +45,7 @@ export function readToken(dataDir: string): string {
 
 export function resolveUrl(opts: CliOptions, dataDir: string): string {
   if (opts.url) return opts.url.replace(/\/+$/, '');
-  if (process.env.PROOFHOUND_URL) return process.env.PROOFHOUND_URL.replace(/\/+$/, '');
+  if (process.env.DRIFT_URL) return process.env.DRIFT_URL.replace(/\/+$/, '');
   const infoFile = runtimePaths(dataDir).serverInfoFile;
   try {
     const info = JSON.parse(fs.readFileSync(infoFile, 'utf8')) as { url?: string };
@@ -53,7 +53,7 @@ export function resolveUrl(opts: CliOptions, dataDir: string): string {
   } catch {
     /* fall through */
   }
-  const port = Number(opts.port || process.env.PROOFHOUND_PORT || 4310);
+  const port = Number(opts.port || process.env.DRIFT_PORT || 4310);
   const host = opts.host || '127.0.0.1';
   return `http://${host}:${port}`;
 }
@@ -110,24 +110,24 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<{ started: 
   const host = opts.host || parsed.hostname.replace(/^\[|\]$/g, '');
   const port = opts.port ?? Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
   if (!['127.0.0.1', 'localhost', '::1', '0.0.0.0', '::'].includes(host)) {
-    throw new Error(`ProofHound server is not reachable at ${opts.url} and cannot be auto-started for non-local host "${host}". Start it manually or check --url.`);
+    throw new Error(`DRIFT server is not reachable at ${opts.url} and cannot be auto-started for non-local host "${host}". Start it manually or check --url.`);
   }
-  const bin = path.join(packageRoot(), 'bin', 'proofhound.js');
+  const bin = path.join(packageRoot(), 'bin', 'drift.js');
   const fd = fs.openSync(logFile, 'a');
-  fs.writeSync(fd, `\n[${new Date().toISOString()}] starting proofhound server on ${host}:${port} (data: ${dataDir})\n`);
+  fs.writeSync(fd, `\n[${new Date().toISOString()}] starting drift server on ${host}:${port} (data: ${dataDir})\n`);
   const child = spawn(process.execPath, [bin, 'serve', '--host', host, '--port', String(port), '--data-dir', dataDir, '--quiet'], {
     detached: true,
     stdio: ['ignore', fd, fd],
     windowsHide: true,
     cwd: dataDir,
-    env: { ...process.env, PROOFHOUND_HOME: dataDir },
+    env: { ...process.env, DRIFT_HOME: dataDir },
   });
   child.unref();
   fs.closeSync(fd);
   const ok = await waitForHealth(opts.url, 25000);
   if (!ok) {
     const tail = tailFile(logFile, 15);
-    throw new Error(`ProofHound server did not become ready at ${opts.url}.${tail ? `\nRecent log output:\n${tail}` : ''}`);
+    throw new Error(`DRIFT server did not become ready at ${opts.url}.${tail ? `\nRecent log output:\n${tail}` : ''}`);
   }
   return { started: true, pid: child.pid, alreadyRunning: false, logFile };
 }
@@ -164,7 +164,7 @@ export class ApiClient {
       res = await fetch(url, init);
     } catch (err) {
       const e = err as Error & { cause?: { code?: string; message?: string } };
-      throw new ApiError(0, `Cannot reach ProofHound server at ${this.ctx.url}: ${e.cause?.code || e.cause?.message || e.message}`);
+      throw new ApiError(0, `Cannot reach DRIFT server at ${this.ctx.url}: ${e.cause?.code || e.cause?.message || e.message}`);
     }
     if (opts.raw) {
       if (!res.ok) return this.handleError(res) as Promise<T>;
@@ -271,19 +271,19 @@ export async function getClient(opts: CliOptions): Promise<ApiClient> {
   if (!alive) {
     const parsed = new URL(url);
     const localHosts = ['127.0.0.1', 'localhost', '::1', '[::1]'];
-    if (!localHosts.includes(parsed.hostname) && !process.env.PROOFHOUND_NO_AUTOSTART) {
-      throw new ApiError(0, `ProofHound server is not reachable at ${url}.`);
+    if (!localHosts.includes(parsed.hostname) && !process.env.DRIFT_NO_AUTOSTART) {
+      throw new ApiError(0, `DRIFT server is not reachable at ${url}.`);
     }
-    if (!process.env.PROOFHOUND_NO_AUTOSTART) {
+    if (!process.env.DRIFT_NO_AUTOSTART) {
       const started = await startDaemon({ dataDir, url });
       if (started.started) {
-        process.stderr.write(`ProofHound server was not running; started it at ${url}\n`);
+        process.stderr.write(`DRIFT server was not running; started it at ${url}\n`);
       }
       token = readToken(dataDir);
     }
   }
   if (!token) {
-    throw new ApiError(0, `No API token found. Expected ${runtimePaths(dataDir).apiTokenFile} (or set PROOFHOUND_API_TOKEN / use --data-dir to point at the server's data directory).`);
+    throw new ApiError(0, `No API token found. Expected ${runtimePaths(dataDir).apiTokenFile} (or set DRIFT_API_TOKEN / use --data-dir to point at the server's data directory).`);
   }
   return new ApiClient({ dataDir, url, token });
 }

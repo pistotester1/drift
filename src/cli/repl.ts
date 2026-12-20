@@ -42,7 +42,7 @@ function tokenize(line: string): string[] {
 }
 
 const HELP = `
-${pc.bold('ProofHound interactive console')} — the full CLI is available without typing "proofhound".
+${pc.bold('DRIFT interactive console')} — the full CLI is available without typing "drift".
 
 ${pc.bold('Context')}
   use task <id>             select a task for shortcuts (show, watch, pause, resume, stop, cancel, findings, report)
@@ -60,7 +60,7 @@ ${pc.bold('Shortcuts')}
   retest [<finding>] [--notes "…"] [--no-start]   request a vulnerability retest
   report [--format all]     generate reports for selected task
   findings list | tasks list | projects list | providers list | approvals list | reports list | ...
-  any other ProofHound command works directly (type the words after "proofhound").
+  any other DRIFT command works directly (type the words after "drift").
   help                      this help
   exit | quit               leave the console
 
@@ -75,12 +75,12 @@ ${pc.bold('Typical flow')}
 `;
 
 export async function runRepl(executor: CommandExecutor): Promise<void> {
-  process.stdout.write(`\n${pc.bold(pc.cyan('ProofHound'))} ${pc.dim('v' + VERSION)} interactive console. Type ${pc.bold('help')} for commands, ${pc.bold('exit')} to quit.\n\n`);
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: pc.cyan('proofhound> '), terminal: true, historySize: 500, removeHistoryDuplicates: true });
+  process.stdout.write(`\n${pc.bold(pc.cyan('DRIFT'))} ${pc.dim('v' + VERSION)} interactive console. Type ${pc.bold('help')} for commands, ${pc.bold('exit')} to quit.\n\n`);
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, prompt: pc.cyan('drift> '), terminal: true, historySize: 500, removeHistoryDuplicates: true });
   let taskId = '';
   let findingId = '';
   const prompt = () => {
-    rl.setPrompt(taskId ? pc.cyan(`proofhound${findingId ? ` [${findingId}]` : ''}${taskId ? ` [${taskId.slice(0, 12)}]` : ''}> `) : pc.cyan('proofhound> '));
+    rl.setPrompt(taskId ? pc.cyan(`drift${findingId ? ` [${findingId}]` : ''}${taskId ? ` [${taskId.slice(0, 12)}]` : ''}> `) : pc.cyan('drift> '));
     rl.prompt();
   };
   rl.prompt();

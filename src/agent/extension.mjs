@@ -1,15 +1,15 @@
 /**
- * ProofHound Pi extension: exposes the controlled security tool gateway to Pi.
+ * DRIFT Pi extension: exposes the controlled security tool gateway to Pi.
  * This file is loaded with `pi -e extension.mjs --no-builtin-tools --no-extensions`.
  * It deliberately contains no security logic of its own — every call is
- * authorized, scope-checked, approval-gated and audited by the ProofHound server.
+ * authorized, scope-checked, approval-gated and audited by the DRIFT server.
  */
 import { Type } from 'typebox';
 
-const API_URL = (process.env.PROOFHOUND_API_URL || 'http://127.0.0.1:4310').replace(/\/+$/, '');
-const AGENT_TOKEN = process.env.PROOFHOUND_AGENT_TOKEN || '';
-const TASK_ID = process.env.PROOFHOUND_TASK_ID || '';
-const ROLE = process.env.PROOFHOUND_AGENT_ROLE || 'assessment';
+const API_URL = (process.env.DRIFT_API_URL || 'http://127.0.0.1:4310').replace(/\/+$/, '');
+const AGENT_TOKEN = process.env.DRIFT_AGENT_TOKEN || '';
+const TASK_ID = process.env.DRIFT_TASK_ID || '';
+const ROLE = process.env.DRIFT_AGENT_ROLE || 'assessment';
 
 async function callGateway(toolName, args, signal) {
   const res = await fetch(`${API_URL}/internal/agent/tools/${encodeURIComponent(toolName)}`, {
@@ -18,7 +18,7 @@ async function callGateway(toolName, args, signal) {
       'content-type': 'application/json',
       'x-agent-token': AGENT_TOKEN,
       'x-agent-role': ROLE,
-      'x-proofhound-task': TASK_ID,
+      'x-drift-task': TASK_ID,
     },
     body: JSON.stringify({ taskId: TASK_ID, role: ROLE, toolName, args: args || {} }),
     signal,
@@ -62,18 +62,18 @@ function makeTool(name, label, description, parameters) {
   };
 }
 
-export default function proofhoundExtension(pi) {
-  // Backstop: only ProofHound gateway tools may ever execute, even if a built-in tool is re-enabled accidentally.
+export default function driftExtension(pi) {
+  // Backstop: only DRIFT gateway tools may ever execute, even if a built-in tool is re-enabled accidentally.
   pi.on('tool_call', async (event) => {
-    if (!String(event.toolName || '').startsWith('proofhound_')) {
-      return { block: true, reason: 'ProofHound agents may only use proofhound_* gateway tools.' };
+    if (!String(event.toolName || '').startsWith('drift_')) {
+      return { block: true, reason: 'DRIFT agents may only use drift_* gateway tools.' };
     }
     return undefined;
   });
 
   pi.registerTool(
     makeTool(
-      'proofhound_scope',
+      'drift_scope',
       'Task scope and policy',
       'Show the task scope, authorization attestation, state-changing request policy and turn budget. Call this first. Every network action is enforced against this scope by the server.',
       Type.Object({}),
@@ -82,7 +82,7 @@ export default function proofhoundExtension(pi) {
 
   pi.registerTool(
     makeTool(
-      'proofhound_http',
+      'drift_http',
       'Controlled HTTP request',
       'Send an HTTP(S) request to an in-scope target through the platform gateway. Captures redacted request/response traffic with a Traffic-ID for evidence. Redirects are followed only within scope. Non-GET/HEAD/OPTIONS methods require operator approval unless pre-approved. Use `session` (any label) to keep a server-side cookie jar across requests for a login flow.',
       Type.Object({
@@ -100,7 +100,7 @@ export default function proofhoundExtension(pi) {
 
   pi.registerTool(
     makeTool(
-      'proofhound_browser',
+      'drift_browser',
       'Controlled headless browser',
       'Drive a real Chromium browser for browser-based testing, SPAs, DOM XSS and authenticated UI flows. Every browser request is scope-filtered. Actions: navigate(url), snapshot, click(selector), fill(selector,value), press(key,selector?), evaluate_js(script), screenshot(title?,full_page?), cookies, storage, set_headers(headers), clear_cookies, back, reload, wait(selector?|ms?), close. Click, press and evaluate_js may mutate state and require approval unless pre-approved. Use screenshot to create an Artifact-ID for visual evidence.',
       Type.Object({
@@ -121,9 +121,9 @@ export default function proofhoundExtension(pi) {
 
   pi.registerTool(
     makeTool(
-      'proofhound_recon',
+      'drift_recon',
       'Reconnaissance and safe probes',
-      'Run built-in security reconnaissance actions: dns(host,types?), tls(url,port?), ports(host,ports? array/string/"80,443" or "8000-8010"), subdomains(domain), fingerprint(url), robots(url), security_headers(url), cors(url,origin?,preflight?), methods(url), sensitive_paths(url,paths?), playbook(name: web-recon | api-recon | tls-audit, url, extra_paths?). Port scans are scope-filtered. Observations are leads, not confirmed vulnerabilities.',
+      'Run built-in reconnaissance and safe probes: dns(host,types?), tls(url,port?), ports(host,ports?), subdomains(domain), fingerprint(url), robots(url), security_headers(url), cors(url,origin?), methods(url), sensitive_paths(url,paths?), crawl(url,max_pages?,depth?), js_analysis(url|urls), openapi(url), graphql(url), jwt_analyze(token), content_discovery(url,paths?), playbook(name: web-recon | api-recon | tls-audit, url, extra_paths?). All network actions are scope-filtered; observations are leads, not confirmed vulnerabilities.',
       Type.Object({
         action: Type.String({ description: 'dns | tls | ports | subdomains | fingerprint | robots | security_headers | cors | methods | sensitive_paths | playbook' }),
         url: Type.Optional(Type.String()),
@@ -145,7 +145,7 @@ export default function proofhoundExtension(pi) {
 
   pi.registerTool(
     makeTool(
-      'proofhound_traffic',
+      'drift_traffic',
       'Captured HTTP traffic',
       'Inspect HTTP traffic captured during this task. action=list (optional search, method, status, limit) returns compact rows; action=get with id returns headers and body excerpts. Sensitive header values are redacted in stored traffic.',
       Type.Object({
@@ -160,12 +160,12 @@ export default function proofhoundExtension(pi) {
   );
 
   pi.registerTool(
-    makeTool('proofhound_list_findings', 'List task findings', 'List candidate/current findings recorded for this task with id, title, severity and verification status.', Type.Object({})),
+    makeTool('drift_list_findings', 'List task findings', 'List candidate/current findings recorded for this task with id, title, severity and verification status.', Type.Object({})),
   );
 
   pi.registerTool(
     makeTool(
-      'proofhound_get_finding',
+      'drift_get_finding',
       'Get finding details',
       'Get a finding recorded for this task including description, reproduction steps, captured evidence traffic, prior verification records and retests. Retest/verifier agents should call this with the finding id.',
       Type.Object({ id: Type.Optional(Type.String({ description: 'Finding ID (optional when the task has exactly one finding or is a retest)' })) }),
@@ -174,9 +174,9 @@ export default function proofhoundExtension(pi) {
 
   pi.registerTool(
     makeTool(
-      'proofhound_save_finding',
+      'drift_save_finding',
       'Save candidate finding',
-      'Record a candidate vulnerability with structured evidence. Requires title, category, severity, description, endpoint, reproduction_steps and at least one evidence item (traffic id from proofhound_http, artifact id from a screenshot, or a note). Saving does NOT confirm the finding: an independent verifier agent will reproduce it later. Do not save speculative scanner output without evidence. Categories: idor, bola, bfla, privilege_escalation, auth, session, oauth, business_logic, xss, sqli, nosqli, command_injection, ssti, xxe, ssrf, csrf, open_redirect, file_upload, path_traversal, lfi, info_disclosure, cors, security_misconfiguration, tls, api, other.',
+      'Record a candidate vulnerability with structured evidence. Requires title, category, severity, description, endpoint, reproduction_steps and at least one evidence item (traffic id from drift_http, artifact id from a screenshot, or a note). Saving does NOT confirm the finding: an independent verifier agent will reproduce it later. Do not save speculative scanner output without evidence. Categories: idor, bola, bfla, privilege_escalation, auth, session, oauth, business_logic, xss, sqli, nosqli, command_injection, ssti, xxe, ssrf, csrf, open_redirect, file_upload, path_traversal, lfi, info_disclosure, cors, security_misconfiguration, tls, api, other.',
       Type.Object({
         title: Type.String(),
         category: Type.String(),
@@ -198,7 +198,7 @@ export default function proofhoundExtension(pi) {
 
   pi.registerTool(
     makeTool(
-      'proofhound_update_finding',
+      'drift_update_finding',
       'Update candidate finding',
       'Update a candidate finding recorded during this assessment (description, impact, remediation, severity, confidence, reproduction_steps, endpoint, method, parameter). You cannot change verification_status or triage status.',
       Type.Object({
@@ -219,7 +219,7 @@ export default function proofhoundExtension(pi) {
 
   pi.registerTool(
     makeTool(
-      'proofhound_note',
+      'drift_note',
       'Record note, phase and progress',
       'Record an activity note/checkpoint. Assessment agents should update phase (planning, recon, enumeration, testing), progress (0-99) and progressNote as they work so operators can follow progress. Note: include any important finding context, credentials usage, dead ends or coverage notes.',
       Type.Object({
@@ -233,7 +233,7 @@ export default function proofhoundExtension(pi) {
 
   pi.registerTool(
     makeTool(
-      'proofhound_finish',
+      'drift_finish',
       'Finish assessment',
       'Call exactly once when the assessment is complete. Provide a summary, tests performed/coverage, and unresolved limitations. After this, stop calling tools. The platform then runs independent verification of every pending finding.',
       Type.Object({
@@ -246,9 +246,9 @@ export default function proofhoundExtension(pi) {
 
   pi.registerTool(
     makeTool(
-      'proofhound_submit_verdict',
+      'drift_submit_verdict',
       'Submit verification verdict',
-      'Verifier agents only: submit the independent verdict for the finding after attempting reproduction. verdict = confirmed | potential | inconclusive | falsified. Confirmed requires fresh evidence captured by YOU (traffic_ids from your own proofhound_http calls or artifact_ids you created). reasoning must explain exactly what you executed and observed. Do not trust the original claim without testing it.',
+      'Verifier agents only: submit the independent verdict for the finding after attempting reproduction. verdict = confirmed | potential | inconclusive | falsified. Confirmed requires fresh evidence captured by YOU (traffic_ids from your own drift_http calls or artifact_ids you created). reasoning must explain exactly what you executed and observed. Do not trust the original claim without testing it.',
       Type.Object({
         finding_id: Type.String(),
         verdict: Type.String({ description: 'confirmed | potential | inconclusive | falsified' }),
@@ -265,7 +265,7 @@ export default function proofhoundExtension(pi) {
 
   pi.registerTool(
     makeTool(
-      'proofhound_submit_retest_verdict',
+      'drift_submit_retest_verdict',
       'Submit retest verdict',
       'Retest agents only: submit the retest outcome for the finding after independently attempting reproduction. verdict = still_present | fixed | partial | inconclusive. Non-inconclusive verdicts require fresh evidence captured by YOU (traffic_ids from your own requests or artifact_ids you created). summary and reasoning must describe what you executed and observed, and contrast with the original evidence.',
       Type.Object({
@@ -278,6 +278,80 @@ export default function proofhoundExtension(pi) {
           traffic_ids: Type.Optional(Type.Array(Type.String())),
           artifact_ids: Type.Optional(Type.Array(Type.String())),
         })),
+      }),
+    ),
+  );
+  pi.registerTool(
+    makeTool(
+      'drift_delegate',
+      'Delegate to specialist subagent',
+      'Assessment lead only: launch a focused specialist Pi session that works in the same task scope. Specialists execute their assignment, save evidence-backed candidate findings directly, and return a structured summary with finding IDs. Use for well-scoped workstreams (recon, web, api, authz, injection, business-logic) — provide concrete endpoints/hypotheses and expected deliverables. Do not delegate the entire engagement.',
+      Type.Object({
+        specialist: Type.String({ description: 'recon | web | api | authz | injection | business-logic' }),
+        assignment: Type.String({ description: 'Specific task for the specialist: targets/endpoints, hypotheses to test, constraints, deliverables' }),
+        max_turns: Type.Optional(Type.Number({ description: 'Specialist turn budget (3-25, default specialist preset)' })),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
+      'drift_memory',
+      'Project knowledge memory',
+      'Read or write durable project knowledge shared across tasks and agents. action=remember (assessment/specialist only): category (finding, target, technology, endpoint, behavior, dead_end, note, credential_hint, auth, role), title, content, optional key (upsert identifier), tags, confidence. action=search: query?, category?, limit?. action=get: id. action=list. Use memory to avoid repeating dead ends and to record auth model, technologies, endpoints and behaviors.',
+      Type.Object({
+        action: Type.Optional(Type.String({ description: 'search (default) | list | get | remember' })),
+        id: Type.Optional(Type.String()),
+        category: Type.Optional(Type.String()),
+        key: Type.Optional(Type.String()),
+        title: Type.Optional(Type.String()),
+        content: Type.Optional(Type.String()),
+        query: Type.Optional(Type.String()),
+        tags: Type.Optional(Type.Array(Type.String())),
+        confidence: Type.Optional(Type.String()),
+        limit: Type.Optional(Type.Number()),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
+      'drift_plan',
+      'Engagement plan & coverage',
+      'Maintain the task plan/checklist. action=add (assessment/specialist): title, phase (planning|recon|enumeration|testing), priority (1 high - 3 low), notes. action=update: id, status (pending|in_progress|done|skipped), notes/title/priority. action=list. Create a short plan early and update statuses as work completes.',
+      Type.Object({
+        action: Type.Optional(Type.String({ description: 'list (default) | add | update' })),
+        id: Type.Optional(Type.String()),
+        title: Type.Optional(Type.String()),
+        phase: Type.Optional(Type.String()),
+        priority: Type.Optional(Type.Number()),
+        status: Type.Optional(Type.String()),
+        notes: Type.Optional(Type.String()),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
+      'drift_assets',
+      'Attack-surface assets',
+      'Query the project attack-surface graph that DRIFT builds automatically from targets, HTTP requests, recon actions and findings. Optional filter type (domain, ip, endpoint, service, technology, parameter, certificate) and search; returns counts by type and matching assets.',
+      Type.Object({
+        type: Type.Optional(Type.String()),
+        search: Type.Optional(Type.String()),
+        limit: Type.Optional(Type.Number()),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
+      'drift_skill',
+      'Security playbooks (skills)',
+      'List or load built-in security testing playbooks. action=list (default) shows names/descriptions; action=get with name loads the playbook markdown: recon-playbook, web-testing, api-testing, authz-testing, injection-testing, business-logic, browser-testing, verification. Load relevant playbooks before testing unfamiliar areas.',
+      Type.Object({
+        action: Type.Optional(Type.String({ description: 'list (default) | get' })),
+        name: Type.Optional(Type.String()),
       }),
     ),
   );

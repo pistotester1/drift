@@ -140,7 +140,7 @@ export function buildReportModel(input: { project: Project; task: Task | null; f
   return {
     title,
     generatedAt: nowIso(),
-    platform: { name: 'ProofHound', version: VERSION },
+    platform: { name: 'DRIFT', version: VERSION },
     project: { id: project.id, name: project.name, client: project.client, description: safeRedact(project.description, 2000) },
     task: task
       ? {
@@ -302,7 +302,7 @@ export function renderMarkdown(m: ReportModel): string {
     for (const sc of m.scopeLines) lines.push(`- \`${sc}\``);
     lines.push('');
   } else {
-    lines.push('Scope is defined at project/task level in ProofHound.');
+    lines.push('Scope is defined at project/task level in DRIFT.');
     lines.push('');
   }
   lines.push(`- Authorization attested: **${m.authorized ? 'yes' : 'no'}**`);
@@ -396,15 +396,15 @@ export function renderMarkdown(m: ReportModel): string {
 // ---------------------------------------------------------------------------
 
 const REPORT_CSS = `
-:root{--ink:#101828;--muted:#5b6678;--line:#dfe4ec;--bg:#f5f6f8;--card:#fff;--accent:#0f766e;--accent-2:#115e59;--critical:#b42318;--high:#dc4a1f;--medium:#b54708;--low:#175cd3;--info:#475467;--ok:#067647;--danger:#b42318;--pending:#6941c6}
+:root{--ink:#121316;--muted:#666a72;--line:#dcd9cf;--bg:#f2f0e9;--card:#fff;--accent:#15171a;--accent-2:#3a3d42;--lime:#c9f23a;--critical:#b42318;--high:#d14316;--medium:#a15c07;--low:#175cd3;--info:#475467;--ok:#067647;--danger:#b42318;--pending:#5b48c9}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 .wrap{max-width:1040px;margin:0 auto;padding:32px 24px 80px}
-.cover{background:linear-gradient(135deg,#0b1220,#132a3a 60%,#0f3d3a);color:#fff;border-radius:16px;padding:36px 40px;margin-bottom:28px}
-.cover .brand{font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:#7dd3c7;font-weight:700}
-.cover h1{font-size:32px;line-height:1.15;margin:12px 0 14px;font-weight:750;letter-spacing:-.02em}
-.cover .meta{display:flex;flex-wrap:wrap;gap:8px 22px;color:#cbd5e1;font-size:13px}.cover .meta b{color:#fff}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:26px 30px;margin:0 0 22px}
-h2{font-size:20px;letter-spacing:-.01em;margin:4px 0 16px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.cover{background:#101215;color:#f3f1ea;border-radius:4px;padding:38px 40px 32px;margin-bottom:26px;border-top:4px solid var(--lime);position:relative;overflow:hidden}
+.cover .brand{font-size:12px;letter-spacing:.24em;text-transform:uppercase;color:#c9f23a;font-weight:700}
+.cover h1{font-size:34px;line-height:1.08;margin:16px 0 18px;font-weight:750;letter-spacing:-.035em;max-width:820px}
+.cover .meta{display:flex;flex-wrap:wrap;gap:8px 22px;color:#9fa3aa;font-size:12px}.cover .meta b{color:#f3f1ea;text-transform:uppercase;font-size:10px;letter-spacing:.12em;margin-right:4px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:4px;padding:26px 30px;margin:0 0 18px}
+h2{font-size:12px;letter-spacing:.14em;text-transform:uppercase;margin:4px 0 16px;padding-bottom:10px;border-bottom:1px solid var(--ink);color:var(--ink)}
 h3{font-size:17px;margin:4px 0 12px}
 p{margin:0 0 12px}ul,ol{margin:0 0 12px;padding-left:22px}li{margin:3px 0}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;background:#eef1f5;border-radius:4px;padding:1px 5px;overflow-wrap:anywhere}
@@ -414,14 +414,14 @@ table{width:100%;border-collapse:collapse;margin:8px 0 16px;font-size:13px}th,td
 .stat{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#fafbfc}.stat .n{font-size:24px;font-weight:750;line-height:1.1}.stat .l{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-top:4px}
 .badge{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.04em;padding:2px 8px;border-radius:999px;border:1px solid transparent;white-space:nowrap}
 .b-critical{background:#fef3f2;color:var(--critical);border-color:#fecdca}.b-high{background:#fff4ed;color:var(--high);border-color:#f9dbaf}.b-medium{background:#fffaeb;color:var(--medium);border-color:#fedf89}.b-low{background:#eff8ff;color:var(--low);border-color:#b2ddff}.b-info{background:#f2f4f7;color:var(--info);border-color:#e4e7ec}.b-confirmed{background:#ecfdf3;color:var(--ok);border-color:#abefc6}.b-potential{background:#fffaeb;color:var(--medium);border-color:#fedf89}.b-inconclusive{background:#f4f3ff;color:var(--pending);border-color:#d9d6fe}.b-falsified{background:#fef3f2;color:var(--danger);border-color:#fecdca}.b-pending{background:#f2f4f7;color:var(--info);border-color:#e4e7ec}.b-neutral{background:#f2f4f7;color:#344054;border-color:#e4e7ec}
-.finding{border:1px solid var(--line);border-radius:12px;margin:0 0 22px;overflow:hidden}.finding-head{padding:16px 20px;background:#f9fafb;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}.finding-head h3{margin:0}.finding-body{padding:18px 20px}
+.finding{border:1px solid var(--line);border-radius:4px;margin:0 0 20px;overflow:hidden}.finding-head{padding:16px 20px;background:#f9fafb;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}.finding-head h3{margin:0}.finding-body{padding:18px 20px}
 .kv{display:grid;grid-template-columns:170px 1fr;gap:6px 14px;margin:0 0 14px;font-size:13px}.kv dt{color:var(--muted)}.kv dd{margin:0}
 .label{font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:700;margin:16px 0 6px}
-.note{background:#f0fdfa;border-left:3px solid var(--accent);padding:10px 14px;border-radius:6px;margin:10px 0 16px;font-size:13px;color:#134e4a}
+.note{background:#f7f9ec;border-left:3px solid #6b8f00;padding:10px 14px;border-radius:3px;margin:10px 0 16px;font-size:13px;color:#2f3a12}
 .evidence{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:0 0 12px;background:#fff}.evidence .et{font-weight:650;font-size:13px;margin-bottom:4px}
 img.shot{max-width:100%;border:1px solid var(--line);border-radius:8px;margin:8px 0}
 .small{font-size:12px;color:var(--muted)}.muted{color:var(--muted)}
-footer{text-align:center;color:var(--muted);font-size:12px;margin-top:28px}
+footer{text-align:left;color:var(--muted);font-size:11px;letter-spacing:.08em;text-transform:uppercase;margin-top:28px;border-top:1px solid var(--line);padding-top:14px}
 @media print{body{background:#fff}.wrap{padding:0;max-width:none}.card,.finding{break-inside:avoid;border-color:#ccc}.cover{border-radius:0}}
 `;
 
@@ -560,6 +560,41 @@ export function renderJson(m: ReportModel): string {
   return JSON.stringify(copy, null, 2);
 }
 
+export function renderSarif(m: ReportModel): string {
+  const levelFor = (sev: string): 'error' | 'warning' | 'note' => (sev === 'critical' || sev === 'high' ? 'error' : sev === 'medium' ? 'warning' : 'note');
+  const rulesMap = new Map<string, Record<string, unknown>>();
+  for (const f of m.findings) {
+    if (!rulesMap.has(f.category)) {
+      rulesMap.set(f.category, {
+        id: f.category,
+        name: f.category.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+        shortDescription: { text: `DRIFT finding category: ${f.category}` },
+        defaultConfiguration: { level: 'warning' },
+        properties: { tags: ['security', f.category] },
+      });
+    }
+  }
+  const results = m.findings.map((f) => ({
+    ruleId: f.category,
+    ruleIndex: [...rulesMap.keys()].indexOf(f.category),
+    level: levelFor(f.severity),
+    message: { text: `${f.title} — ${f.verificationStatus.toUpperCase()} (${f.confidence} confidence). ${f.description.slice(0, 600)}` },
+    locations: [{ physicalLocation: { artifactLocation: { uri: (() => { try { const u = new URL(f.endpoint); return u.pathname || '/'; } catch { return f.endpoint || '/'; } })() } }, logicalLocations: [{ fullyQualifiedName: f.endpoint, kind: 'url' }] }],
+    partialFingerprints: { driftFingerprint: f.fingerprint },
+    properties: {
+      findingId: f.id, verificationStatus: f.verificationStatus, severity: f.severity, confidence: f.confidence, triageStatus: f.status, retestState: f.retestState,
+      category: f.category, method: f.method, endpoint: f.endpoint, parameter: f.parameter || undefined, cvssScore: f.cvssScore ?? undefined, cvssVector: f.cvssVector || undefined,
+      verifiedAt: f.verifiedAt || undefined, evidenceCount: f.evidence.length, duplicateOf: f.duplicateOf || undefined, remediation: f.remediation || undefined,
+    },
+  }));
+  return JSON.stringify({
+    $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
+    version: '2.1.0',
+    runs: [{ tool: { driver: { name: 'DRIFT', version: m.platform.version, informationUri: 'https://github.com/pistotester1/drift', rules: [...rulesMap.values()] } }, automatedReportingDetails: undefined, results }],
+    properties: { generatedAt: m.generatedAt, project: m.project.name, taskId: m.task?.id ?? null, title: m.title, verificationSummary: m.summary.byVerification, falsifiedCandidatesExcluded: m.falsified.length, note: 'Falsified candidates are excluded from SARIF results; see the DRIFT HTML/JSON report appendix.' },
+  }, null, 2);
+}
+
 // ---------------------------------------------------------------------------
 // Service
 // ---------------------------------------------------------------------------
@@ -567,7 +602,7 @@ export function renderJson(m: ReportModel): string {
 export class ReportService {
   constructor(private readonly deps: ReportServiceDeps) {}
 
-  async generate(input: { projectId: string; taskId?: string | null; title?: string; formats?: ('markdown' | 'html' | 'json')[]; actor?: string }): Promise<Report[]> {
+  async generate(input: { projectId: string; taskId?: string | null; title?: string; formats?: ('markdown' | 'html' | 'json' | 'sarif')[]; actor?: string }): Promise<Report[]> {
     let project = this.deps.projects.get(input.projectId);
     if (!project) {
       const resolved = this.deps.projects.resolve(input.projectId);
@@ -599,9 +634,10 @@ export class ReportService {
       let content: string;
       if (format === 'markdown') content = renderMarkdown(model);
       else if (format === 'html') content = renderHtml(model);
+      else if (format === 'sarif') content = renderSarif(model);
       else content = renderJson(model);
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const ext = format === 'markdown' ? 'md' : format === 'html' ? 'html' : 'json';
+      const ext = format === 'markdown' ? 'md' : format === 'html' ? 'html' : format === 'sarif' ? 'sarif' : 'json';
       const fileName = `${stamp}_${slugify(title)}_${newId('x').slice(2, 8)}.${ext}`;
       const filePath = path.join(this.deps.paths.reportsDir, fileName);
       fs.writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o600 });
@@ -619,7 +655,7 @@ export class ReportService {
     if (!task || task.kind !== 'assessment') return [];
     const project = this.deps.projects.get(task.projectId);
     if (!project) return [];
-    return this.generate({ projectId: project.id, taskId: task.id, title: `${project.name} — ${task.title}`, formats: ['markdown', 'html', 'json'], actor: 'system' });
+    return this.generate({ projectId: project.id, taskId: task.id, title: `${project.name} — ${task.title}`, formats: ['markdown', 'html', 'json', 'sarif'], actor: 'system' });
   }
 
   read(reportId: string): { report: Report; filePath: string; content: string } {

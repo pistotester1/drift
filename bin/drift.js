@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// ProofHound CLI launcher. Node prints the SQLite ExperimentalWarning before the
+// DRIFT CLI launcher. Node prints the SQLite ExperimentalWarning before the
 // 'warning' event in some versions, so filter it at emitWarning as well.
 const originalEmitWarning = process.emitWarning.bind(process);
 process.emitWarning = function patchedEmitWarning(warning, ...args) {
@@ -16,6 +16,6 @@ process.on('warning', (warning) => {
 import('../dist/src/cli/index.js')
   .then((mod) => mod.runCli(process.argv))
   .catch((err) => {
-    console.error('ProofHound failed to start:', err && err.stack ? err.stack : String(err));
+    console.error('DRIFT failed to start:', err && err.stack ? err.stack : String(err));
     process.exitCode = 1;
   });

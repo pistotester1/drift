@@ -369,7 +369,28 @@ export class TaskRepo {
   }
 
   setAgentAuth(id: string, tokenHash: string | null, role: string): void {
-    this.db.run(`UPDATE tasks SET agent_token_hash = ?, agent_role = ?, updated_at = ? WHERE id = ?`, tokenHash, role, nowIso(), id);
+    this.db.transaction(() => {
+      const ts = nowIso();
+      this.db.run(`UPDATE agent_sessions SET revoked_at = ? WHERE task_id = ? AND revoked_at IS NULL`, ts, id);
+      this.db.run(`UPDATE tasks SET agent_token_hash = ?, agent_role = ?, updated_at = ? WHERE id = ?`, tokenHash, role, ts, id);
+      if (tokenHash) this.db.run(`INSERT INTO agent_sessions(id, task_id, role, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)`, newId('ags'), id, role, role, tokenHash, ts);
+    });
+  }
+
+  /** Add an auxiliary agent token (specialist subagent) without disturbing the primary lead/verifier token. */
+  createAgentSession(taskId: string, role: string, tokenHash: string, name = ''): string {
+    const id = newId('ags');
+    this.db.run(`INSERT INTO agent_sessions(id, task_id, role, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)`, id, taskId, role, name, tokenHash, nowIso());
+    return id;
+  }
+
+  revokeAgentSession(sessionId: string): void {
+    this.db.run(`UPDATE agent_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, nowIso(), sessionId);
+  }
+
+  getAgentSessionByHash(taskId: string, tokenHash: string): { id: string; taskId: string; role: string; name: string } | undefined {
+    const r = this.db.get<{ id: string; task_id: string; role: string; name: string }>(`SELECT id, task_id, role, name FROM agent_sessions WHERE task_id = ? AND token_hash = ? AND revoked_at IS NULL`, taskId, tokenHash);
+    return r ? { id: r.id, taskId: r.task_id, role: r.role, name: r.name } : undefined;
   }
 
   delete(id: string): void {

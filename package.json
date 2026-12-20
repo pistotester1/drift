@@ -1,11 +1,10 @@
 {
-  "name": "proofhound",
-  "version": "1.0.0",
-  "description": "ProofHound \u2014 AI-powered penetration testing and bug hunting platform with independent verification",
+  "name": "drift-security",
+  "version": "2.0.0",
+  "description": "DRIFT \u2014 unified AI-powered penetration testing and bug hunting platform with independent verification",
   "type": "module",
   "bin": {
-    "proofhound": "bin/proofhound.js",
-    "ph": "bin/proofhound.js"
+    "drift": "bin/drift.js"
   },
   "engines": {
     "node": ">=22.19.0"
@@ -15,10 +14,10 @@
     "build:server": "tsc -p tsconfig.json",
     "build:web": "vite build --config web/vite.config.ts",
     "dev:web": "vite --config web/vite.config.ts",
-    "start": "node bin/proofhound.js serve",
+    "start": "node bin/drift.js serve",
     "test": "npm run build && node --test --test-concurrency=1 dist/tests/*.test.js",
     "test:unit": "npm run build:server && node --test --test-concurrency=1 dist/tests/unit-*.test.js",
-    "test:core": "npm run build && node --test --test-concurrency=1 dist/tests/unit-*.test.js dist/tests/api.test.js dist/tests/gateway.test.js dist/tests/browser-tools.test.js dist/tests/e2e-agents.test.js dist/tests/e2e-lifecycle.test.js dist/tests/cli.test.js",
+    "test:core": "npm run build && node --test --test-concurrency=1 dist/tests/unit-*.test.js dist/tests/api.test.js dist/tests/gateway.test.js dist/tests/browser-tools.test.js dist/tests/e2e-agents.test.js dist/tests/e2e-lifecycle.test.js dist/tests/cli.test.js dist/tests/v2-capabilities.test.js",
     "test:dashboard": "npm run build && node --test --test-concurrency=1 dist/tests/dashboard.test.js",
     "test:wine": "node --test --test-concurrency=1 dist/tests/windows-wine.test.js",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit"
@@ -28,7 +27,8 @@
     "commander": "^14.0.2",
     "picocolors": "^1.1.1",
     "playwright-core": "^1.57.0",
-    "typebox": "^1.0.0"
+    "typebox": "^1.0.0",
+    "yaml": "^2.9.0"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",
@@ -46,11 +46,29 @@
     "dist/src",
     "src/agent",
     "web/dist",
+    "skills",
     "docs",
     "scripts",
     "README.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"
   ],
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "keywords": [
+    "security",
+    "penetration-testing",
+    "bug-bounty",
+    "ai-agents",
+    "verification",
+    "sarif",
+    "pi"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/pistotester1/drift.git"
+  },
+  "homepage": "https://github.com/pistotester1/drift#readme",
+  "bugs": {
+    "url": "https://github.com/pistotester1/drift/issues"
+  }
 }

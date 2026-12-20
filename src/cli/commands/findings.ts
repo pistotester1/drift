@@ -40,7 +40,7 @@ function evidencePreview(e: FindingEvidence, full: boolean): string {
   const lines: string[] = [];
   lines.push(`${pc.bold(e.kind.toUpperCase())} — ${e.title} ${pc.dim(e.id)}${e.trafficId ? pc.dim('  traffic ' + e.trafficId) : ''}${e.artifactId ? pc.dim('  artifact ' + e.artifactId) : ''}`);
   if (e.kind === 'screenshot' && e.artifactId) {
-    lines.push(pc.dim(`  Screenshot stored as ${e.artifactId} (view in dashboard or: proofhound findings evidence ${e.findingId} ${e.id} --out shot.png)`));
+    lines.push(pc.dim(`  Screenshot stored as ${e.artifactId} (view in dashboard or: drift findings evidence ${e.findingId} ${e.id} --out shot.png)`));
     return lines.join('\n');
   }
   if (e.contentText) {
@@ -92,8 +92,8 @@ export async function findingsShow(client: ApiClient, id: string, opts: CliOptio
     }
     process.stdout.write('\n');
   }
-  process.stdout.write(pc.dim(`  Retest: proofhound findings retest ${f.id}   Update: proofhound findings update ${f.id} --status triaged\n`));
-  if (v?.verdict === 'confirmed' || v?.verdict === 'potential') process.stdout.write(pc.dim(`  Report: proofhound reports create --project ${f.projectId} --task ${f.taskId}\n`));
+  process.stdout.write(pc.dim(`  Retest: drift findings retest ${f.id}   Update: drift findings update ${f.id} --status triaged\n`));
+  if (v?.verdict === 'confirmed' || v?.verdict === 'potential') process.stdout.write(pc.dim(`  Report: drift reports create --project ${f.projectId} --task ${f.taskId}\n`));
   process.stdout.write('\n');
 }
 
@@ -110,8 +110,8 @@ export async function findingsRetest(client: ApiClient, id: string, opts: CliOpt
   }
   process.stdout.write(`${pc.green('Retest requested')}: ${res.retest.id} (attempt ${res.retest.attempt}) for finding ${res.retest.findingId}\n`);
   process.stdout.write(`  Task: ${res.task.id} — status: ${statusColor(res.task.status)}${res.task.error ? pc.red(' — ' + res.task.error) : ''}\n`);
-  if (res.task.status === 'queued') process.stdout.write(`  Start it with: proofhound tasks start ${res.task.id}\n`);
-  else if (res.task.status === 'running') process.stdout.write(`  Monitor it from the terminal: proofhound tasks watch ${res.task.id}\n  (or pause/resume/stop: proofhound tasks pause|resume|stop|watch ${res.task.id})\n`);
+  if (res.task.status === 'queued') process.stdout.write(`  Start it with: drift tasks start ${res.task.id}\n`);
+  else if (res.task.status === 'running') process.stdout.write(`  Monitor it from the terminal: drift tasks watch ${res.task.id}\n  (or pause/resume/stop: drift tasks pause|resume|stop|watch ${res.task.id})\n`);
 }
 
 export async function findingsUpdate(client: ApiClient, id: string, opts: CliOptions & { status?: string; verification?: string; confidence?: string; severity?: string; duplicateOf?: string; note?: string; remediation?: string; impact?: string; description?: string }): Promise<void> {
@@ -183,3 +183,21 @@ export async function findingsEvidence(client: ApiClient, findingId: string, evi
 }
 
 export { timeAgo, Finding };
+
+export async function findingsIntegrity(client: ApiClient, id: string, opts: CliOptions): Promise<void> {
+  const res = await client.get<{ findingId: string; ok: boolean; noEvidence: boolean; digest: string; checkedAt: string; items: Array<{ id: string; kind: string; title: string; ok: boolean; expectedSha256: string; actualSha256: string; detail: string }> }>(`/api/findings/${encodeURIComponent(id)}/evidence-integrity`);
+  if (opts.json) {
+    printJson(res);
+    if (!res.ok) process.exitCode = 1;
+    return;
+  }
+  process.stdout.write(`\n${res.ok ? pc.green('✔ Evidence integrity verified') : pc.red('✘ Evidence integrity check failed')} for ${res.findingId} — ${res.checkedAt}\n`);
+  process.stdout.write(`  Digest: ${res.digest}\n\n`);
+  for (const item of res.items) {
+    process.stdout.write(`  ${item.ok ? pc.green('✔') : pc.red('✘')} [${item.kind}] ${item.title} ${pc.dim(item.id)}\n      ${pc.dim(item.detail)}\n`);
+    if (!item.ok) process.stdout.write(`      ${pc.dim('expected')} ${item.expectedSha256}${item.actualSha256 ? `\n      ${pc.dim('actual  ')} ${item.actualSha256}` : ''}\n`);
+  }
+  if (!res.items.length) process.stdout.write('  No evidence items attached to this finding.\n');
+  process.stdout.write('\n');
+  if (!res.ok) process.exitCode = 1;
+}

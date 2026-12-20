@@ -6,12 +6,12 @@ import { defaultDataDir, isLoopback, packageRoot, runtimePaths, webDistDir, piCl
 import { browserCandidates } from '../src/server/tools/browser.js';
 
 test('platform: data directory resolution for Windows, macOS and Linux environments', () => {
-  assert.equal(defaultDataDir({ PROOFHOUND_HOME: '/custom/ph' }, 'linux', '/home/u'), path.resolve('/custom/ph'));
-  assert.equal(defaultDataDir({ LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local' }, 'win32', 'C:\\Users\\alice'), path.join('C:\\Users\\alice\\AppData\\Local', 'ProofHound'));
-  assert.equal(defaultDataDir({ LOCALAPPDATA: '', USERPROFILE: 'C:\\Users\\bob' }, 'win32', 'C:\\Users\\bob'), path.join('C:\\Users\\bob', 'AppData', 'Local', 'ProofHound'));
-  assert.equal(defaultDataDir({ XDG_DATA_HOME: '/x/data' }, 'linux', '/home/u'), path.join('/x/data', 'proofhound'));
-  assert.equal(defaultDataDir({}, 'linux', '/home/u'), path.join('/home/u', '.local', 'share', 'proofhound'));
-  assert.equal(defaultDataDir({}, 'darwin', '/Users/u'), path.join('/Users/u', 'Library', 'Application Support', 'ProofHound'));
+  assert.equal(defaultDataDir({ DRIFT_HOME: '/custom/ph' }, 'linux', '/home/u'), path.resolve('/custom/ph'));
+  assert.equal(defaultDataDir({ LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local' }, 'win32', 'C:\\Users\\alice'), path.join('C:\\Users\\alice\\AppData\\Local', 'DRIFT'));
+  assert.equal(defaultDataDir({ LOCALAPPDATA: '', USERPROFILE: 'C:\\Users\\bob' }, 'win32', 'C:\\Users\\bob'), path.join('C:\\Users\\bob', 'AppData', 'Local', 'DRIFT'));
+  assert.equal(defaultDataDir({ XDG_DATA_HOME: '/x/data' }, 'linux', '/home/u'), path.join('/x/data', 'drift'));
+  assert.equal(defaultDataDir({}, 'linux', '/home/u'), path.join('/home/u', '.local', 'share', 'drift'));
+  assert.equal(defaultDataDir({}, 'darwin', '/Users/u'), path.join('/Users/u', 'Library', 'Application Support', 'DRIFT'));
   const paths = runtimePaths('/data/ph');
   for (const key of ['dbFile', 'masterKeyFile', 'apiTokenFile', 'pidFile', 'serverInfoFile'] as const) {
     assert.ok(paths[key].startsWith(path.resolve('/data/ph')), `${key} stays inside data dir`);
@@ -26,7 +26,7 @@ test('platform: loopback detection and browser discovery on Linux, Windows and m
   const win = browserCandidates({ LOCALAPPDATA: 'C:\\Users\\u\\AppData\\Local', PROGRAMFILES: 'C:\\Program Files', 'PROGRAMFILES(X86)': 'C:\\Program Files (x86)' }, 'win32');
   assert.ok(win.some((p) => p.includes('Google') && p.endsWith('chrome.exe')));
   assert.ok(win.some((p) => p.includes('Microsoft') && p.endsWith('msedge.exe')));
-  const custom = browserCandidates({ PROOFHOUND_BROWSER_PATH: '/custom/chrome' }, 'linux');
+  const custom = browserCandidates({ DRIFT_BROWSER_PATH: '/custom/chrome' }, 'linux');
   assert.equal(custom[0], '/custom/chrome');
   assert.ok(custom.some((p) => p === '/usr/bin/chromium' || p.includes('chromium') || p.includes('chrome')));
   const mac = browserCandidates({}, 'darwin');

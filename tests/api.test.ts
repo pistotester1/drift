@@ -57,21 +57,21 @@ test('auth: health public, API requires bearer/cookie, host header guard blocks 
   assert.ok(String(index.headers.get('content-security-policy')).includes("default-src 'self'"));
   assert.equal(index.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(index.headers.get('x-frame-options'), 'DENY');
-  assert.ok(String(index.headers.get('set-cookie')).includes('ph_session='));
+  assert.ok(String(index.headers.get('set-cookie')).includes('drift_session='));
 });
 
 test('auth: cookie session works with CSRF + Origin checks; login endpoint rejects bad tokens', async () => {
   const root = await t.request('GET', '/', undefined, { token: null, raw: true });
   const cookie = String(root.headers.get('set-cookie')).split(';')[0];
-  assert.ok(cookie.startsWith('ph_session='));
+  assert.ok(cookie.startsWith('drift_session='));
   const session = await t.request('GET', '/api/auth/session', undefined, { token: null, headers: { cookie } });
   assert.equal(session.status, 200);
   assert.equal(session.data.method, 'cookie');
   const noCsrf = await t.request('POST', '/api/projects', { name: 'CSRF test' }, { token: null, headers: { cookie } });
   assert.equal(noCsrf.status, 403);
-  const badOrigin = await t.request('POST', '/api/projects', { name: 'CSRF test' }, { token: null, headers: { cookie, 'x-requested-with': 'ProofHound', origin: 'http://evil.example' } });
+  const badOrigin = await t.request('POST', '/api/projects', { name: 'CSRF test' }, { token: null, headers: { cookie, 'x-requested-with': 'DRIFT', origin: 'http://evil.example' } });
   assert.equal(badOrigin.status, 403);
-  const ok = await t.request('POST', '/api/projects', { name: 'Cookie-created project' }, { token: null, headers: { cookie, 'x-requested-with': 'ProofHound', origin: t.baseUrl } });
+  const ok = await t.request('POST', '/api/projects', { name: 'Cookie-created project' }, { token: null, headers: { cookie, 'x-requested-with': 'DRIFT', origin: t.baseUrl } });
   assert.equal(ok.status, 201);
   assert.equal(ok.data.name, 'Cookie-created project');
   const badLogin = await t.request('POST', '/api/auth/login', { token: 'nope' }, { token: null });
@@ -103,7 +103,7 @@ test('providers: TokenRouter default, encrypted keys, no secret leakage, test + 
   const audit = await t.request('GET', '/api/audit?limit=200');
   assert.ok(!audit.text.includes(SECRET));
   // Encrypted at rest: raw DB and WAL files must not contain the plaintext.
-  for (const f of ['proofhound.db', 'proofhound.db-wal']) {
+  for (const f of ['drift.db', 'drift.db-wal']) {
     const p = path.join(t.dataDir, f);
     if (fs.existsSync(p)) assert.equal(fs.readFileSync(p).includes(Buffer.from(SECRET)), false, `${f} contains plaintext key`);
   }
@@ -222,9 +222,9 @@ test('projects, scopes, task lifecycle validation, queued edit, cancel/restart/d
 });
 
 test('security: internal gateway auth, traversal, unknown IDs, dashboard shape, report content CSP', async () => {
-  const noToken = await t.request('POST', '/internal/agent/tools/proofhound_scope', { taskId: 'tsk_x', role: 'assessment', toolName: 'proofhound_scope', args: {} }, { token: null });
+  const noToken = await t.request('POST', '/internal/agent/tools/drift_scope', { taskId: 'tsk_x', role: 'assessment', toolName: 'drift_scope', args: {} }, { token: null });
   assert.equal(noToken.status, 401);
-  const badAgent = await t.request('POST', '/internal/agent/tools/proofhound_scope', { taskId: 'tsk_x', role: 'assessment', toolName: 'proofhound_scope', args: {} }, { token: null, headers: { 'x-agent-token': 'bogus' } });
+  const badAgent = await t.request('POST', '/internal/agent/tools/drift_scope', { taskId: 'tsk_x', role: 'assessment', toolName: 'drift_scope', args: {} }, { token: null, headers: { 'x-agent-token': 'bogus' } });
   assert.equal(badAgent.status, 200);
   assert.equal(badAgent.data.ok, false);
   // Path traversal attempts never return secrets or files outside web/dist.
@@ -240,14 +240,14 @@ test('security: internal gateway auth, traversal, unknown IDs, dashboard shape, 
   // Create project for an empty report and inspect HTML CSP + content-disposition
   const proj = await t.api('POST', '/api/projects', { name: 'Report Project' });
   const reports = await t.api('POST', '/api/reports', { projectId: proj.id, formats: 'all' });
-  assert.equal(reports.length, 3);
+  assert.equal(reports.length, 4);
   const html = reports.find((r: any) => r.format === 'html');
   const content = await t.request('GET', `/api/reports/${html.id}/content?inline=1`, undefined, { raw: true });
   assert.equal(content.status, 200);
   assert.ok(content.headers.get('content-type')?.includes('text/html'));
   assert.ok(content.headers.get('content-security-policy')?.includes("default-src 'none'"));
   assert.ok(content.headers.get('content-security-policy')?.includes('img-src data:'));
-  assert.ok(content.data.includes('ProofHound'));
+  assert.ok(content.data.includes('DRIFT'));
   assert.ok(content.data.includes('No non-falsified findings were recorded'));
   const download = await t.request('GET', `/api/reports/${html.id}/content`, undefined, { raw: true });
   assert.ok(String(download.headers.get('content-disposition')).startsWith('attachment'));

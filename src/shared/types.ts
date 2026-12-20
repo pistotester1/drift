@@ -3,7 +3,7 @@
  * No Node-only imports here: this file is bundled into the browser app.
  */
 
-export const VERSION = '1.0.0';
+export const VERSION = '2.0.0';
 
 export const TASK_STATUSES = [
   'queued',
@@ -399,7 +399,7 @@ export interface Report {
   taskId: string | null;
   taskTitle?: string;
   title: string;
-  format: 'markdown' | 'html' | 'json';
+  format: 'markdown' | 'html' | 'json' | 'sarif';
   sha256: string;
   findingCount: number;
   createdAt: string;
@@ -413,6 +413,65 @@ export interface AuditEntry {
   entityType: string;
   entityId: string;
   detail: Record<string, unknown> | null;
+}
+
+export interface KnowledgeEntry {
+  id: string;
+  projectId: string;
+  taskId: string | null;
+  category: string;
+  key: string;
+  title: string;
+  content: string;
+  tags: string[];
+  confidence: 'high' | 'medium' | 'low';
+  source: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Asset {
+  id: string;
+  projectId: string;
+  type: string;
+  value: string;
+  normalized: string;
+  name: string;
+  source: string;
+  metadata: Record<string, unknown>;
+  firstTaskId: string | null;
+  lastTaskId: string | null;
+  firstSeen: string;
+  lastSeen: string;
+}
+
+export type PlanStatus = 'pending' | 'in_progress' | 'done' | 'skipped';
+export interface PlanItem {
+  id: string;
+  taskId: string;
+  phase: string;
+  title: string;
+  status: PlanStatus;
+  priority: number;
+  notes: string;
+  position: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WebhookPublic {
+  id: string;
+  name: string;
+  url: string;
+  events: string[];
+  enabled: boolean;
+  hasSecret: boolean;
+  secretHint: string;
+  lastStatus: number | null;
+  lastMessage: string;
+  lastTriggeredAt: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface DashboardSummary {
@@ -430,6 +489,10 @@ export interface DashboardSummary {
   recentFindings: Finding[];
   providers: { total: number; configured: number };
   reports: number;
+  assetsTotal?: number;
+  knowledgeTotal?: number;
+  webhooks?: number;
+  verifiedCount?: number;
 }
 
 export interface CreateTaskInput {

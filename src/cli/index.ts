@@ -6,10 +6,11 @@ import { runDoctor, runLogs, runRestart, runServe, runStart, runStatus, runStop 
 import { providersAdd, providersDefault, providersDelete, providersList, providersModels, providersSetKey, providersShow, providersTest, providersUpdate } from './commands/providers.js';
 import { projectsCreate, projectsDelete, projectsList, projectsShow, projectsUpdate, scopesAdd, scopesList, scopesRemove } from './commands/projects.js';
 import { tasksAction, tasksCreate, tasksDelete, tasksList, tasksLogs, tasksRestart, tasksShow, tasksWatch } from './commands/tasks.js';
-import { findingsDelete, findingsEvidence, findingsList, findingsRetest, findingsShow, findingsUpdate } from './commands/findings.js';
+import { findingsDelete, findingsEvidence, findingsIntegrity, findingsList, findingsRetest, findingsShow, findingsUpdate } from './commands/findings.js';
 import { approvalsDecide, approvalsList, auditList, reportsCreate, reportsDelete, reportsDownload, reportsList, reportsShow, retestsAction, retestsList, retestsShow } from './commands/misc.js';
 import { runRepl } from './repl.js';
 import { settingsSet, settingsShow } from './commands/settings.js';
+import { assetsDelete, assetsList, assetsSummary, catalogView, integrationsAdd, integrationsDelete, integrationsList, integrationsTest, integrationsToggle, integrationsUpdate, knowledgeAdd, knowledgeDelete, knowledgeList, knowledgeUpdate, planAdd, planDelete, planShow, planUpdate, systemHealth } from './commands/ops.js';
 
 function collect(value: string, previous: string[]): string[] {
   return [...(previous ?? []), value];
@@ -49,20 +50,20 @@ function handleError(err: unknown): void {
 export function buildProgram(): Command {
   const program = new Command();
   program
-    .name('proofhound')
-    .description('ProofHound — AI-powered penetration testing & bug hunting platform with independent verification\nTerminal control center for tasks, findings, retests, reports, providers and settings. Shares one server/database with the web dashboard.')
+    .name('drift')
+    .description('DRIFT — AI-powered penetration testing & bug hunting platform with independent verification\nTerminal control center for tasks, findings, retests, reports, providers and settings. Shares one server/database with the web dashboard.')
     .version(VERSION, '-v, --version', 'print version')
-    .option('--url <url>', 'ProofHound server URL (default: http://127.0.0.1:4310 or PROOFHOUND_URL)')
-    .option('--data-dir <dir>', 'Data directory (default: platform data dir or PROOFHOUND_HOME)')
-    .option('--port <port>', 'Server TCP port (default 4310, or PROOFHOUND_PORT)')
+    .option('--url <url>', 'DRIFT server URL (default: http://127.0.0.1:4310 or DRIFT_URL)')
+    .option('--data-dir <dir>', 'Data directory (default: platform data dir or DRIFT_HOME)')
+    .option('--port <port>', 'Server TCP port (default 4310, or DRIFT_PORT)')
     .option('--host <host>', 'Server bind address (default 127.0.0.1)')
     .option('--json', 'Output machine-readable JSON (where supported)')
-    .addHelpText('after', `\nExamples:\n  proofhound start\n  proofhound doctor\n  proofhound providers list\n  proofhound providers set-key prv_xxx\n  proofhound projects create "Client Lab" --client "Acme"\n  proofhound tasks create --project prj_xxx --title "Web lab" --target http://127.0.0.1:3000 --authorized --authorization-note "Owned lab" --start\n  proofhound tasks watch tsk_xxx\n  proofhound findings list --verification confirmed\n  proofhound findings retest fnd_xxx\n  proofhound approvals list\n  proofhound reports create --task tsk_xxx --format all\n  proofhound repl\n\nMost commands auto-start the background server if it is not running. Global options\n(--url, --data-dir, --json) may be placed before or after the subcommand.\n`);
+    .addHelpText('after', `\nExamples:\n  drift start\n  drift doctor\n  drift providers list\n  drift providers set-key prv_xxx\n  drift projects create "Client Lab" --client "Acme"\n  drift tasks create --project prj_xxx --title "Web lab" --target http://127.0.0.1:3000 --authorized --authorization-note "Owned lab" --start\n  drift tasks watch tsk_xxx\n  drift findings list --verification confirmed\n  drift findings retest fnd_xxx\n  drift approvals list\n  drift reports create --task tsk_xxx --format all\n  drift repl\n\nMost commands auto-start the background server if it is not running. Global options\n(--url, --data-dir, --json) may be placed before or after the subcommand.\n`);
 
   // ---------------- Server lifecycle ----------------
   program
     .command('serve')
-    .description('Run the ProofHound server + dashboard in the foreground (use --host 0.0.0.0 / --port before or after the command)')
+    .description('Run the DRIFT server + dashboard in the foreground (use --host 0.0.0.0 / --port before or after the command)')
     .option('--quiet', 'Suppress the startup banner')
     .action(
       action(async (opts, cmd) => {
@@ -73,7 +74,7 @@ export function buildProgram(): Command {
 
   program
     .command('start')
-    .description('Start the ProofHound server in the background (detached, cross-platform)')
+    .description('Start the DRIFT server in the background (detached, cross-platform)')
     .action(
       action(async (_opts, cmd) => {
         await runStart(globals(cmd));
@@ -82,7 +83,7 @@ export function buildProgram(): Command {
 
   program
     .command('stop')
-    .description('Gracefully stop the running ProofHound server (active tasks are paused and checkpointed)')
+    .description('Gracefully stop the running DRIFT server (active tasks are paused and checkpointed)')
     .action(action(async (_opts, cmd) => runStop(globals(cmd))));
 
   program
@@ -442,6 +443,10 @@ export function buildProgram(): Command {
       }),
     );
   findings
+    .command('integrity <id>')
+    .description('Verify SHA-256 integrity of every evidence item on a finding (traffic, artifacts, notes)')
+    .action(action(async (id, _o, cmd) => findingsIntegrity(await getClient(globals(cmd)), id, globals(cmd))));
+  findings
     .command('delete <id>')
     .description('Delete a finding (not allowed with an active retest)')
     .option('-y, --yes', 'Skip confirmation')
@@ -527,7 +532,7 @@ export function buildProgram(): Command {
     );
 
   // ---------------- Reports ----------------
-  const reports = program.command('reports').description('Generate and export professional Markdown/HTML/JSON reports (never auto-submitted)');
+  const reports = program.command('reports').description('Generate and export professional Markdown/HTML/JSON/SARIF reports (never auto-submitted)');
   reports
     .command('list')
     .description('List generated reports')
@@ -546,7 +551,7 @@ export function buildProgram(): Command {
     .option('--project <id>')
     .option('--task <id>')
     .option('--title <title>')
-    .option('--format <formats>', 'markdown,md,html,json or all (comma-separated)', 'all')
+    .option('--format <formats>', 'markdown,md,html,json,sarif or all (comma-separated)', 'all')
     .action(
       action(async (opts, cmd) => {
         const g = globals(cmd);
@@ -577,6 +582,43 @@ export function buildProgram(): Command {
         await reportsDelete(await getClient(g), id, { ...g, yes: opts.yes });
       }),
     );
+
+  // ---------------- Assets / knowledge / plan ----------------
+  const assetsCmd = program.command('assets').description('Inspect the automatically discovered project attack-surface graph');
+  assetsCmd.command('summary').description('Asset counts by type').option('--project <id>').action(action(async (opts, cmd) => { const g = globals(cmd); await assetsSummary(await getClient(g), { ...g, project: opts.project }); }));
+  assetsCmd.command('list').description('List assets (domains, IPs, endpoints, services, technologies, parameters, certificates)').option('--project <id>').option('--type <type>').option('--search <text>').option('--limit <n>').action(action(async (opts, cmd) => { const g = globals(cmd); await assetsList(await getClient(g), { ...g, project: opts.project, type: opts.type, search: opts.search, limit: intOpt(opts.limit) }); }));
+  assetsCmd.command('remove <id>').description('Remove an asset from the project graph').action(action(async (id, _o, cmd) => assetsDelete(await getClient(globals(cmd)), id, globals(cmd))));
+
+  const knowledgeCmd = program.command('knowledge').description('Inspect or add durable project knowledge (agent memory)');
+  knowledgeCmd.command('list').description('List knowledge entries').option('--project <id>').option('--task <id>').option('--category <category>').option('--search <text>').option('--limit <n>').action(action(async (opts, cmd) => { const g = globals(cmd); await knowledgeList(await getClient(g), { ...g, project: opts.project, task: opts.task, category: opts.category, search: opts.search, limit: intOpt(opts.limit) }); }));
+  knowledgeCmd.command('add').description('Add a knowledge entry').requiredOption('--project <id>').requiredOption('--title <title>').requiredOption('--content <text>').option('--category <category>', 'category', 'note').option('--key <key>').option('--confidence <c>').option('--tags <a,b>').action(action(async (opts, cmd) => { const g = globals(cmd); await knowledgeAdd(await getClient(g), { ...g, project: opts.project, title: opts.title, content: opts.content, category: opts.category, key: opts.key, confidence: opts.confidence, tags: opts.tags }); }));
+  knowledgeCmd.command('update <id>').description('Update a knowledge entry title/content/category/tags/confidence').option('--category <category>').option('--title <title>').option('--content <text>').option('--tags <a,b>').option('--confidence <c>').action(action(async (id, opts, cmd) => { const g = globals(cmd); await knowledgeUpdate(await getClient(g), id, { ...g, category: opts.category, title: opts.title, content: opts.content, tags: opts.tags, confidence: opts.confidence }); }));
+  knowledgeCmd.command('delete <id>').description('Delete a knowledge entry').action(action(async (id, _o, cmd) => { const g = globals(cmd); await knowledgeDelete(await getClient(g), id, g); }));
+
+  const planCmd = program.command('plan').description('View and manage a task engagement plan / coverage checklist');
+  planCmd.command('show <task>').description('Show plan items').action(action(async (taskId, _o, cmd) => { const g = globals(cmd); await planShow(await getClient(g), taskId, g); }));
+  planCmd.command('add <task> <title>').description('Add a plan item').option('--phase <phase>', 'phase', 'testing').option('--priority <n>').option('--notes <notes>').action(action(async (taskId, title, opts, cmd) => { const g = globals(cmd); await planAdd(await getClient(g), taskId, title, { ...g, phase: opts.phase, priority: intOpt(opts.priority), notes: opts.notes }); }));
+  planCmd.command('update <task> <item>').description('Update plan item status/notes/title/priority').option('--status <status>', 'pending|in_progress|done|skipped').option('--notes <notes>').option('--title <title>').option('--priority <n>').action(action(async (taskId, itemId, opts, cmd) => { const g = globals(cmd); await planUpdate(await getClient(g), taskId, itemId, { ...g, status: opts.status, notes: opts.notes, title: opts.title, priority: intOpt(opts.priority) }); }));
+  planCmd.command('delete <task> <item>').description('Delete a plan item').action(action(async (taskId, itemId, _o, cmd) => { const g = globals(cmd); await planDelete(await getClient(g), taskId, itemId, g); }));
+
+  // ---------------- Agents / tools / skills / integrations / health ----------------
+  program.command('agents').description('Show built-in DRIFT agents (lead, specialists, verifier, retest) and their models').action(action(async (_o, cmd) => catalogView(await getClient(globals(cmd)), 'agents', globals(cmd))));
+  program.command('tools').description('Show the DRIFT tool catalogue, roles and optional external binaries').action(action(async (_o, cmd) => catalogView(await getClient(globals(cmd)), 'tools', globals(cmd))));
+  const skillsCmd = program.command('skills').description('List or inspect built-in security playbooks');
+  skillsCmd.action(action(async (_o, cmd) => catalogView(await getClient(globals(cmd)), 'skills', globals(cmd))));
+  skillsCmd.command('show <name>').description('Show a playbook summary').action(action(async (name, _o, cmd) => catalogView(await getClient(globals(cmd)), 'skills', globals(cmd), name)));
+
+  const integrationsCmd = program.command('integrations').description('Manage webhook notification integrations (task.completed, finding.verified, approvals, retests)');
+  integrationsCmd.command('list').description('List webhooks').action(action(async (_o, cmd) => integrationsList(await getClient(globals(cmd)), globals(cmd))));
+  integrationsCmd.command('add').description('Add a webhook (optional HMAC-SHA256 signing secret)').requiredOption('--name <name>').requiredOption('--endpoint <url>', 'Webhook URL (http/https)').option('--events <a,b>', 'Events (empty = all)', '').option('--secret <secret>').option('--disabled').action(action(async (opts, cmd) => { const g = globals(cmd); await integrationsAdd(await getClient(g), { ...g, name: opts.name, url: opts.endpoint, events: opts.events, secret: opts.secret, disabled: opts.disabled }); }));
+  integrationsCmd.command('update <id>').description('Update a webhook name/url/events/secret').option('--name <name>').option('--endpoint <url>', 'Webhook URL').option('--events <a,b>', 'Events (empty = all)').option('--secret <secret>').option('--clear-secret').action(action(async (id, opts, cmd) => { const g = globals(cmd); await integrationsUpdate(await getClient(g), id, { ...g, name: opts.name, url: opts.endpoint, events: opts.events, secret: opts.secret, clearSecret: opts.clearSecret }); }));
+  integrationsCmd.command('remove <id>').description('Remove a webhook').action(action(async (id, _o, cmd) => { const g = globals(cmd); await integrationsDelete(await getClient(g), id, g); }));
+  integrationsCmd.command('test <id>').description('Send a test event to a webhook').action(action(async (id, _o, cmd) => { const g = globals(cmd); await integrationsTest(await getClient(g), id, g); }));
+  integrationsCmd.command('enable <id>').description('Enable a webhook').action(action(async (id, _o, cmd) => { const g = globals(cmd); await integrationsToggle(await getClient(g), id, true, g); }));
+  integrationsCmd.command('disable <id>').description('Disable a webhook').action(action(async (id, _o, cmd) => { const g = globals(cmd); await integrationsToggle(await getClient(g), id, false, g); }));
+
+  const systemCmd = program.command('system').description('System operations');
+  systemCmd.command('health').description('Detailed health checks: DB integrity, Pi harness, extension, providers, browser, storage, recent errors').action(action(async (_o, cmd) => systemHealth(await getClient(globals(cmd)), globals(cmd))));
 
   // ---------------- Settings ----------------
   const settings = program.command('settings').description('View and update platform configuration (agent role models, verification, approvals, defaults)');

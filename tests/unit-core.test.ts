@@ -153,7 +153,7 @@ test('providers: TokenRouter defaults and model payload parsing', () => {
   assert.equal(authHeadersFor('tokenrouter', 'k').authorization, 'Bearer k');
   assert.equal(authHeadersFor('anthropic', 'k')['x-api-key'], 'k');
   assert.equal(authHeadersFor('google', 'k')['x-goog-api-key'], 'k');
-  assert.equal(piProviderId('prv_a-b'), 'ph-prv-a-b');
+  assert.equal(piProviderId('prv_a-b'), 'drift-prv-a-b');
   const openai = parseModelsPayload({ object: 'list', data: [{ id: 'anthropic/claude-sonnet-4.6', object: 'model' }, { id: 'openai/gpt-6-sol' }] }, 'tokenrouter');
   assert.deepEqual(openai.map((m) => m.id), ['anthropic/claude-sonnet-4.6', 'openai/gpt-6-sol']);
   assert.equal(openai[0].source, 'live');
@@ -167,7 +167,7 @@ test('providers: TokenRouter defaults and model payload parsing', () => {
 });
 
 test('reports: markdown/html/json generation, HTML escaping, redaction, verification/retest sections', async () => {
-  const dataDir = makeTempDir('proofhound-report-');
+  const dataDir = makeTempDir('drift-report-');
   const platform = createPlatform({ dataDir, host: '127.0.0.1', port: 0 });
   try {
     const project = platform.projects.create({ name: 'Acme <Corp>', client: 'Acme', description: 'Report test' });
@@ -230,7 +230,7 @@ test('reports: markdown/html/json generation, HTML escaping, redaction, verifica
     // Verify on disk hashes match
     const row = platform.reportsRepo.getRow(reports[0].id)!;
     assert.ok(fs.existsSync(row.file_path));
-    assert.equal(fs.readFileSync(row.file_path, 'utf8').includes('ProofHound'), true);
+    assert.equal(fs.readFileSync(row.file_path, 'utf8').includes('DRIFT'), true);
   } finally {
     await platform.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

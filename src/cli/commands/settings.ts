@@ -70,7 +70,7 @@ export async function settingsSet(client: ApiClient, opts: CliOptions & Record<s
   }
   if (Object.keys(roles).length) body.agentRoles = { ...cur.agentRoles, ...roles };
   if (!Object.keys(body).length) {
-    throw new Error('Nothing to change. Use flags like --max-turns, --default-profile, --verifier-provider, --auto-verify on|off, etc. Run "proofhound settings set --help".');
+    throw new Error('Nothing to change. Use flags like --max-turns, --default-profile, --verifier-provider, --auto-verify on|off, etc. Run "drift settings set --help".');
   }
   const saved = await client.put<AppSettings>('/api/settings', body);
   if (opts.json) {

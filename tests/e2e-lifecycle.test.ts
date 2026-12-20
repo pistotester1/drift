@@ -182,7 +182,7 @@ test('restart creates a linked new task; active tasks cannot be deleted; max-tur
   // Delete finished task and old stopped task
   await t.api('DELETE', `/api/tasks/${stopped.id}`);
   assert.equal((await t.request('GET', `/api/tasks/${stopped.id}`)).status, 404);
-  assert.ok((await t.api('GET', `/api/reports?task_id=${restarted.id}`)).length === 3);
+  assert.ok((await t.api('GET', `/api/reports?task_id=${restarted.id}`)).length === 4);
 
   // Active delete rejection
   mock.state.delayMs = 500;

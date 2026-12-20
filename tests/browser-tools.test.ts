@@ -44,9 +44,9 @@ test('browser: real Chromium navigate/snapshot/fill/screenshot, scope-filtered s
   assert.equal(status.available, true, 'Chromium/Chrome must be available for browser tests');
   assert.equal(status.enabled, true);
 
-  const nav = await tool('proofhound_browser', { action: 'navigate', url: lab.url });
+  const nav = await tool('drift_browser', { action: 'navigate', url: lab.url });
   assert.equal(nav.ok, true, nav.text);
-  assert.equal(nav.data.title, 'ProofHound Vulnerable Lab');
+  assert.equal(nav.data.title, 'DRIFT Vulnerable Lab');
   assert.equal(nav.data.status, 200);
   await new Promise((r) => setTimeout(r, 500));
   // The page embeds an image pointing to 127.0.0.1:9 (not in scope); the request must be blocked and logged.
@@ -54,18 +54,18 @@ test('browser: real Chromium navigate/snapshot/fill/screenshot, scope-filtered s
   assert.ok(blocked.some((b) => b.url.includes('127.0.0.1:9/blocked-tracker.png')), `expected blocked tracker request, got ${JSON.stringify(blocked)}`);
   assert.ok(blocked.some((b) => /Out of scope/.test(b.reason)));
 
-  const snap = await tool('proofhound_browser', { action: 'snapshot' });
+  const snap = await tool('drift_browser', { action: 'snapshot' });
   assert.equal(snap.ok, true);
-  assert.equal(snap.data.title, 'ProofHound Vulnerable Lab');
+  assert.equal(snap.data.title, 'DRIFT Vulnerable Lab');
   assert.ok(snap.data.text.includes('Vulnerable Lab'));
   assert.equal(snap.data.forms.length, 1);
   assert.deepEqual(snap.data.forms[0].inputs.map((i: any) => i.name), ['q']);
   assert.ok(snap.data.forms[0].inputs[0].selector.includes('input[name="q"]'));
 
-  const filled = await tool('proofhound_browser', { action: 'fill', selector: 'input[name="q"]', value: 'hello browser' });
+  const filled = await tool('drift_browser', { action: 'fill', selector: 'input[name="q"]', value: 'hello browser' });
   assert.equal(filled.ok, true);
 
-  const shot = await tool('proofhound_browser', { action: 'screenshot', title: 'Lab home screenshot' });
+  const shot = await tool('drift_browser', { action: 'screenshot', title: 'Lab home screenshot' });
   assert.equal(shot.ok, true);
   const artifactId = shot.data.artifact_id;
   assert.match(artifactId, /^art_/);
@@ -80,7 +80,7 @@ test('browser: real Chromium navigate/snapshot/fill/screenshot, scope-filtered s
   assert.ok(artifactRow.file_path && pathInside(t.platform.paths.evidenceDir, artifactRow.file_path) && fs.existsSync(artifactRow.file_path));
 
   // Clicking a submit button is state-changing and requires operator approval (task has no pre-approval).
-  const clickPromise = tool('proofhound_browser', { action: 'click', selector: 'button[type="submit"]' });
+  const clickPromise = tool('drift_browser', { action: 'click', selector: 'button[type="submit"]' });
   const approval = await waitFor(async () => {
     const list = await t.api('GET', `/api/approvals?task_id=${taskId}&status=pending`);
     return list[0] ?? null;
@@ -91,11 +91,11 @@ test('browser: real Chromium navigate/snapshot/fill/screenshot, scope-filtered s
   const clicked = await clickPromise;
   assert.equal(clicked.ok, true, clicked.text);
   assert.match(clicked.data.url, /\/search\?q=hello/);
-  const snap2 = await tool('proofhound_browser', { action: 'snapshot' });
+  const snap2 = await tool('drift_browser', { action: 'snapshot' });
   assert.match(snap2.data.text, /hello browser/);
 
   // JS evaluation also needs approval; out-of-scope navigation is blocked before any request.
-  const evalPromise = tool('proofhound_browser', { action: 'evaluate_js', script: 'document.title' });
+  const evalPromise = tool('drift_browser', { action: 'evaluate_js', script: 'document.title' });
   const approval2 = await waitFor(async () => {
     const list = await t.api('GET', `/api/approvals?task_id=${taskId}&status=pending`);
     return list[0] ?? null;
@@ -107,20 +107,20 @@ test('browser: real Chromium navigate/snapshot/fill/screenshot, scope-filtered s
   assert.match(evaluated.text, /ACTION NOT EXECUTED/);
 
   const outsideBefore = outside.state.requests.length;
-  const outNav = await tool('proofhound_browser', { action: 'navigate', url: `${outside.url}/secret` });
+  const outNav = await tool('drift_browser', { action: 'navigate', url: `${outside.url}/secret` });
   assert.equal(outNav.ok, false);
   assert.match(outNav.text, /Scope violation/);
   assert.equal(outside.state.requests.length, outsideBefore);
 
-  const cookies = await tool('proofhound_browser', { action: 'cookies' });
+  const cookies = await tool('drift_browser', { action: 'cookies' });
   assert.equal(cookies.ok, true);
-  const closed = await tool('proofhound_browser', { action: 'close' });
+  const closed = await tool('drift_browser', { action: 'close' });
   assert.equal(closed.ok, true);
   assert.equal(t.platform.browser.recentBlocked(taskId, 'assessment').length, 0, 'closed session cleared');
 
   // Browser tools can be disabled in settings
   await t.api('PUT', '/api/settings', { browserEnabled: false });
-  const disabled = await tool('proofhound_browser', { action: 'navigate', url: lab.url });
+  const disabled = await tool('drift_browser', { action: 'navigate', url: lab.url });
   assert.equal(disabled.ok, false);
   assert.match(disabled.text, /disabled in settings/);
   await t.api('PUT', '/api/settings', { browserEnabled: true });

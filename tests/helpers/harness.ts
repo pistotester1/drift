@@ -16,7 +16,7 @@ export interface TestServer {
   close(opts?: { keepFiles?: boolean }): Promise<void>;
 }
 
-export function makeTempDir(prefix = 'proofhound-test-'): string {
+export function makeTempDir(prefix = 'drift-test-'): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

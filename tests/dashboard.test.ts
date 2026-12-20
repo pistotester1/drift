@@ -2,6 +2,7 @@ import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
+import http from 'node:http';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
 import { addMockProvider, startTestServer, waitFor, type TestServer } from './helpers/harness.js';
 import { createMockLlm, type MockLlm } from './helpers/mock-llm.js';
@@ -15,8 +16,10 @@ let browser: Browser;
 let context: BrowserContext;
 let page: Page;
 let projectId = '';
+let completedTaskId = '';
+let firstFindingId = '';
 const pageErrors: string[] = [];
-const shotDir = process.env.PROOFHOUND_SCREENSHOT_DIR || '';
+const shotDir = process.env.DRIFT_SCREENSHOT_DIR || '';
 
 async function shot(name: string): Promise<void> {
   if (!shotDir) return;
@@ -104,6 +107,7 @@ test('dashboard E2E: project -> provider -> task launch/pause/resume -> findings
   await page.getByRole('button', { name: /Create & launch/ }).click();
   await page.waitForURL(/#\/tasks\/tsk_/, { timeout: 15000 });
   const taskId = page.url().split('#/tasks/')[1].split('?')[0];
+  completedTaskId = taskId;
   assert.ok(taskId.startsWith('tsk_'));
   await page.locator('.task-hero h1', { hasText: 'Dashboard E2E task' }).waitFor();
   // Pause from the dashboard while the agent is running
@@ -126,7 +130,7 @@ test('dashboard E2E: project -> provider -> task launch/pause/resume -> findings
   await page.locator('.finding-row', { hasText: 'BOLA' }).waitFor();
   await page.locator('.tabs .tab', { hasText: 'Reports' }).click();
   await page.locator('table.table tbody tr').first().waitFor();
-  assert.equal(await page.locator('table.table tbody tr').count(), 3);
+  assert.equal(await page.locator('table.table tbody tr').count(), 4);
   await shot('06-task-reports-tab');
 
   // 5. Open the XSS finding, inspect evidence/verification, request a retest from the dashboard, pause & resume it.
@@ -134,6 +138,7 @@ test('dashboard E2E: project -> provider -> task launch/pause/resume -> findings
   await page.locator('.finding-row', { hasText: 'Reflected XSS in search query parameter' }).click();
   await page.waitForURL(/#\/findings\/fnd_/);
   const findingId = page.url().split('#/findings/')[1].split('?')[0];
+  firstFindingId = findingId;
   await page.locator('.page-title', { hasText: 'Reflected XSS in search query parameter' }).waitFor();
   await page.locator('.verdict-box.confirmed').waitFor();
   await page.getByText('Independent verification').first().waitFor();
@@ -178,12 +183,12 @@ test('dashboard E2E: project -> provider -> task launch/pause/resume -> findings
   await page.locator('.page-title', { hasText: 'Reports' }).waitFor();
   await page.locator('table.table tbody tr').first().waitFor({ timeout: 8000 });
   const beforeRows = await page.locator('table.table tbody tr').count();
-  assert.ok(beforeRows >= 3);
+  assert.ok(beforeRows >= 4);
   await page.getByRole('button', { name: 'Generate report' }).first().click();
   await page.locator('.modal select').first().selectOption(projectId);
   await page.locator('.modal').getByRole('button', { name: 'Generate report' }).click();
-  await page.locator('.toast', { hasText: 'Generated 3 report file(s)' }).waitFor({ timeout: 10000 });
-  await waitFor(async () => (await page.locator('table.table tbody tr').count()) >= beforeRows + 3, { timeoutMs: 8000, label: 'reports table refresh' });
+  await page.locator('.toast', { hasText: 'Generated 4 report file(s)' }).waitFor({ timeout: 10000 });
+  await waitFor(async () => (await page.locator('table.table tbody tr').count()) >= beforeRows + 4, { timeoutMs: 8000, label: 'reports table refresh' });
   await shot('10-reports');
 
   // 8. Approval flow: task created via API (same shared DB) appears in dashboard; approve through Approvals page.
@@ -250,4 +255,181 @@ test('dashboard E2E: project -> provider -> task launch/pause/resume -> findings
   assert.deepEqual(pageErrors, [], `browser errors: ${pageErrors.join('\n')}`);
   void findingId;
   void t;
+});
+
+
+test('dashboard v2: attack surface, knowledge CRUD, agent fleet, tools & playbooks, webhooks delivery, system health, task plan, evidence integrity, SARIF and command palette', { timeout: 160000 }, async () => {
+  // 1. Command palette: open with keyboard, search and navigate, close with Escape.
+  await page.goto(t.baseUrl + '/', { waitUntil: 'domcontentloaded' });
+  await page.locator('.brand').waitFor({ timeout: 10000 });
+  await page.keyboard.press('Control+K');
+  await page.locator('.cmd-palette').waitFor({ timeout: 5000 });
+  await page.locator('.cmd-input').fill('system health');
+  await page.locator('.cmd-item', { hasText: 'System health' }).first().waitFor();
+  await shot('23-command-palette');
+  await page.keyboard.press('Enter');
+  await page.waitForURL(/#\/system/);
+  await page.locator('.page-title', { hasText: 'System health' }).waitFor({ timeout: 8000 });
+  await page.locator('.cmd-trigger').click();
+  await page.locator('.cmd-palette').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('.cmd-palette').waitFor({ state: 'detached' });
+
+  // 2. System health diagnostics page.
+  await page.locator('.health-hero').waitFor({ timeout: 8000 });
+  await page.locator('.health-check', { hasText: 'SQLite database integrity' }).locator('.badge', { hasText: 'Ok' }).waitFor({ timeout: 8000 });
+  assert.ok((await page.locator('.health-checks .health-check').count()) >= 6);
+  assert.ok((await page.locator('.page').innerText()).includes('DRIFT v2.0.0'));
+  await page.getByRole('button', { name: 'Run checks' }).click();
+  await page.locator('.health-hero').waitFor();
+  await shot('20-system-health');
+
+  // 3. Attack surface page: assets auto-ingested from the E2E run, filters work.
+  await page.locator('.nav-link', { hasText: 'Attack surface' }).click();
+  await page.locator('.page-title', { hasText: 'Attack surface' }).waitFor();
+  await page.locator('table.table tbody tr').first().waitFor({ timeout: 8000 });
+  const assetCount = await page.locator('table.table tbody tr').count();
+  assert.ok(assetCount >= 1, 'assets were auto-ingested from earlier E2E traffic');
+  await page.locator('.search-box input').fill('/search');
+  await waitFor(async () => {
+    const text = await page.locator('table.table').innerText();
+    return text.includes('/search');
+  }, { timeoutMs: 6000, label: 'asset search filter' });
+  await page.locator('.filter-bar').getByRole('button', { name: 'Clear filters' }).click();
+  await page.locator('.asset-type-tile', { hasText: 'Endpoints' }).click();
+  await page.locator('.asset-type-tile.active', { hasText: 'Endpoints' }).waitFor();
+  await shot('15-attack-surface');
+
+  // 4. Memory & knowledge: create, edit, delete through UI.
+  await page.locator('.nav-link', { hasText: 'Memory & knowledge' }).click();
+  await page.locator('.page-title', { hasText: 'Memory & knowledge' }).waitFor();
+  await page.getByRole('button', { name: 'Add memory' }).first().click();
+  await page.locator('.modal input[placeholder^="e.g. Admin API"]').fill('Dashboard memory: auth model');
+  await page.locator('.modal textarea').fill('Test account is scoped to the lab; admin routes live under /admin. Created by the v2 dashboard E2E.');
+  await page.locator('.modal input[placeholder="auth, jwt, admin"]').fill('auth, dashboard');
+  await page.locator('.modal select').last().selectOption('high');
+  await page.locator('.modal').getByRole('button', { name: 'Store memory' }).click();
+  const knowledgeCard = page.locator('.knowledge-card', { hasText: 'Dashboard memory: auth model' });
+  await knowledgeCard.waitFor({ timeout: 8000 });
+  assert.ok((await knowledgeCard.innerText()).includes('Test account is scoped to the lab'));
+  await knowledgeCard.locator('button[title="Edit entry"]').click();
+  await page.locator('.modal input[placeholder^="e.g. Admin API"]').fill('Dashboard memory: auth model (edited)');
+  await page.locator('.modal').getByRole('button', { name: 'Save changes' }).click();
+  const editedCard = page.locator('.knowledge-card', { hasText: 'Dashboard memory: auth model (edited)' });
+  await editedCard.waitFor({ timeout: 8000 });
+  await shot('16-memory-knowledge');
+  await editedCard.locator('button[title="Delete entry"]').click();
+  await page.locator('.modal').getByRole('button', { name: 'Delete entry' }).click();
+  await editedCard.waitFor({ state: 'detached', timeout: 8000 });
+
+  // 5. Agent fleet page.
+  await page.locator('.nav-link', { hasText: 'Agents' }).click();
+  await page.locator('.page-title', { hasText: 'Agents' }).waitFor();
+  assert.equal(await page.locator('.agent-role-card').count(), 3);
+  assert.equal(await page.locator('.specialist-card').count(), 6);
+  const agentsText = await page.locator('.page').innerText();
+  for (const tName of ['Assessment Lead', 'Independent Verifier', 'Retest Agent', 'Web Application Specialist', 'Access Control Specialist', 'Injection Specialist']) assert.ok(agentsText.includes(tName), tName);
+  await shot('17-agents');
+
+  // 6. Tools & skills catalog: filter tools, read a playbook, inspect environment binaries.
+  await page.locator('.nav-link', { hasText: 'Tools & skills' }).click();
+  await page.locator('.page-title', { hasText: 'Tools & skills' }).waitFor();
+  await page.locator('table.table tbody tr', { hasText: 'drift_delegate' }).waitFor();
+  assert.ok((await page.locator('table.table tbody tr').count()) >= 17);
+  await page.locator('.filter-bar input').fill('delegate');
+  await waitFor(async () => (await page.locator('table.table tbody tr').count()) === 1, { timeoutMs: 4000, label: 'tool search filter' });
+  await page.locator('.filter-bar').getByRole('button', { name: 'Clear' }).click();
+  await page.locator('.tabs .tab', { hasText: 'Playbooks' }).click();
+  await page.locator('.skill-card').first().waitFor();
+  assert.equal(await page.locator('.skill-card').count(), 8);
+  await page.locator('.skill-card', { hasText: 'Authorization Testing' }).getByRole('button', { name: 'Read playbook' }).click();
+  await page.locator('.modal .playbook-content').waitFor();
+  assert.ok((await page.locator('.modal .playbook-content').innerText()).length > 200);
+  await shot('18-tools-skills');
+  await page.locator('.modal').getByRole('button', { name: 'Close' }).last().click();
+  await page.locator('.tabs .tab', { hasText: 'Environment binaries' }).click();
+  await page.locator('.external-row, .empty').first().waitFor();
+  await page.getByRole('button', { name: 'Refresh / probe binaries' }).click();
+  await page.locator('.page-title', { hasText: 'Tools & skills' }).waitFor();
+
+  // 7. Integrations: add a signed webhook to a local receiver, send a test event, disable, delete.
+  const received: string[] = [];
+  const receiver = http.createServer(async (req, res) => {
+    let raw = ''; for await (const c of req) raw += c;
+    received.push(String(req.headers['x-drift-event'] ?? ''));
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}');
+  });
+  await new Promise<void>((resolve) => receiver.listen(0, '127.0.0.1', () => resolve()));
+  const hookPort = (receiver.address() as { port: number }).port;
+  const hookSecret = 'dashboard-hook-secret-123';
+  try {
+    await page.locator('.nav-link', { hasText: 'Integrations' }).click();
+    await page.locator('.page-title', { hasText: 'Integrations' }).waitFor();
+    await page.getByRole('button', { name: 'Add webhook' }).first().click();
+    await page.locator('.modal input[placeholder^="e.g. SOC alerts"]').fill('UI QA receiver');
+    await page.locator('.modal input[placeholder^="https://hooks.example.com"]').fill(`http://127.0.0.1:${hookPort}/hook`);
+    await page.locator('.modal .event-check-grid label', { hasText: 'finding.verified' }).locator('input').check();
+    await page.locator('.modal input[type="password"]').fill(hookSecret);
+    await page.locator('.modal').getByRole('button', { name: 'Add webhook' }).click();
+    const hookCard = page.locator('.webhook-card', { hasText: 'UI QA receiver' });
+    await hookCard.waitFor({ timeout: 8000 });
+    assert.ok((await hookCard.innerText()).includes('Signed'));
+    assert.ok(!(await page.locator('body').innerText()).includes(hookSecret), 'webhook secret must not appear in DOM');
+    await hookCard.getByRole('button', { name: 'Send test event' }).click();
+    await page.locator('.toast-success', { hasText: 'Delivered HTTP 200' }).waitFor({ timeout: 8000 });
+    await waitFor(async () => received.includes('webhook.test'), { timeoutMs: 5000, label: 'webhook received' });
+    await hookCard.locator('.delivery-ok', { hasText: '200' }).waitFor({ timeout: 6000 });
+    await shot('19-integrations');
+    await hookCard.getByRole('switch').click();
+    await hookCard.locator('.badge', { hasText: 'Disabled' }).waitFor({ timeout: 6000 });
+    await hookCard.getByRole('button', { name: 'Remove' }).click();
+    await page.locator('.modal').getByRole('button', { name: 'Remove webhook' }).click();
+    await hookCard.waitFor({ state: 'detached', timeout: 8000 });
+  } finally {
+    await new Promise<void>((resolve) => receiver.close(() => resolve()));
+  }
+
+  // 8. Task plan tab: operator adds item, marks done, deletes.
+  await page.goto(t.baseUrl + `/#/tasks/${completedTaskId}`, { waitUntil: 'domcontentloaded' });
+  await page.locator('.task-hero h1').waitFor({ timeout: 10000 });
+  await page.locator('.tabs .tab', { hasText: 'Plan' }).click();
+  await page.locator('.plan-add-row input').fill('UI plan: verify object authorization on /api/users');
+  await page.getByRole('button', { name: 'Add item' }).click();
+  const planItem = page.locator('.plan-item', { hasText: 'UI plan: verify object authorization' });
+  await planItem.waitFor({ timeout: 8000 });
+  const apiPlan = await t.api('GET', `/api/tasks/${completedTaskId}/plan`);
+  assert.ok(apiPlan.items.some((i: any) => i.title.includes('UI plan: verify object authorization')));
+  await shot('21-task-plan');
+  await planItem.locator('.plan-check').click();
+  await page.locator('.plan-item.status-done', { hasText: 'UI plan: verify object authorization' }).waitFor({ timeout: 6000 });
+  await planItem.getByRole('button', { name: 'Delete plan item' }).click();
+  await planItem.waitFor({ state: 'detached', timeout: 6000 });
+
+  // 9. Finding evidence integrity control.
+  const finding = firstFindingId || (await t.api('GET', '/api/findings?limit=1'))[0].id;
+  await page.goto(t.baseUrl + `/#/findings/${finding}`, { waitUntil: 'domcontentloaded' });
+  await page.locator('.page-title').waitFor({ timeout: 10000 });
+  await page.getByRole('button', { name: 'Verify integrity' }).click();
+  await page.locator('.integrity-box.ok').waitFor({ timeout: 8000 });
+  const integrityText = await page.locator('.integrity-box').innerText();
+  assert.ok(integrityText.includes('Evidence integrity verified'));
+  assert.ok(integrityText.includes('expected'));
+  await shot('22-finding-integrity');
+
+  // 10. SARIF report appears in Reports with download link.
+  await page.locator('.nav-link', { hasText: 'Reports' }).click();
+  await page.locator('.page-title', { hasText: 'Reports' }).waitFor();
+  await page.locator('table.table tbody tr', { hasText: 'sarif' }).first().waitFor({ timeout: 8000 });
+
+  // 11. Responsive navigation: mobile viewport shows menu button and slide-over sidebar.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.menu-btn').waitFor({ state: 'visible' });
+  await page.locator('.menu-btn').click();
+  await page.locator('.sidebar.open').waitFor();
+  await page.locator('.sidebar.open .nav-link', { hasText: 'Overview' }).click();
+  await page.locator('.hero-strip').waitFor({ timeout: 8000 });
+  await page.setViewportSize({ width: 1440, height: 950 });
+
+  assert.deepEqual(pageErrors, [], `browser errors: ${pageErrors.join('\n')}`);
+  void projectId;
 });

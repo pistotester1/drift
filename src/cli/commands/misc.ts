@@ -30,7 +30,7 @@ export async function approvalsList(client: ApiClient, opts: CliOptions & { stat
     ) + '\n',
   );
   if (list.some((a) => a.status === 'pending')) {
-    process.stdout.write(pc.dim('\nApprove: proofhound approvals approve <id> [--note "..."]   Deny: proofhound approvals deny <id> [--note "..."]\n'));
+    process.stdout.write(pc.dim('\nApprove: drift approvals approve <id> [--note "..."]   Deny: drift approvals deny <id> [--note "..."]\n'));
   }
 }
 
@@ -41,7 +41,7 @@ export async function approvalsDecide(client: ApiClient, id: string, decision: '
     return;
   }
   process.stdout.write(`${decision === 'approve' ? pc.green('Approved') : pc.red('Denied')} ${a.id}: ${a.action}${a.decisionNote ? pc.dim(' — ' + a.decisionNote) : ''}\n`);
-  process.stdout.write(pc.dim(`The agent will continue automatically. Watch: proofhound tasks watch ${a.taskId}\n`));
+  process.stdout.write(pc.dim(`The agent will continue automatically. Watch: drift tasks watch ${a.taskId}\n`));
 }
 
 // ---------------- Retests ----------------
@@ -56,7 +56,7 @@ export async function retestsList(client: ApiClient, opts: CliOptions & { findin
     return;
   }
   if (!list.length) {
-    process.stdout.write('No retests. Request one with: proofhound findings retest <finding-id>\n');
+    process.stdout.write('No retests. Request one with: drift findings retest <finding-id>\n');
     return;
   }
   process.stdout.write(
@@ -91,7 +91,7 @@ export async function retestsShow(client: ApiClient, id: string, opts: CliOption
     process.stdout.write(`\n  ${pc.bold('Comparison')}\n    Original: ${JSON.stringify({ verificationStatus: c.original?.verificationStatus, severity: c.original?.severity, verifiedAt: c.original?.verifiedAt })}\n    Retest:   ${JSON.stringify({ verdict: c.retest?.verdict, testedAt: c.retest?.testedAt })}\n`);
   }
   if (r.error) process.stdout.write(pc.red(`  Error: ${r.error}\n`));
-  process.stdout.write(pc.dim(`\n  Control retest task: proofhound tasks pause|resume|stop|cancel|show ${r.taskId}\n\n`));
+  process.stdout.write(pc.dim(`\n  Control retest task: drift tasks pause|resume|stop|cancel|show ${r.taskId}\n\n`));
 }
 
 export async function retestsAction(client: ApiClient, id: string, action: 'pause' | 'resume' | 'stop' | 'cancel', opts: CliOptions): Promise<void> {
@@ -112,7 +112,7 @@ export async function reportsList(client: ApiClient, opts: CliOptions & { projec
     return;
   }
   if (!list.length) {
-    process.stdout.write('No reports yet. Generate one with: proofhound reports create --project <id> --format all\n');
+    process.stdout.write('No reports yet. Generate one with: drift reports create --project <id> --format all\n');
     return;
   }
   process.stdout.write(
@@ -142,7 +142,7 @@ export async function reportsCreate(client: ApiClient, opts: CliOptions & { proj
   }
   process.stdout.write(`${pc.green(`Generated ${generated.length} report(s)`)}${opts.task ? ` for task ${opts.task}` : ''}:\n`);
   for (const r of generated) {
-    process.stdout.write(`  ${pc.cyan(r.id)}  ${r.format.padEnd(8)} ${r.findingCount} finding(s)  ${pc.dim('sha256 ' + r.sha256.slice(0, 16) + '…')}\n    Download: proofhound reports download ${r.id}\n`);
+    process.stdout.write(`  ${pc.cyan(r.id)}  ${r.format.padEnd(8)} ${r.findingCount} finding(s)  ${pc.dim('sha256 ' + r.sha256.slice(0, 16) + '…')}\n    Download: drift reports download ${r.id}\n`);
   }
 }
 
@@ -168,7 +168,7 @@ export async function reportsShow(client: ApiClient, id: string, opts: CliOption
   }
   process.stdout.write(`\n${pc.bold(report.title)} ${pc.dim(report.id)} (${report.format}, ${report.findingCount} finding(s), ${fmtDate(report.createdAt)})\n\n`);
   if (report.format === 'html') {
-    process.stdout.write(pc.dim('HTML report — download it to view in a browser: proofhound reports download ' + report.id + '\n'));
+    process.stdout.write(pc.dim('HTML report — download it to view in a browser: drift reports download ' + report.id + '\n'));
     process.stdout.write(truncate(text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '), 3000) + '\n');
   } else {
     process.stdout.write(truncate(text, 12000) + (text.length > 12000 ? pc.dim('\n… output truncated; use "reports download" for the full file') : '') + '\n');

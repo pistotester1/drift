@@ -13,7 +13,7 @@ export interface BrowserCandidate {
 
 export function browserCandidates(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string[] {
   const out: string[] = [];
-  if (env.PROOFHOUND_BROWSER_PATH) out.push(env.PROOFHOUND_BROWSER_PATH);
+  if (env.DRIFT_BROWSER_PATH) out.push(env.DRIFT_BROWSER_PATH);
   try {
     const bundled = chromium.executablePath();
     if (bundled) out.push(bundled);
@@ -97,7 +97,7 @@ export class BrowserManager {
   }
 
   private profileDirFor(taskId: string, role: string): string {
-    const safeRole = ['assessment', 'verifier', 'retest'].includes(role) ? role : 'assessment';
+    const safeRole = ['assessment', 'verifier', 'retest', 'specialist'].includes(role) ? role : 'assessment';
     return path.join(this.profileDir, taskId, safeRole);
   }
 
@@ -106,10 +106,10 @@ export class BrowserManager {
     const existing = this.sessions.get(key);
     if (existing) return existing;
     const exe = findBrowserExecutable();
-    if (!exe) throw new Error('No Chromium/Chrome/Edge browser found. Install one or set PROOFHOUND_BROWSER_PATH.');
+    if (!exe) throw new Error('No Chromium/Chrome/Edge browser found. Install one or set DRIFT_BROWSER_PATH.');
     const userDataDir = this.profileDirFor(taskId, role);
     fs.mkdirSync(userDataDir, { recursive: true });
-    const headless = process.env.PROOFHOUND_BROWSER_HEADED !== '1';
+    const headless = process.env.DRIFT_BROWSER_HEADED !== '1';
     const context = await chromium.launchPersistentContext(userDataDir, {
       executablePath: exe,
       headless,

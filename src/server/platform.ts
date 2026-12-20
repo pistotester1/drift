@@ -11,6 +11,11 @@ import { TrafficRepo } from './repositories/traffic.js';
 import { FindingRepo } from './repositories/findings.js';
 import { ApprovalService } from './repositories/approvals.js';
 import { ReportRepo } from './repositories/reports.js';
+import { KnowledgeRepo } from './repositories/knowledge.js';
+import { AssetRepo } from './repositories/assets.js';
+import { PlanRepo } from './repositories/plans.js';
+import { WebhookRepo } from './repositories/webhooks.js';
+import { NotificationService } from './services/notifications.js';
 import { ProviderService } from './providers/service.js';
 import { BrowserManager } from './tools/browser.js';
 import { ToolGateway } from './tools/gateway.js';
@@ -30,6 +35,11 @@ export interface Platform {
   findings: FindingRepo;
   approvals: ApprovalService;
   reportsRepo: ReportRepo;
+  knowledge: KnowledgeRepo;
+  assets: AssetRepo;
+  plans: PlanRepo;
+  webhooks: WebhookRepo;
+  notifications: NotificationService;
   providers: ProviderService;
   browser: BrowserManager;
   gateway: ToolGateway;
@@ -69,10 +79,15 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const findings = new FindingRepo(db);
   const approvals = new ApprovalService(db, tasks, bus, settings);
   const reportsRepo = new ReportRepo(db);
+  const knowledge = new KnowledgeRepo(db);
+  const assets = new AssetRepo(db);
+  const plans = new PlanRepo(db);
+  const webhooks = new WebhookRepo(db);
+  const notifications = new NotificationService({ webhooks, box: secretBox, bus, tasks, findings, approvals });
   const providers = new ProviderService(db, masterKeyHex, bus, settings, tasks, audit);
   providers.seedDefaults();
   const browser = new BrowserManager(paths.browserProfilesDir, tasks, paths.evidenceDir, () => settings.get().browserEnabled);
-  const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus });
+  const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus, assets, knowledge, plans });
   const reports = new ReportService({ paths, reports: reportsRepo, projects, tasks, findings, bus, audit });
   const config: ServerConfig = {
     host,
@@ -99,7 +114,11 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
     browser,
     bus,
     audit,
+    knowledge,
+    plans,
   });
+  gateway.setDelegate((task, session, args, signal) => orchestrator.delegate(task, session, args, signal));
+  notifications.attach();
 
   const platform: Platform = {
     config,
@@ -114,6 +133,11 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
     findings,
     approvals,
     reportsRepo,
+    knowledge,
+    assets,
+    plans,
+    webhooks,
+    notifications,
     providers,
     browser,
     gateway,
@@ -122,6 +146,7 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
     apiToken,
     secretBox,
     async close() {
+      notifications.stop();
       await orchestrator.interruptAll('Server shutting down');
       await browser.closeAll();
       db.close();

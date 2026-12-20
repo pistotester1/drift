@@ -30,13 +30,22 @@ export function createLab(): Lab {
     const u = new URL(req.url || '/', 'http://127.0.0.1');
     state.requests.push({ method: req.method || 'GET', url: req.url || '/', ts: Date.now() });
     const send = (status: number, body: string, headers: Record<string, string> = {}) => {
-      res.writeHead(status, { 'x-powered-by': 'ProofHoundLab/1.0', 'content-type': 'text/html; charset=utf-8', ...headers });
+      res.writeHead(status, { 'x-powered-by': 'DRIFTLab/1.0', 'content-type': 'text/html; charset=utf-8', ...headers });
       res.end(body);
     };
     if (u.pathname === '/') {
-      return send(200, `<!doctype html><html><head><title>ProofHound Vulnerable Lab</title><meta name="generator" content="ProofHoundLab"></head><body><h1>Vulnerable Lab</h1><form action="/search" method="GET"><input name="q" placeholder="Search"><button type="submit">Search</button></form><a href="/api/users">API users</a><img src="http://127.0.0.1:${closedBlockedPort}/blocked-tracker.png" alt=""><script src="/app.js"></script></body></html>`);
+      return send(200, `<!doctype html><html><head><title>DRIFT Vulnerable Lab</title><meta name="generator" content="DRIFTLab"></head><body><h1>Vulnerable Lab</h1><form action="/search" method="GET"><input name="q" placeholder="Search"><button type="submit">Search</button></form><a href="/api/users">API users</a><a href="/about">About</a><img src="http://127.0.0.1:${closedBlockedPort}/blocked-tracker.png" alt=""><script src="/app.js"></script></body></html>`);
     }
     if (u.pathname === '/robots.txt') return send(200, 'User-agent: *\nDisallow: /admin\nDisallow: /internal\nSitemap: http://127.0.0.1/sitemap.xml\n', { 'content-type': 'text/plain' });
+    if (u.pathname === '/about') return send(200, '<!doctype html><html><head><title>About the Lab</title></head><body><h1>About</h1><p>DRIFT test lab about page.</p><a href="/search">Search</a><script src="/static/app.js"></script></body></html>');
+    if (u.pathname === '/static/app.js') return send(200, 'const API="/api/v2/orders"; async function load(){ await fetch("/api/v2/profile?user=1"); return fetch(API); }\nconst admin="/api/v2/admin/users";\n// api_key = "abcd1234efgh5678ijkl"\n//# sourceMappingURL=app.js.map\n', { 'content-type': 'application/javascript' });
+    if (u.pathname === '/openapi.json') return send(200, JSON.stringify({ openapi: '3.0.3', info: { title: 'DRIFT Lab API', version: '1.2.3' }, servers: [{ url: '/' }], paths: { '/api/orders/{id}': { get: { summary: 'Get order', parameters: [{ name: 'id', in: 'path' }] }, delete: { summary: 'Delete order' } }, '/api/orders': { get: { summary: 'List orders' }, post: { summary: 'Create order' } } }, components: { securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer' } } } }), { 'content-type': 'application/json' });
+    if (u.pathname === '/graphql' && req.method === 'GET') {
+      const q = u.searchParams.get('query') || '';
+      if (q.includes('__schema')) return send(200, JSON.stringify({ data: { __schema: { queryType: { name: 'Query', fields: [{ name: 'user', args: [{ name: 'id' }] }, { name: 'orders', args: [] }] }, mutationType: { name: 'Mutation', fields: [{ name: 'deleteOrder', args: [{ name: 'id' }] }] }, types: [{ name: 'Query' }, { name: 'User' }] } } }), { 'content-type': 'application/json' });
+      return send(200, JSON.stringify({ data: { __typename: 'Query' } }), { 'content-type': 'application/json' });
+    }
+    if (u.pathname === '/admin') return send(200, '<!doctype html><html><head><title>Lab Admin</title></head><body><h1>Lab Admin Console</h1><p>Internal admin interface.</p></body></html>');
     if (u.pathname === '/app.js') return send(200, 'console.log("lab app");', { 'content-type': 'application/javascript' });
     if (u.pathname === '/search') {
       const q = u.searchParams.get('q') || '';

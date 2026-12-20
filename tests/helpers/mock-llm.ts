@@ -26,7 +26,7 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
   const system = messages.filter((m) => m.role === 'system').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
   const lastUser = [...messages].reverse().find((m) => m.role === 'user');
   const lastUserText: string = !lastUser ? '' : typeof lastUser.content === 'string' ? lastUser.content : JSON.stringify(lastUser.content);
-  const role = system.includes('[PROOFHOUND ROLE: VERIFIER]') ? 'verifier' : system.includes('[PROOFHOUND ROLE: RETEST]') ? 'retest' : 'assessment';
+  const role = system.includes('[DRIFT ROLE: VERIFIER]') ? 'verifier' : system.includes('[DRIFT ROLE: RETEST]') ? 'retest' : system.includes('[DRIFT ROLE: SPECIALIST]') ? 'specialist' : 'assessment';
   const assistantToolTurns = messages.filter((m) => m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0).length;
   const toolResults: string[] = messages.filter((m) => m.role === 'tool').map((m) => String(m.content || ''));
   const allText = toolResults.join('\n');
@@ -37,23 +37,56 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
     const last = messages[messages.length - 1];
     // Only honour the steer once (after the finish tool result, let the final message through).
     if (!(last?.role === 'tool' && String(last.content || '').includes('Assessment completion recorded'))) {
-      return { toolCall: { name: 'proofhound_finish', args: { summary: 'Graceful stop: summarized work completed so far before operator stop.', coverage: ['partial assessment'], unresolved: ['stopped early by operator'] } } };
+      return { toolCall: { name: 'drift_finish', args: { summary: 'Graceful stop: summarized work completed so far before operator stop.', coverage: ['partial assessment'], unresolved: ['stopped early by operator'] } } };
+    }
+  }
+
+  if (role === 'specialist') {
+    switch (assistantToolTurns) {
+      case 0: return { toolCall: { name: 'drift_scope', args: {} } };
+      case 1: return { toolCall: { name: 'drift_plan', args: { action: 'add', title: 'Specialist: test /search for XSS', phase: 'testing', priority: 1 } } };
+      case 2: return { toolCall: { name: 'drift_http', args: { method: 'GET', url: `${lab}/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E` } } };
+      case 3: {
+        const tid = [...allText.matchAll(/trf_[a-f0-9]{16}/g)].map((m) => m[0]).pop();
+        return { toolCall: { name: 'drift_save_finding', args: {
+          title: 'Reflected XSS found by specialist on /search', category: 'xss', severity: 'high', confidence: 'high',
+          description: 'Specialist confirmed that the q search parameter is reflected raw into the HTML response, allowing script execution.',
+          impact: 'Script execution in the application origin can steal session data or act as the victim.',
+          remediation: 'HTML-encode untrusted output and apply a restrictive Content-Security-Policy.',
+          endpoint: `${lab}/search`, method: 'GET', parameter: 'q',
+          reproduction_steps: ['Request /search?q=<script>alert(1)</script>', 'Observe the unencoded script tag in the response.'],
+          evidence: [{ type: 'traffic', id: tid, title: 'Specialist capture of reflected payload' }],
+        } } };
+      }
+      case 4: return { toolCall: { name: 'drift_memory', args: { action: 'remember', category: 'endpoint', title: '/search reflects q without encoding', content: 'GET /search?q= reflects raw HTML; confirmed by specialist. Candidate finding saved for verification.', tags: ['xss', 'search'] } } };
+      default: return { text: 'SPECIALIST SUMMARY\nWork completed: reviewed scope, tested /search for reflected XSS, saved one evidence-backed finding.\nDead ends: none.\nRecommended next steps: verify with independent verifier; check other reflection points.' };
     }
   }
 
   if (role === 'assessment') {
     if (/Assessment completion recorded/.test(allText)) return { text: 'Assessment complete. Summary recorded.' };
+    const delegateMode = messages.some((m) => m.role === 'user' && /\[DELEGATE_TEST\]/.test(typeof m.content === 'string' ? m.content : JSON.stringify(m.content)));
+    if (delegateMode) {
+      switch (assistantToolTurns) {
+        case 0: return { toolCall: { name: 'drift_scope', args: {} } };
+        case 1: return { toolCall: { name: 'drift_plan', args: { action: 'add', title: 'Lead: delegate web XSS workstream', phase: 'testing', priority: 1 } } };
+        case 2: return { toolCall: { name: 'drift_delegate', args: { specialist: 'web', assignment: 'Test the /search page for reflected XSS, capture HTTP evidence and save a finding. Use the browser or HTTP tools as needed.', max_turns: 8 } } };
+        case 3: return { toolCall: { name: 'drift_note', args: { message: 'Specialist web XSS workstream completed; integrating findings and finishing assessment.', phase: 'testing', progress: 85 } } };
+        case 4: return { toolCall: { name: 'drift_finish', args: { summary: 'Lead assessment completed. Delegated /search XSS testing to a web specialist who saved an evidence-backed finding, and recorded the workstream in the plan.', coverage: ['Scope review', 'Specialist delegation: web XSS on /search'], unresolved: ['Additional endpoints not tested in this focused run'] } } };
+        default: return { text: 'Assessment complete. Specialist results integrated and submitted for independent verification.' };
+      }
+    }
     switch (assistantToolTurns) {
-      case 0: return { toolCall: { name: 'proofhound_scope', args: {} } };
-      case 1: return { toolCall: { name: 'proofhound_note', args: { message: 'Scope reviewed; starting reconnaissance and mapping.', phase: 'recon', progress: 10, checkpoint: true } } };
+      case 0: return { toolCall: { name: 'drift_scope', args: {} } };
+      case 1: return { toolCall: { name: 'drift_note', args: { message: 'Scope reviewed; starting reconnaissance and mapping.', phase: 'recon', progress: 10, checkpoint: true } } };
       case 2:
         return state.stateChangeTest
-          ? { toolCall: { name: 'proofhound_http', args: { method: 'POST', url: `${lab}/api/notes`, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: 'hello from agent' }) } } }
-          : { toolCall: { name: 'proofhound_recon', args: { action: 'fingerprint', url: `${lab}/` } } };
-      case 3: return { toolCall: { name: 'proofhound_http', args: { method: 'GET', url: `${lab}/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E` } } };
+          ? { toolCall: { name: 'drift_http', args: { method: 'POST', url: `${lab}/api/notes`, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: 'hello from agent' }) } } }
+          : { toolCall: { name: 'drift_recon', args: { action: 'fingerprint', url: `${lab}/` } } };
+      case 3: return { toolCall: { name: 'drift_http', args: { method: 'GET', url: `${lab}/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E` } } };
       case 4: {
         const tid = [...allText.matchAll(/trf_[a-f0-9]{16}/g)].map((m) => m[0]).pop();
-        return { toolCall: { name: 'proofhound_save_finding', args: {
+        return { toolCall: { name: 'drift_save_finding', args: {
           title: 'Reflected XSS in search query parameter', category: 'xss', severity: 'high', confidence: 'high',
           description: 'The q parameter is reflected into the HTML response without output encoding, allowing script execution in a victim browser.',
           impact: 'An attacker can execute JavaScript in the context of the application origin, steal session data or perform actions as the victim.',
@@ -63,10 +96,10 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
           evidence: [{ type: 'traffic', id: tid, title: 'Reflected payload in search response' }, { type: 'note', title: 'Observed reflection', content: 'Response contains raw <script>alert(1)</script> in the results section.' }],
         } } };
       }
-      case 5: return { toolCall: { name: 'proofhound_http', args: { method: 'GET', url: `${lab}/api/users/2` } } };
+      case 5: return { toolCall: { name: 'drift_http', args: { method: 'GET', url: `${lab}/api/users/2` } } };
       case 6: {
         const tid = [...allText.matchAll(/trf_[a-f0-9]{16}/g)].map((m) => m[0]).pop();
-        return { toolCall: { name: 'proofhound_save_finding', args: {
+        return { toolCall: { name: 'drift_save_finding', args: {
           title: 'BOLA: unauthenticated access to other user profiles via /api/users/:id', category: 'bola', severity: 'high', confidence: 'high',
           description: 'The /api/users/:id endpoint returns full user records without authentication and without verifying ownership of the requested object.',
           impact: 'Any unauthenticated visitor can enumerate user IDs and read other users\' personal data including email addresses.',
@@ -76,8 +109,8 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
           evidence: [{ type: 'traffic', id: tid, title: 'Unauthenticated BOLA response for user 2' }],
         } } };
       }
-      case 7: return { toolCall: { name: 'proofhound_note', args: { message: 'Testing complete; findings saved for independent verification.', phase: 'testing', progress: 88 } } };
-      case 8: return { toolCall: { name: 'proofhound_finish', args: { summary: 'Completed web assessment of the lab. Found reflected XSS in /search and an unauthenticated BOLA on /api/users/:id. Two candidate findings saved with HTTP evidence.', coverage: ['Fingerprinting and security header review', 'Reflected XSS testing on search', 'API object-level authorization on /api/users/:id'], unresolved: ['Authenticated attack surface was not tested (no test accounts provided).'] } } };
+      case 7: return { toolCall: { name: 'drift_note', args: { message: 'Testing complete; findings saved for independent verification.', phase: 'testing', progress: 88 } } };
+      case 8: return { toolCall: { name: 'drift_finish', args: { summary: 'Completed web assessment of the lab. Found reflected XSS in /search and an unauthenticated BOLA on /api/users/:id. Two candidate findings saved with HTTP evidence.', coverage: ['Fingerprinting and security header review', 'Reflected XSS testing on search', 'API object-level authorization on /api/users/:id'], unresolved: ['Authenticated attack surface was not tested (no test accounts provided).'] } } };
       default: return { text: 'Assessment complete. Two candidate findings were saved with evidence and submitted for independent verification.' };
     }
   }
@@ -86,10 +119,10 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
     const findingId = (lastUserText.match(/fnd_[a-f0-9]{16}/) || [])[0] || '';
     const title = (lastUserText.match(/- Title: (.+)/) || [])[1] || 'finding';
     const step = assistantToolTurns;
-    if (step === 0) return { toolCall: { name: 'proofhound_get_finding', args: { id: findingId } } };
+    if (step === 0) return { toolCall: { name: 'drift_get_finding', args: { id: findingId } } };
     if (step === 1) {
       const url = /xss|search/i.test(title) ? `${lab}/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E` : `${lab}/api/users/2`;
-      return { toolCall: { name: 'proofhound_http', args: { method: 'GET', url } } };
+      return { toolCall: { name: 'drift_http', args: { method: 'GET', url } } };
     }
     if (step === 2) {
       const lastTool = toolResults[toolResults.length - 1] || '';
@@ -105,11 +138,11 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
         confidence = 'medium';
         reasoning = 'Independently executed the reproduction. The observed behaviour suggests a plausible weakness, but the concrete security impact claimed could not be fully demonstrated in this environment.';
       } else if (/\[INCONCLUSIVE\]/i.test(title)) {
-        return { toolCall: { name: 'proofhound_submit_verdict', args: { finding_id: findingId, verdict: 'inconclusive', confidence: 'low', reasoning: 'Could not meaningfully verify the candidate because the required authenticated test data was unavailable in this environment.', evidence: { notes: 'Blocked by missing credentials', traffic_ids: tid ? [tid] : [] } } } };
+        return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict: 'inconclusive', confidence: 'low', reasoning: 'Could not meaningfully verify the candidate because the required authenticated test data was unavailable in this environment.', evidence: { notes: 'Blocked by missing credentials', traffic_ids: tid ? [tid] : [] } } } };
       } else if (/\[NOEVIDENCE\]/i.test(title)) {
-        return { toolCall: { name: 'proofhound_submit_verdict', args: { finding_id: findingId, verdict: 'confirmed', confidence: 'high', reasoning: 'Trying to confirm without attaching any fresh evidence should be rejected by the gateway.' } } };
+        return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict: 'confirmed', confidence: 'high', reasoning: 'Trying to confirm without attaching any fresh evidence should be rejected by the gateway.' } } };
       }
-      return { toolCall: { name: 'proofhound_submit_verdict', args: { finding_id: findingId, verdict, confidence, reasoning, evidence: { notes: `Verifier observed: ${lastTool.split('\n')[0]}`, traffic_ids: tid ? [tid] : [] } } } };
+      return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict, confidence, reasoning, evidence: { notes: `Verifier observed: ${lastTool.split('\n')[0]}`, traffic_ids: tid ? [tid] : [] } } } };
     }
     return { text: 'Verification verdict submitted.' };
   }
@@ -118,10 +151,10 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
   const findingId = (lastUserText.match(/fnd_[a-f0-9]{16}/) || [])[0] || '';
   const title = (lastUserText.match(/- Title: (.+)/) || [])[1] || 'finding';
   const step = assistantToolTurns;
-  if (step === 0) return { toolCall: { name: 'proofhound_get_finding', args: { id: findingId } } };
+  if (step === 0) return { toolCall: { name: 'drift_get_finding', args: { id: findingId } } };
   if (step === 1) {
     const url = /xss|search/i.test(title) ? `${lab}/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E` : `${lab}/api/users/2`;
-    return { toolCall: { name: 'proofhound_http', args: { method: 'GET', url } } };
+    return { toolCall: { name: 'drift_http', args: { method: 'GET', url } } };
   }
   if (step === 2) {
     const lastTool = toolResults[toolResults.length - 1] || '';
@@ -132,7 +165,7 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
     const reasoning = fixed
       ? `Independently re-executed the original reproduction. Fresh response no longer exposes the vulnerability (${/xss|search/i.test(title) ? 'script payload is HTML-encoded' : 'unauthenticated access is rejected with 401/403'}). Control comparison confirms the fix is effective.`
       : `Independently re-executed the original reproduction. Fresh response still shows the vulnerable behaviour (raw payload reflected / unauthorized user record returned). The issue is still present.`;
-    return { toolCall: { name: 'proofhound_submit_retest_verdict', args: { finding_id: findingId, verdict, summary, reasoning, evidence: { notes: `Retest observed: ${lastTool.split('\n')[0]}`, traffic_ids: tid ? [tid] : [] } } } };
+    return { toolCall: { name: 'drift_submit_retest_verdict', args: { finding_id: findingId, verdict, summary, reasoning, evidence: { notes: `Retest observed: ${lastTool.split('\n')[0]}`, traffic_ids: tid ? [tid] : [] } } } };
   }
   return { text: 'Retest verdict submitted.' };
 }
@@ -157,7 +190,7 @@ export function createMockLlm(opts: { expectedKey?: string; delayMs?: number; la
         return;
       }
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ object: 'list', data: state.models.map((id) => ({ id, object: 'model', owned_by: 'proofhound-mock' })) }));
+      res.end(JSON.stringify({ object: 'list', data: state.models.map((id) => ({ id, object: 'model', owned_by: 'drift-mock' })) }));
       return;
     }
     if (req.url === '/v1/chat/completions' && req.method === 'POST') {
@@ -170,7 +203,7 @@ export function createMockLlm(opts: { expectedKey?: string; delayMs?: number; la
       }
       const messages = body.messages || [];
       const system = messages.filter((m: any) => m.role === 'system').map((m: any) => String(typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
-      const role = system.includes('[PROOFHOUND ROLE: VERIFIER]') ? 'verifier' : system.includes('[PROOFHOUND ROLE: RETEST]') ? 'retest' : 'assessment';
+      const role = system.includes('[DRIFT ROLE: VERIFIER]') ? 'verifier' : system.includes('[DRIFT ROLE: RETEST]') ? 'retest' : system.includes('[DRIFT ROLE: SPECIALIST]') ? 'specialist' : 'assessment';
       state.requests.push({ ts: Date.now(), model: body.model, role, messages, tools: (body.tools || []).map((t: any) => t.function?.name) });
       let aborted = false;
       res.on('close', () => { if (!res.writableEnded) aborted = true; });
@@ -182,7 +215,7 @@ export function createMockLlm(opts: { expectedKey?: string; delayMs?: number; la
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
       const send = (delta: Record<string, unknown>, finish: string | null = null, usage: Record<string, number> | null = null) => {
         if (closed) return;
-        const chunk: Record<string, unknown> = { id: 'chatcmpl-proofhound-mock', object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: body.model || 'mock-prover', choices: [{ index: 0, delta, finish_reason: finish }] };
+        const chunk: Record<string, unknown> = { id: 'chatcmpl-drift-mock', object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: body.model || 'mock-prover', choices: [{ index: 0, delta, finish_reason: finish }] };
         if (usage) chunk.usage = usage;
         try { res.write('data: ' + JSON.stringify(chunk) + '\n\n'); } catch { /* closed */ }
       };

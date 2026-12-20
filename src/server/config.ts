@@ -15,14 +15,14 @@ export function packageRoot(): string {
 }
 
 export function defaultDataDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, homedir = os.homedir()): string {
-  if (env.PROOFHOUND_HOME) return path.resolve(env.PROOFHOUND_HOME);
+  if (env.DRIFT_HOME) return path.resolve(env.DRIFT_HOME);
   if (platform === 'win32') {
-    return path.join(env.LOCALAPPDATA || path.join(homedir, 'AppData', 'Local'), 'ProofHound');
+    return path.join(env.LOCALAPPDATA || path.join(homedir, 'AppData', 'Local'), 'DRIFT');
   }
   if (platform === 'darwin') {
-    return path.join(homedir, 'Library', 'Application Support', 'ProofHound');
+    return path.join(homedir, 'Library', 'Application Support', 'DRIFT');
   }
-  return path.join(env.XDG_DATA_HOME || path.join(homedir, '.local', 'share'), 'proofhound');
+  return path.join(env.XDG_DATA_HOME || path.join(homedir, '.local', 'share'), 'drift');
 }
 
 export interface ServerConfig {
@@ -52,6 +52,10 @@ export function webDistDir(): string {
   return path.join(packageRoot(), 'web', 'dist');
 }
 
+export function skillsDir(): string {
+  return path.join(packageRoot(), 'skills');
+}
+
 export function isLoopback(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
   return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '0:0:0:0:0:0:0:1';
@@ -76,7 +80,7 @@ export interface RuntimePaths {
 export function runtimePaths(dataDir: string): RuntimePaths {
   return {
     dataDir,
-    dbFile: path.join(dataDir, 'proofhound.db'),
+    dbFile: path.join(dataDir, 'drift.db'),
     masterKeyFile: path.join(dataDir, 'master.key'),
     apiTokenFile: path.join(dataDir, 'api-token'),
     pidFile: path.join(dataDir, 'server.pid'),

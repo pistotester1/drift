@@ -9,7 +9,7 @@ interface ReportRow {
   task_id: string | null;
   task_title?: string;
   title: string;
-  format: 'markdown' | 'html' | 'json';
+  format: 'markdown' | 'html' | 'json' | 'sarif';
   file_path: string;
   sha256: string;
   finding_count: number;

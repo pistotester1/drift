@@ -6,14 +6,34 @@ import { FindingRepo, formatTrafficEvidence } from '../repositories/findings.js'
 import { SettingsRepo } from '../repositories/settings.js';
 import { TaskRepo } from '../repositories/tasks.js';
 import { TrafficRepo } from '../repositories/traffic.js';
+import { AssetRepo } from '../repositories/assets.js';
+import { KnowledgeRepo } from '../repositories/knowledge.js';
+import { PlanRepo } from '../repositories/plans.js';
+import { getSkill, listSkills, resolveSkillNames, SPECIALISTS } from '../catalog.js';
 import { ScopeEngine } from '../scope.js';
 import type { Confidence, Finding, FindingEvidence, RetestVerdict, Severity, Task, TaskPhase } from '../../shared/types.js';
+import type { PromptRole } from '../agent/prompts.js';
 import { CONFIDENCES, FINDING_CATEGORIES, RETEST_VERDICTS, SEVERITIES, TASK_PHASES, VERDICTS } from '../../shared/types.js';
 import { BrowserManager } from './browser.js';
 import { executeHttpTool, isStateChangingHttp, type HttpToolContext } from './http.js';
 import { reconAction, runPlaybook, ScopeViolation } from './recon.js';
 
-export type AgentRole = 'assessment' | 'verifier' | 'retest';
+export type AgentRole = 'assessment' | 'verifier' | 'retest' | 'specialist';
+
+export interface AgentSessionInfo {
+  id: string;
+  role: AgentRole;
+  name: string;
+}
+
+export interface DelegateResult {
+  ok: boolean;
+  text: string;
+  data?: Record<string, unknown>;
+  error?: string;
+}
+
+export type DelegateFn = (task: Task, session: AgentSessionInfo, args: Record<string, unknown>, signal?: AbortSignal) => Promise<DelegateResult>;
 
 export interface ToolResponse {
   ok: boolean;
@@ -24,23 +44,18 @@ export interface ToolResponse {
 
 const ROLE_TOOLS: Record<AgentRole, Set<string>> = {
   assessment: new Set([
-    'proofhound_scope',
-    'proofhound_http',
-    'proofhound_browser',
-    'proofhound_recon',
-    'proofhound_traffic',
-    'proofhound_list_findings',
-    'proofhound_get_finding',
-    'proofhound_save_finding',
-    'proofhound_update_finding',
-    'proofhound_note',
-    'proofhound_finish',
+    'drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding',
+    'drift_save_finding', 'drift_update_finding', 'drift_note', 'drift_finish', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_delegate',
   ]),
-  verifier: new Set(['proofhound_scope', 'proofhound_http', 'proofhound_browser', 'proofhound_recon', 'proofhound_traffic', 'proofhound_list_findings', 'proofhound_get_finding', 'proofhound_note', 'proofhound_submit_verdict']),
-  retest: new Set(['proofhound_scope', 'proofhound_http', 'proofhound_browser', 'proofhound_recon', 'proofhound_traffic', 'proofhound_list_findings', 'proofhound_get_finding', 'proofhound_note', 'proofhound_submit_retest_verdict']),
+  specialist: new Set([
+    'drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding',
+    'drift_save_finding', 'drift_update_finding', 'drift_note', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill',
+  ]),
+  verifier: new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_submit_verdict', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill']),
+  retest: new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_submit_retest_verdict', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill']),
 };
 
-const PASSIVE_ON_STOP = new Set(['proofhound_finish', 'proofhound_note', 'proofhound_submit_verdict', 'proofhound_submit_retest_verdict', 'proofhound_get_finding', 'proofhound_list_findings', 'proofhound_scope']);
+const PASSIVE_ON_STOP = new Set(['drift_finish', 'drift_note', 'drift_submit_verdict', 'drift_submit_retest_verdict', 'drift_get_finding', 'drift_list_findings', 'drift_scope', 'drift_memory', 'drift_assets', 'drift_skill', 'drift_plan']);
 
 function truncate(s: string, max: number): string {
   return s.length > max ? s.slice(0, max) + `\n…[truncated ${s.length - max} chars]` : s;
@@ -105,6 +120,9 @@ export interface ToolGatewayDeps {
   settings: SettingsRepo;
   browser: BrowserManager;
   bus: EventBus;
+  assets: AssetRepo;
+  knowledge: KnowledgeRepo;
+  plans: PlanRepo;
 }
 
 export class ToolGateway {
@@ -112,6 +130,11 @@ export class ToolGateway {
   private readonly cookieJars = new Map<string, Map<string, string>>();
   private readonly lockBusy = new Map<string, boolean>();
   private readonly lockQueues = new Map<string, LockWaiter[]>();
+  private delegateFn?: DelegateFn;
+
+  setDelegate(fn: DelegateFn): void {
+    this.delegateFn = fn;
+  }
 
   constructor(private readonly deps: ToolGatewayDeps) {}
 
@@ -163,15 +186,14 @@ export class ToolGateway {
     this.lockBusy.set(taskId, false);
   }
 
-  private verifyAgent(taskId: string, role: AgentRole, token: string): Task {
+  private verifyAgent(taskId: string, role: AgentRole, token: string): { task: Task; session: AgentSessionInfo } {
     if (!token) throw new HttpError(401, 'Missing agent token');
     const task = this.deps.tasks.get(taskId);
     if (!task) throw new HttpError(404, 'Task not found');
-    const auth = this.deps.tasks.getAgentAuth(taskId);
-    const hash = auth?.tokenHash ?? '';
-    if (!hash || !constantTimeEqual(hash, hashToken(token))) throw new HttpError(401, 'Invalid or expired agent token');
-    if ((auth?.role ?? '') !== role) throw new HttpError(403, `Agent role mismatch (expected ${auth?.role})`);
-    return task;
+    const sessionRow = this.deps.tasks.getAgentSessionByHash(taskId, hashToken(token));
+    if (!sessionRow) throw new HttpError(401, 'Invalid or expired agent token');
+    if (sessionRow.role !== role) throw new HttpError(403, `Agent role mismatch (expected ${sessionRow.role})`);
+    return { task, session: { id: sessionRow.id, role: sessionRow.role as AgentRole, name: sessionRow.name || sessionRow.role } };
   }
 
   /** Main entrypoint used by the internal tool API. */
@@ -179,47 +201,56 @@ export class ToolGateway {
     const { taskId, role, token, toolName, signal } = input;
     const args = input.args && typeof input.args === 'object' ? input.args : {};
     let task: Task;
+    let session: AgentSessionInfo;
     try {
-      task = this.verifyAgent(taskId, role, token);
+      const verified = this.verifyAgent(taskId, role, token);
+      task = verified.task;
+      session = verified.session;
     } catch (err) {
       return { ok: false, text: `ERROR: ${(err as Error).message}`, error: (err as Error).message };
     }
-    const allowed = ROLE_TOOLS[role];
-    if (!allowed) return this.error(task, role, toolName, `Unknown agent role: ${role}`);
-    if (!allowed.has(toolName)) return this.error(task, role, toolName, `Tool ${toolName} is not available to the ${role} agent.`);
-    if (!['running', 'waiting_approval', 'stopping'].includes(task.status)) return this.error(task, role, toolName, `Task is ${task.status}; tool calls are not accepted.`);
+    const actorRole: AgentRole = session.role;
+    const sourceLabel = actorRole === 'specialist' ? `specialist:${session.name || 'general'}` : actorRole;
+    const allowed = ROLE_TOOLS[actorRole];
+    if (!allowed) return this.error(task, sourceLabel, toolName, `Unknown agent role: ${actorRole}`);
+    if (!allowed.has(toolName)) return this.error(task, sourceLabel, toolName, `Tool ${toolName} is not available to the ${actorRole} agent.`);
+    if (!['running', 'waiting_approval', 'stopping'].includes(task.status)) return this.error(task, sourceLabel, toolName, `Task is ${task.status}; tool calls are not accepted.`);
     if (task.status === 'stopping' && !PASSIVE_ON_STOP.has(toolName)) {
-      return this.error(task, role, toolName, 'Operator requested a graceful stop. Do not start new tests; record your summary and finish.');
+      return this.error(task, sourceLabel, toolName, 'Operator requested a graceful stop. Do not start new tests; record your summary and finish.');
     }
+    // Delegation runs a nested specialist Pi process that itself calls this gateway; holding the task lock here would deadlock.
+    const bypassLock = toolName === 'drift_delegate';
     let release: (() => void) | undefined;
     try {
-      release = await this.acquireLock(taskId, signal);
-      if (signal?.aborted) return this.error(task, role, toolName, 'Request aborted');
+      if (!bypassLock) {
+        release = await this.acquireLock(taskId, signal);
+        if (signal?.aborted) return this.error(task, sourceLabel, toolName, 'Request aborted');
+      }
       // Re-check after waiting for the per-task lock.
       task = this.deps.tasks.get(taskId) ?? task;
-      if (!['running', 'waiting_approval', 'stopping'].includes(task.status)) return this.error(task, role, toolName, `Task is ${task.status}; tool calls are not accepted.`);
+      if (!['running', 'waiting_approval', 'stopping'].includes(task.status)) return this.error(task, sourceLabel, toolName, `Task is ${task.status}; tool calls are not accepted.`);
       const started = Date.now();
       let decision: { approved: boolean; approvalId?: string; reason?: string };
       try {
-        decision = await this.maybeRequireApproval(task, role, toolName, args, signal);
+        decision = await this.maybeRequireApproval(task, actorRole, toolName, args, signal);
       } catch (err) {
-        if (err instanceof ScopeViolation) return await this.scopeError(taskId, role, toolName, err.message);
+        if (err instanceof ScopeViolation) return await this.scopeError(taskId, sourceLabel, toolName, err.message);
         throw err;
       }
       if (!decision.approved) {
         const reason = decision.reason ?? 'denied';
-        const ev = this.deps.tasks.addEvent(taskId, { type: 'tool_denied', level: 'warn', source: role, message: `${toolName} not executed: ${reason}`, data: { tool: toolName, approvalId: decision.approvalId, reason } });
+        const ev = this.deps.tasks.addEvent(taskId, { type: 'tool_denied', level: 'warn', source: sourceLabel, message: `${toolName} not executed: ${reason}`, data: { tool: toolName, approvalId: decision.approvalId, reason } });
         this.deps.bus.emit('task.event', { taskId, event: ev });
         return { ok: false, text: `ACTION NOT EXECUTED: ${reason}. Do not retry this action unless the operator approves it (or the task is configured to allow state-changing requests).`, error: reason, data: { approvalId: decision.approvalId, denied: true } };
       }
-      const callEv = this.deps.tasks.addEvent(taskId, { type: 'tool_call', level: 'info', source: role, message: `${toolName}`, data: { tool: toolName, args: safeArgsForLog(args), role } });
+      const callEv = this.deps.tasks.addEvent(taskId, { type: 'tool_call', level: 'info', source: sourceLabel, message: `${toolName}`, data: { tool: toolName, args: safeArgsForLog(args), role: actorRole, agent: session.name } });
       this.deps.bus.emit('task.event', { taskId, event: callEv });
       let response: ToolResponse;
       try {
-        response = await this.dispatch(task, role, toolName, args, signal);
+        response = await this.dispatch(task, actorRole, session, toolName, args, signal);
       } catch (err) {
         if (err instanceof ScopeViolation || (err as { scopeViolation?: boolean }).scopeViolation) {
-          response = await this.scopeError(taskId, role, toolName, (err as Error).message);
+          response = await this.scopeError(taskId, sourceLabel, toolName, (err as Error).message);
         } else {
           response = { ok: false, text: `ERROR: ${redactText((err as Error).message || 'Tool failed')}`, error: (err as Error).message };
         }
@@ -228,14 +259,14 @@ export class ToolGateway {
       const resultEv = this.deps.tasks.addEvent(taskId, {
         type: 'tool_result',
         level: response.ok ? 'info' : 'warn',
-        source: role,
+        source: sourceLabel,
         message: `${toolName}: ${response.ok ? 'ok' : 'error'} (${duration}ms) — ${truncate(response.text.split('\n')[0] ?? '', 180)}`,
-        data: { tool: toolName, ok: response.ok, durationMs: duration, role, summary: truncate(response.text, 400) },
+        data: { tool: toolName, ok: response.ok, durationMs: duration, role: actorRole, agent: session.name, summary: truncate(response.text, 400) },
       });
       this.deps.bus.emit('task.event', { taskId, event: resultEv });
       return response;
     } catch (err) {
-      return this.error(task, role, toolName, (err as Error).message);
+      return this.error(task, sourceLabel, toolName, (err as Error).message);
     } finally {
       if (release) release();
     }
@@ -265,7 +296,7 @@ export class ToolGateway {
     let action = '';
     let reason = '';
     let details: Record<string, unknown> = {};
-    if (toolName === 'proofhound_http') {
+    if (toolName === 'drift_http') {
       const method = String(args.method ?? 'GET').toUpperCase();
       if (!isStateChangingHttp(method)) return { approved: true };
       const url = String(args.url ?? '');
@@ -276,7 +307,7 @@ export class ToolGateway {
       action = `HTTP ${method} ${redactUrl(url)}`;
       reason = `State-changing HTTP request (${method}). Approve to let the agent send it.`;
       details = { method, url: redactUrl(url), headers: redactHeaders((args.headers ?? {}) as Record<string, string>), bodyPreview: truncate(redactText(String(args.body ?? '')), 1000) };
-    } else if (toolName === 'proofhound_browser') {
+    } else if (toolName === 'drift_browser') {
       const actionName = String(args.action ?? '');
       if (!['click', 'press', 'evaluate_js'].includes(actionName)) return { approved: true };
       if (actionName === 'click' || actionName === 'press') {
@@ -299,34 +330,44 @@ export class ToolGateway {
     return { approved: false, approvalId: res.approvalId, reason: res.decision === 'timeout' ? 'approval request timed out' : res.decision === 'aborted' ? `task interrupted${note}` : `operator denied the action${note}` };
   }
 
-  private async dispatch(task: Task, role: AgentRole, toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResponse> {
+  private async dispatch(task: Task, role: AgentRole, session: AgentSessionInfo, toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResponse> {
     switch (toolName) {
-      case 'proofhound_scope':
+      case 'drift_scope':
         return this.toolScope(task);
-      case 'proofhound_http':
+      case 'drift_http':
         return this.toolHttp(task, role, args, signal);
-      case 'proofhound_browser':
+      case 'drift_browser':
         return this.toolBrowser(task, role, args);
-      case 'proofhound_recon':
+      case 'drift_recon':
         return this.toolRecon(task, role, args, signal);
-      case 'proofhound_traffic':
+      case 'drift_traffic':
         return this.toolTraffic(task, args);
-      case 'proofhound_list_findings':
+      case 'drift_list_findings':
         return this.toolListFindings(task);
-      case 'proofhound_get_finding':
+      case 'drift_get_finding':
         return this.toolGetFinding(task, args);
-      case 'proofhound_save_finding':
-        return this.toolSaveFinding(task, role, args);
-      case 'proofhound_update_finding':
+      case 'drift_save_finding':
+        return this.toolSaveFinding(task, role, args, session.name);
+      case 'drift_update_finding':
         return this.toolUpdateFinding(task, role, args);
-      case 'proofhound_note':
+      case 'drift_note':
         return this.toolNote(task, role, args);
-      case 'proofhound_finish':
+      case 'drift_finish':
         return this.toolFinish(task, role, args);
-      case 'proofhound_submit_verdict':
+      case 'drift_submit_verdict':
         return this.toolSubmitVerdict(task, role, args);
-      case 'proofhound_submit_retest_verdict':
+      case 'drift_submit_retest_verdict':
         return this.toolSubmitRetestVerdict(task, role, args);
+      case 'drift_memory':
+        return this.toolMemory(task, role, args);
+      case 'drift_plan':
+        return this.toolPlan(task, role, args);
+      case 'drift_assets':
+        return this.toolAssets(task, args);
+      case 'drift_skill':
+        return this.toolSkill(args);
+      case 'drift_delegate':
+        return this.toolDelegate(task, role, session, args, signal);
       default:
         return { ok: false, text: `ERROR: Unknown tool ${toolName}` };
     }
@@ -376,7 +417,7 @@ export class ToolGateway {
       cookieJars: this.cookieJars,
       signal,
       onScopeViolation: (url, reason) => {
-        void this.scopeError(task.id, role, 'proofhound_http', `${reason} (${redactUrl(url)})`);
+        void this.scopeError(task.id, role, 'drift_http', `${reason} (${redactUrl(url)})`);
       },
     };
     const started = Date.now();
@@ -397,7 +438,7 @@ export class ToolGateway {
     if (!res.ok) {
       const scopeErr = Boolean(res.error && /Scope violation|Blocked redirect/.test(res.error));
       if (scopeErr) {
-        const ev = this.deps.tasks.addEvent(task.id, { type: 'scope_violation', level: 'warn', source: role, message: `Blocked out-of-scope HTTP action: ${res.error}`, data: { tool: 'proofhound_http', reason: res.error, trafficIds: res.traffic_ids } });
+        const ev = this.deps.tasks.addEvent(task.id, { type: 'scope_violation', level: 'warn', source: role, message: `Blocked out-of-scope HTTP action: ${res.error}`, data: { tool: 'drift_http', reason: res.error, trafficIds: res.traffic_ids } });
         this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
       }
       return {
@@ -407,6 +448,9 @@ export class ToolGateway {
         error: res.error,
       };
     }
+    try {
+      this.deps.assets.ingestUrl(task.projectId, task.id, res.final_url ?? String(args.url ?? ''), `http:${role}`, { method: String(args.method ?? 'GET').toUpperCase(), status: res.status ?? null });
+    } catch { /* asset ingestion is best effort */ }
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(res.headers ?? {})) headers[k] = v;
     const body = res.body ?? '';
@@ -435,11 +479,15 @@ export class ToolGateway {
     const scope = this.scopeFor(task);
     const result = await this.deps.browser.execute(task.id, role, scope, args, {
       onBlocked: (url, reason) => {
-        const ev = this.deps.tasks.addEvent(task.id, { type: 'scope_violation', level: 'warn', source: role, message: `Browser blocked out-of-scope request: ${redactUrl(url)} — ${reason}`, data: { tool: 'proofhound_browser', url: redactUrl(url), reason } });
+        const ev = this.deps.tasks.addEvent(task.id, { type: 'scope_violation', level: 'warn', source: role, message: `Browser blocked out-of-scope request: ${redactUrl(url)} — ${reason}`, data: { tool: 'drift_browser', url: redactUrl(url), reason } });
         this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
       },
     });
     if (!result.ok) return { ok: false, text: `ERROR: ${result.error}`, data: result.data, error: result.error };
+    try {
+      const visited = (result.data as Record<string, unknown> | undefined)?.url;
+      if (typeof visited === 'string' && visited.startsWith('http')) this.deps.assets.ingestUrl(task.projectId, task.id, visited, `browser:${role}`);
+    } catch { /* ignore */ }
     if (result.artifact) {
       const ev = this.deps.tasks.addEvent(task.id, { type: 'artifact_created', level: 'info', source: role, message: `Screenshot artifact ${result.artifact.id} (${result.artifact.size} bytes)`, data: { artifactId: result.artifact.id, role } });
       this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
@@ -460,7 +508,7 @@ export class ToolGateway {
       cookieJars: this.cookieJars,
       signal,
       onScopeViolation: (url: string, reason: string) => {
-        void this.scopeError(task.id, role, 'proofhound_recon', `${reason} (${redactUrl(url)})`);
+        void this.scopeError(task.id, role, 'drift_recon', `${reason} (${redactUrl(url)})`);
       },
     };
     let result: Record<string, unknown>;
@@ -471,6 +519,9 @@ export class ToolGateway {
     } else {
       result = await reconAction(action, args, ctx);
     }
+    try {
+      this.deps.assets.ingestRecon(task.projectId, task.id, action, args, result as Record<string, any>, `recon:${role}`);
+    } catch { /* ignore */ }
     const text = `Recon action "${action}" completed.\n${clipJson(result, 50000)}`;
     return { ok: true, text, data: result };
   }
@@ -555,8 +606,8 @@ export class ToolGateway {
     return f.taskId === task.id ? f : undefined;
   }
 
-  private toolSaveFinding(task: Task, role: AgentRole, args: Record<string, unknown>): ToolResponse {
-    if (role !== 'assessment') return { ok: false, text: 'ERROR: only the assessment agent can save findings.' };
+  private toolSaveFinding(task: Task, role: AgentRole, args: Record<string, unknown>, agentName = ''): ToolResponse {
+    if (role !== 'assessment' && role !== 'specialist') return { ok: false, text: 'ERROR: only assessment and specialist agents can save findings.' };
     const title = String(args.title ?? '').trim();
     const category = String(args.category ?? 'other').trim().toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 40) || 'other';
     const severity = String(args.severity ?? '').toLowerCase() as Severity;
@@ -600,7 +651,7 @@ export class ToolGateway {
         if (type === 'traffic') {
           const tid = String(e.id ?? e.traffic_id ?? e.trafficId ?? '');
           const t = this.deps.traffic.get(tid);
-          if (!t || t.taskId !== task.id) return { ok: false, text: `ERROR: evidence traffic ${tid} does not belong to this task. Capture it with proofhound_http first.` };
+          if (!t || t.taskId !== task.id) return { ok: false, text: `ERROR: evidence traffic ${tid} does not belong to this task. Capture it with drift_http first.` };
           const formatted = formatTrafficEvidence(t);
           pending.push({ kind: 'traffic', title: String(e.title ?? `HTTP ${t.status ?? 'ERR'} ${t.method} ${redactUrl(t.url)}`).slice(0, 200), contentType: 'text/plain', trafficId: t.id, artifactId: null, contentText: null, filePath: null, sha256: sha256(formatted), size: Buffer.byteLength(formatted) });
         } else if (type === 'artifact' || type === 'screenshot') {
@@ -643,7 +694,7 @@ export class ToolGateway {
         reproductionSteps: steps,
         request,
         response,
-        source: 'agent',
+        source: role === 'specialist' ? `specialist:${agentName || 'general'}` : 'agent',
       });
       for (const p of pending) {
         evidenceRows.push(
@@ -668,12 +719,17 @@ export class ToolGateway {
         this.deps.findings.update(finding.id, { duplicateOf });
       }
       const candidates = row ? this.deps.findings.duplicateCandidates(row).map((c) => c.id) : [];
+      try {
+        this.deps.assets.ingestUrl(task.projectId, task.id, endpoint, `finding:${role}`, { method, category, findingId: finding.id });
+        this.deps.knowledge.upsert({ projectId: task.projectId, taskId: task.id, category: 'finding', key: `finding:${finding.id}`, title, content: `${description}\nEndpoint: ${method} ${endpoint}${parameter ? ` (${parameter})` : ''}\nSeverity: ${severity}\nVerification: pending`, tags: ['finding', category, severity], confidence, source: role === 'specialist' ? `specialist:${agentName || 'general'}` : 'assessment' });
+      } catch { /* best effort */ }
+      const eventSource = role === 'specialist' ? 'specialist' : role;
       const ev = this.deps.tasks.addEvent(task.id, {
         type: 'finding_created',
         level: 'success',
-        source: role,
-        message: `Candidate saved: [${severity.toUpperCase()}] ${title} (${finding.id})`,
-        data: { findingId: finding.id, severity, verificationStatus: 'pending', duplicateOf, evidenceCount: evidenceRows.length },
+        source: eventSource,
+        message: `Candidate saved${role === 'specialist' ? ` by specialist "${agentName || 'general'}"` : ''}: [${severity.toUpperCase()}] ${title} (${finding.id})`,
+        data: { findingId: finding.id, severity, verificationStatus: 'pending', duplicateOf, evidenceCount: evidenceRows.length, agent: agentName || role },
       });
       this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
       this.deps.bus.emit('finding.created', { findingId: finding.id, taskId: task.id, projectId: task.projectId, severity });
@@ -684,7 +740,7 @@ export class ToolGateway {
         `Severity: ${severity} | Verification: pending independent verification | Evidence items: ${evidenceRows.length}`,
         duplicateOf ? `POSSIBLE DUPLICATE: an existing finding with the same fingerprint already exists (${duplicateOf}). This finding was linked as duplicate_of ${duplicateOf}; verification will still run.` : 'No exact duplicate fingerprint found in this project.',
         candidates.length ? `Similar findings: ${candidates.join(', ')}` : '',
-        'Continue testing other hypotheses, then call proofhound_finish. Do not claim the finding is confirmed yourself — the independent verifier decides.',
+        role === 'specialist' ? 'Finding saved. Continue your focused assignment or finish with your structured summary; the assessment lead integrates your work and the independent verifier decides verdicts.' : 'Continue testing other hypotheses, then call drift_finish. Do not claim the finding is confirmed yourself — the independent verifier decides.',
       ].filter(Boolean).join('\n');
       return { ok: true, text, data: { findingId: finding.id, duplicateOf, possibleDuplicates: candidates, finding: updated } };
     } catch (err) {
@@ -697,7 +753,7 @@ export class ToolGateway {
   }
 
   private toolUpdateFinding(task: Task, role: AgentRole, args: Record<string, unknown>): ToolResponse {
-    if (role !== 'assessment') return { ok: false, text: 'ERROR: only the assessment agent can update findings.' };
+    if (role !== 'assessment' && role !== 'specialist') return { ok: false, text: 'ERROR: only assessment and specialist agents can update findings.' };
     const id = String(args.id ?? args.finding_id ?? '');
     const f = this.resolveTaskFinding(task, id);
     if (!f) return { ok: false, text: `ERROR: finding ${id} not found for this task.` };
@@ -820,6 +876,99 @@ export class ToolGateway {
     return { ok: true, trafficIds, artifactIds, notes };
   }
 
+  private toolMemory(task: Task, role: AgentRole, args: Record<string, unknown>): ToolResponse {
+    const action = String(args.action ?? 'search').toLowerCase();
+    const category = String(args.category ?? '').toLowerCase().slice(0, 40);
+    const allowedCategories = ['finding', 'target', 'technology', 'endpoint', 'behavior', 'dead_end', 'note', 'credential_hint', 'auth', 'role'];
+    if (action === 'remember' || action === 'add') {
+      if (role !== 'assessment' && role !== 'specialist') return { ok: false, text: 'ERROR: only assessment or specialist agents can write project memory. You may search/list it.' };
+      const title = String(args.title ?? '').trim();
+      const content = String(args.content ?? '').trim();
+      if (title.length < 3) return { ok: false, text: 'ERROR: title must be at least 3 characters.' };
+      if (content.length < 5) return { ok: false, text: 'ERROR: content must be at least 5 characters.' };
+      if (!allowedCategories.includes(category)) return { ok: false, text: `ERROR: category must be one of: ${allowedCategories.join(', ')}` };
+      const tags = Array.isArray(args.tags) ? (args.tags as unknown[]).map(String).slice(0, 10) : [];
+      const confidence = ['high', 'medium', 'low'].includes(String(args.confidence)) ? (String(args.confidence) as 'high' | 'medium' | 'low') : 'medium';
+      const entry = this.deps.knowledge.upsert({ projectId: task.projectId, taskId: task.id, category, key: args.key ? String(args.key).slice(0, 200) : '', title, content, tags, confidence, source: role });
+      this.deps.bus.emit('knowledge.updated', { projectId: task.projectId, knowledgeId: entry.id });
+      return { ok: true, text: `Knowledge stored: ${entry.id} [${entry.category}] ${entry.title}`, data: entry };
+    }
+    if (action === 'get') {
+      const entry = this.deps.knowledge.resolve(String(args.id ?? ''));
+      if (!entry || entry.projectId !== task.projectId) return { ok: false, text: 'ERROR: knowledge entry not found in this project.' };
+      return { ok: true, text: clipJson(entry, 20000), data: entry };
+    }
+    const entries = this.deps.knowledge.list({ projectId: task.projectId, category: category || undefined, search: args.query ? String(args.query) : args.search ? String(args.search) : undefined, limit: Number(args.limit ?? 25) });
+    const compact = entries.map((e) => ({ id: e.id, category: e.category, title: e.title, content: truncate(e.content, 1200), confidence: e.confidence, source: e.source, updatedAt: e.updatedAt }));
+    return { ok: true, text: entries.length ? clipJson(compact, 30000) : 'No project knowledge entries match.', data: compact };
+  }
+
+  private toolPlan(task: Task, role: AgentRole, args: Record<string, unknown>): ToolResponse {
+    const action = String(args.action ?? 'list').toLowerCase();
+    if (action === 'add') {
+      if (role !== 'assessment' && role !== 'specialist') return { ok: false, text: 'ERROR: only assessment or specialist agents can modify the plan.' };
+      const title = String(args.title ?? '').trim();
+      if (title.length < 3) return { ok: false, text: 'ERROR: title must be at least 3 characters.' };
+      const item = this.deps.plans.add(task.id, { title, phase: args.phase ? String(args.phase) : 'testing', priority: args.priority !== undefined ? Number(args.priority) : 2, notes: args.notes ? String(args.notes) : '' });
+      const ev = this.deps.tasks.addEvent(task.id, { type: 'plan_updated', level: 'info', source: role === 'specialist' ? 'specialist' : role, message: `Plan item added: ${item.title}`, data: { planItemId: item.id, action: 'add' } });
+      this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+      this.deps.bus.emit('plan.updated', { taskId: task.id });
+      return { ok: true, text: `Plan item ${item.id} added: [${item.status}] ${item.title}`, data: { item, summary: this.deps.plans.summary(task.id), counts: this.deps.plans.counts(task.id) } };
+    }
+    if (action === 'update') {
+      if (role !== 'assessment' && role !== 'specialist') return { ok: false, text: 'ERROR: only assessment or specialist agents can modify the plan.' };
+      const id = String(args.id ?? args.item_id ?? '');
+      if (!id) return { ok: false, text: 'ERROR: id is required for plan update.' };
+      let item;
+      try {
+        item = this.deps.plans.update(task.id, id, { title: args.title !== undefined ? String(args.title) : undefined, phase: args.phase !== undefined ? String(args.phase) : undefined, status: args.status !== undefined ? String(args.status) : undefined, priority: args.priority !== undefined ? Number(args.priority) : undefined, notes: args.notes !== undefined ? String(args.notes) : undefined });
+      } catch (err) {
+        return { ok: false, text: `ERROR: ${(err as Error).message}` };
+      }
+      if (!item) return { ok: false, text: `ERROR: plan item ${id} not found for this task.` };
+      const ev = this.deps.tasks.addEvent(task.id, { type: 'plan_updated', level: 'info', source: role === 'specialist' ? 'specialist' : role, message: `Plan item ${item.id} → ${item.status}: ${item.title}`, data: { planItemId: item.id, action: 'update', status: item.status } });
+      this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+      this.deps.bus.emit('plan.updated', { taskId: task.id });
+      return { ok: true, text: `Plan item ${item.id} updated: [${item.status}] ${item.title}`, data: { item, summary: this.deps.plans.summary(task.id), counts: this.deps.plans.counts(task.id) } };
+    }
+    const items = this.deps.plans.list(task.id);
+    return { ok: true, text: items.length ? clipJson(items, 15000) : 'Plan is empty. Add items with action="add" (title, phase, priority, notes) and update statuses with action="update" (id, status).', data: { items, counts: this.deps.plans.counts(task.id) } };
+  }
+
+  private toolAssets(task: Task, args: Record<string, unknown>): ToolResponse {
+    const types = args.type ? [String(args.type)] : undefined;
+    const all = this.deps.assets.list({ projectId: task.projectId, search: args.search ? String(args.search) : undefined, limit: 800 });
+    const filtered = types ? all.filter((a) => types.includes(a.type)) : all;
+    const summary = this.deps.assets.summary(task.projectId);
+    const compact = filtered.slice(0, Math.min(Number(args.limit ?? 80), 200)).map((a) => ({ id: a.id, type: a.type, value: a.value, name: a.name, source: a.source, lastSeen: a.lastSeen, metadata: a.metadata }));
+    return { ok: true, text: `Project assets (${summary.total}): ${Object.entries(summary.byType).map(([k, v]) => `${k}=${v}`).join(', ') || 'none'}
+` + (compact.length ? clipJson(compact, 30000) : 'No assets match.'), data: { summary, assets: compact } };
+  }
+
+  private toolSkill(args: Record<string, unknown>): ToolResponse {
+    const action = String(args.action ?? 'list').toLowerCase();
+    if (action === 'get' || action === 'load') {
+      const name = String(args.name ?? '').trim();
+      if (!name) return { ok: false, text: 'ERROR: name is required. Use action="list" to see playbooks.' };
+      const skill = getSkill(name);
+      if (!skill) return { ok: false, text: `ERROR: skill "${name}" not found. Available: ${listSkills().map((s) => s.name).join(', ')}` };
+      return { ok: true, text: `# Playbook: ${skill.title} (${skill.name})\n\n${truncate(skill.content, 14000)}`, data: { name: skill.name, title: skill.title, tags: skill.tags } };
+    }
+    const skills = listSkills().map((s) => ({ name: s.name, title: s.title, description: s.description, tags: s.tags, roles: s.roles }));
+    return { ok: true, text: clipJson(skills, 10000), data: skills };
+  }
+
+  private async toolDelegate(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResponse> {
+    if (role !== 'assessment') return { ok: false, text: 'ERROR: only the assessment lead agent can delegate to specialists.' };
+    if (!this.delegateFn) return { ok: false, text: 'ERROR: specialist delegation is not available right now.' };
+    const specialist = String(args.specialist ?? '').trim().toLowerCase();
+    if (!SPECIALISTS.some((sp) => sp.id === specialist)) return { ok: false, text: `ERROR: specialist must be one of: ${SPECIALISTS.map((sp) => sp.id).join(', ')}` };
+    const assignment = String(args.assignment ?? '').trim();
+    if (assignment.length < 12) return { ok: false, text: 'ERROR: assignment must be a clear, specific instruction (at least 12 characters) including endpoints/hypotheses and what to return.' };
+    const result = await this.delegateFn(task, session, args, signal);
+    return { ok: result.ok, text: result.text, data: result.data, error: result.error };
+  }
+
   private toolSubmitVerdict(task: Task, role: AgentRole, args: Record<string, unknown>): ToolResponse {
     if (role !== 'verifier') return { ok: false, text: 'ERROR: only the verifier agent can submit verification verdicts.' };
     const verdict = String(args.verdict ?? '').toLowerCase();
@@ -847,7 +996,13 @@ export class ToolGateway {
       data: { findingId: finding.id, verdict, confidence, reasoning, evidence },
     });
     this.deps.bus.emit('task.event', { taskId: task.id, event: evt });
+    try {
+      const existing = this.deps.knowledge.getByKey(task.projectId, 'finding', `finding:${finding.id}`);
+      const baseContent = existing?.content ?? `${finding.description}\nEndpoint: ${finding.method} ${finding.endpoint}${finding.parameter ? ` (${finding.parameter})` : ''}\nSeverity: ${finding.severity}`;
+      this.deps.knowledge.upsert({ projectId: task.projectId, taskId: task.id, category: 'finding', key: `finding:${finding.id}`, title: finding.title, content: `${baseContent}\nIndependent verification: ${verdict} (${confidence}) — ${reasoning.slice(0, 600)}`, tags: ['finding', finding.category, 'verified', verdict], confidence: confidence === 'low' ? 'medium' : confidence, source: 'verifier' });
+    } catch { /* best effort */ }
     this.deps.bus.emit('finding.updated', { findingId: finding.id, taskId: task.id, projectId: task.projectId });
+    this.deps.bus.emit('finding.verified', { findingId: finding.id, verdict, taskId: task.id, projectId: task.projectId });
     this.deps.bus.emit('task.updated', { task: this.deps.tasks.get(task.id) });
     return {
       ok: true,
@@ -907,6 +1062,11 @@ export class ToolGateway {
       data: { findingId: finding.id, retestId: retest.id, verdict, summary, reasoning, evidence },
     });
     this.deps.bus.emit('task.event', { taskId: task.id, event: evt });
+    try {
+      const existing = this.deps.knowledge.getByKey(task.projectId, 'finding', `finding:${finding.id}`);
+      const baseContent = existing?.content ?? `${finding.title}\nEndpoint: ${finding.method} ${finding.endpoint}\nSeverity: ${finding.severity}\nOriginal verification: ${finding.verificationStatus}`;
+      this.deps.knowledge.upsert({ projectId: task.projectId, taskId: task.id, category: 'finding', key: `finding:${finding.id}`, title: finding.title, content: `${baseContent}\nRetest attempt ${retest.attempt}: ${verdict} — ${summary} (${reasoning.slice(0, 400)})`, tags: ['finding', finding.category, 'retest', verdict], source: 'retest' });
+    } catch { /* best effort */ }
     this.deps.bus.emit('finding.updated', { findingId: finding.id, taskId: task.id, projectId: task.projectId });
     this.deps.bus.emit('retest.updated', { retestId: retest.id, findingId: finding.id, taskId: task.id, verdict });
     this.deps.bus.emit('task.updated', { task: this.deps.tasks.get(task.id) });

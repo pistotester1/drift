@@ -390,7 +390,7 @@ export class ProviderService {
           name: resolved.provider.name,
           baseUrl: resolved.provider.base_url,
           api: resolved.provider.api_type,
-          apiKey: '$PROOFHOUND_LLM_KEY',
+          apiKey: '$DRIFT_LLM_KEY',
           models: [
             {
               id: resolved.model,
@@ -409,7 +409,7 @@ export class ProviderService {
 }
 
 export function piProviderId(id: string): string {
-  return `ph-${id.replace(/[^a-zA-Z0-9-]/g, '-')}`;
+  return `drift-${id.replace(/[^a-zA-Z0-9-]/g, '-')}`;
 }
 
 export function normalizeModelInfo(input: unknown): ModelInfo | null {

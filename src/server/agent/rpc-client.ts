@@ -181,7 +181,7 @@ export class PiRpcClient {
 
   sendCommand(command: Record<string, unknown>, timeoutMs = 30000): Promise<Record<string, unknown>> {
     if (!this.child || this.exited) return Promise.reject(new Error('Pi process is not running'));
-    const id = typeof command.id === 'string' ? command.id : `ph-${++this.seq}`;
+    const id = typeof command.id === 'string' ? command.id : `drift-${++this.seq}`;
     const payload = { ...command, id };
     return new Promise((resolve, reject) => {
       const cmdName = String(command.type ?? 'command');

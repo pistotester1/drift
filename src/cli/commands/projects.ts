@@ -10,7 +10,7 @@ export async function projectsList(client: ApiClient, opts: CliOptions): Promise
     return;
   }
   if (!list.length) {
-    process.stdout.write('No projects yet. Create one with: proofhound projects create "My Project" --client "Acme"\n');
+    process.stdout.write('No projects yet. Create one with: drift projects create "My Project" --client "Acme"\n');
     return;
   }
   process.stdout.write(
@@ -28,7 +28,7 @@ export async function projectsCreate(client: ApiClient, name: string, opts: CliO
     return;
   }
   process.stdout.write(`${pc.green('Project created')}: ${p.name} ${pc.dim(p.id)}\n`);
-  process.stdout.write(`Add authorized scope entries (optional — tasks can also define targets): proofhound projects scope add ${p.id} --type domain --value example.com\n`);
+  process.stdout.write(`Add authorized scope entries (optional — tasks can also define targets): drift projects scope add ${p.id} --type domain --value example.com\n`);
 }
 
 export async function projectsShow(client: ApiClient, id: string, opts: CliOptions): Promise<void> {

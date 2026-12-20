@@ -1,5 +1,5 @@
 // Real win32 runtime validation using Windows Node.js under Wine (Linux compatibility layer).
-// Skipped unless PH_WINE_TEST=1 and the Wine/Windows Node paths are provided. See docs/WINDOWS_TESTING.md.
+// Skipped unless DRIFT_WINE_TEST=1 and the Wine/Windows Node paths are provided. See docs/WINDOWS_TESTING.md.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -10,27 +10,27 @@ import { createMockLlm, type MockLlm } from './helpers/mock-llm.js';
 import { createLab, type Lab } from './helpers/lab.js';
 import { freePort, waitFor } from './helpers/harness.js';
 
-const enabled = process.env.PH_WINE_TEST === '1' && Boolean(process.env.PH_WINE_PREFIX) && Boolean(process.env.PH_WIN_NODE);
-const wineBin = process.env.PH_WINE_BIN || '/usr/lib/wine/wine64';
-const winNode = process.env.PH_WIN_NODE || '';
-const winePrefix = process.env.PH_WINE_PREFIX || '';
+const enabled = process.env.DRIFT_WINE_TEST === '1' && Boolean(process.env.DRIFT_WINE_PREFIX) && Boolean(process.env.DRIFT_WIN_NODE);
+const wineBin = process.env.DRIFT_WINE_BIN || '/usr/lib/wine/wine64';
+const winNode = process.env.DRIFT_WIN_NODE || '';
+const winePrefix = process.env.DRIFT_WINE_PREFIX || '';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 function toWin(p: string): string {
   return 'Z:' + path.resolve(p).replace(/\//g, '\\');
 }
 
-test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, verification, retest, pause/resume, reports, stop', { skip: !enabled ? 'Set PH_WINE_TEST=1, PH_WINE_PREFIX and PH_WIN_NODE to run' : false, timeout: 260000 }, async () => {
+test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, verification, retest, v2 CLI parity, pause/resume, reports, stop', { skip: !enabled ? 'Set DRIFT_WINE_TEST=1, DRIFT_WINE_PREFIX and DRIFT_WIN_NODE to run' : false, timeout: 260000 }, async () => {
   let lab: Lab | undefined;
   let mock: MockLlm | undefined;
-  const dataLin = `/var/tmp/ph-wine-test-${process.pid}`;
+  const dataLin = `/var/tmp/drift-wine-test-${process.pid}`;
   fs.rmSync(dataLin, { recursive: true, force: true });
   fs.mkdirSync(dataLin, { recursive: true });
   const winData = toWin(dataLin);
-  const winBin = toWin(path.join(root, 'bin', 'proofhound.js'));
+  const winBin = toWin(path.join(root, 'bin', 'drift.js'));
   const port = await freePort();
   const baseUrl = `http://127.0.0.1:${port}`;
-  const ioDir = `/var/tmp/ph-wine-io-${process.pid}`;
+  const ioDir = `/var/tmp/drift-wine-io-${process.pid}`;
   fs.mkdirSync(ioDir, { recursive: true });
   let calls = 0;
 
@@ -55,7 +55,7 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
   };
   const json = async (args: string[], timeoutMs?: number): Promise<any> => {
     const res = await run([...args, '--json'], timeoutMs);
-    assert.equal(res.code, 0, `wine proofhound ${args.join(' ')} failed (${res.code}):\n${res.stderr.slice(0, 500)}\n${res.stdout.slice(0, 500)}`);
+    assert.equal(res.code, 0, `wine drift ${args.join(' ')} failed (${res.code}):\n${res.stderr.slice(0, 500)}\n${res.stdout.slice(0, 500)}`);
     return JSON.parse(res.stdout);
   };
   const health = async (): Promise<boolean> => {
@@ -83,7 +83,7 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
     const status = await json(['status']);
     assert.equal(status.running, true);
     assert.equal(status.platform, 'win32');
-    assert.equal(status.node, process.env.PH_WIN_NODE_VERSION || 'v22.23.3');
+    assert.equal(status.node, process.env.DRIFT_WIN_NODE_VERSION || 'v22.23.3');
 
     const provider = await json(['providers', 'add', '--kind', 'openai-compatible', '--name', 'Win Mock', '--base-url', mock.url, '--key', 'mock-secret-key', '--default-model', 'mock-prover', '--default']);
     assert.equal(provider.hasKey, true);
@@ -106,7 +106,7 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
     assert.ok(findings.every((f: any) => f.verificationStatus === 'confirmed'));
     // Reports exist on Windows filesystem layout
     const reports = await json(['reports', 'list', '--task', task.id]);
-    assert.deepEqual(reports.map((r: any) => r.format).sort(), ['html', 'json', 'markdown']);
+    assert.deepEqual(reports.map((r: any) => r.format).sort(), ['html', 'json', 'markdown', 'sarif']);
     const md = reports.find((r: any) => r.format === 'markdown');
     const mdOutLinux = path.join(ioDir, 'win-report.md');
     const dl = await json(['reports', 'download', md.id, '--out', toWin(mdOutLinux)]);
@@ -124,6 +124,38 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
     const retests = await json(['retests', 'list', '--finding', xss.id]);
     assert.equal(retests[0].verdict, 'fixed');
     assert.equal(retests[0].taskStatus, 'completed');
+
+    // v2 capability checks on the win32 runtime: catalog, playbooks, assets, knowledge, plan, integrity, SARIF.
+    const agents = await json(['agents']);
+    assert.equal(agents.catalog.specialists.length, 6);
+    const tools = await json(['tools']);
+    assert.ok(tools.catalog.tools.some((t: any) => t.name === 'drift_delegate'));
+    const skill = await json(['skills', 'show', 'authz-testing']);
+    assert.match(skill.content, /access matrix/i);
+    const assetsSummary = await json(['assets', 'summary', '--project', project.id]);
+    assert.ok(assetsSummary.total >= 1);
+    const assetsList = await json(['assets', 'list', '--project', project.id, '--type', 'endpoint']);
+    assert.ok(assetsList.length >= 1);
+    const kAdd = await json(['knowledge', 'add', '--project', project.id, '--title', 'Windows memory', '--content', 'Stored under win32 Node.', '--category', 'technology', '--key', 'win-stack']);
+    const kUpd = await json(['knowledge', 'update', kAdd.id, '--content', 'Updated under win32 Node.', '--confidence', 'high']);
+    assert.equal(kUpd.confidence, 'high');
+    assert.match(kUpd.content, /Updated under win32 Node/);
+    assert.equal((await json(['knowledge', 'delete', kAdd.id])).ok, true);
+    const planAdd = await json(['plan', 'add', task.id, 'Windows plan item', '--phase', 'testing', '--priority', '1']);
+    const planUpd = await json(['plan', 'update', task.id, planAdd.item.id, '--status', 'done']);
+    assert.equal(planUpd.item.status, 'done');
+    assert.equal((await json(['plan', 'delete', task.id, planAdd.item.id])).ok, true);
+    const integrity = await json(['findings', 'integrity', xss.id]);
+    assert.equal(integrity.ok, true);
+    assert.ok(integrity.items.length >= 2);
+    const sarifCreated = await json(['reports', 'create', '--task', task.id, '--format', 'sarif']);
+    assert.equal(sarifCreated.length, 1);
+    const sarifShown = await json(['reports', 'show', sarifCreated[0].id]);
+    assert.equal(JSON.parse(sarifShown.content).runs[0].tool.driver.name, 'DRIFT');
+    const sarifOutLinux = path.join(ioDir, 'win-report.sarif');
+    const sarifDl = await json(['reports', 'download', sarifCreated[0].id, '--out', toWin(sarifOutLinux)]);
+    assert.equal(sarifDl.format, 'sarif');
+    assert.equal(JSON.parse(fs.readFileSync(sarifOutLinux, 'utf8')).version, '2.1.0');
 
     // Pause/resume on Windows (Pi session persisted, child process aborted/killed/restarted).
     lab.state.fixed = false;
@@ -159,8 +191,8 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
     if (await health()) await run(['stop'], 20000).catch(() => undefined);
     await mock?.close();
     await lab?.close();
-    // Allow Wine server file handles to settle before cleanup; keep files when PH_WINE_KEEP=1 for inspection.
-    if (process.env.PH_WINE_KEEP !== '1') {
+    // Allow Wine server file handles to settle before cleanup; keep files when DRIFT_WINE_KEEP=1 for inspection.
+    if (process.env.DRIFT_WINE_KEEP !== '1') {
       try { fs.rmSync(dataLin, { recursive: true, force: true }); } catch { /* ignore */ }
       try { fs.rmSync(ioDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }

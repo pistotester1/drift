@@ -24,7 +24,7 @@ test('TokenRouter live: store key, test connection, refresh models and run a min
     const res = await fetch('https://api.tokenrouter.com/v1/chat/completions', {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-      body: JSON.stringify({ model: model.id, messages: [{ role: 'user', content: 'Reply with exactly: PROOFHOUND_OK' }], max_tokens: 16 }),
+      body: JSON.stringify({ model: model.id, messages: [{ role: 'user', content: 'Reply with exactly: DRIFT_OK' }], max_tokens: 16 }),
       signal: AbortSignal.timeout(45000),
     });
     assert.ok(res.ok, `chat completion HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);

@@ -66,7 +66,7 @@ export async function tasksList(client: ApiClient, opts: CliOptions & { project?
     return;
   }
   if (!list.length) {
-    process.stdout.write('No tasks found. Create one with: proofhound tasks create --project <id> --title "..." --target https://... --authorized --authorization-note "..."\n');
+    process.stdout.write('No tasks found. Create one with: drift tasks create --project <id> --title "..." --target https://... --authorized --authorization-note "..."\n');
     return;
   }
   process.stdout.write(
@@ -87,7 +87,7 @@ export async function tasksList(client: ApiClient, opts: CliOptions & { project?
     ) + '\n',
   );
   const pending = list.filter((t) => t.status === 'waiting_approval');
-  if (pending.length) process.stdout.write(pc.magenta(`\n⚑ ${pending.length} task(s) waiting for operator approval. Use: proofhound approvals list\n`));
+  if (pending.length) process.stdout.write(pc.magenta(`\n⚑ ${pending.length} task(s) waiting for operator approval. Use: drift approvals list\n`));
 }
 
 export async function tasksCreate(client: ApiClient, opts: CliOptions & { project?: string; title?: string; target?: string[]; goal?: string; instructions?: string; instructionsFile?: string; profile?: string; authorized?: boolean; authorizationNote?: string; allowStateChanges?: boolean; provider?: string; model?: string; verifierProvider?: string; verifierModel?: string; thinking?: string; maxTurns?: number; timeout?: number; start?: boolean }): Promise<void> {
@@ -103,7 +103,7 @@ export async function tasksCreate(client: ApiClient, opts: CliOptions & { projec
     }
   }
   if (!projectId) {
-    process.stderr.write('--project <id> is required. List projects with: proofhound projects list\n');
+    process.stderr.write('--project <id> is required. List projects with: drift projects list\n');
     process.exitCode = 1;
     return;
   }
@@ -170,10 +170,10 @@ export async function tasksCreate(client: ApiClient, opts: CliOptions & { projec
     return;
   }
   process.stdout.write(`${pc.green('Task created')}: ${task.id} — ${task.title}\n`);
-  process.stdout.write(`  Status:   ${statusColor(task.status)}${task.status === 'running' ? ' (agent is starting; follow with: proofhound tasks watch ' + task.id + ')' : ''}\n`);
+  process.stdout.write(`  Status:   ${statusColor(task.status)}${task.status === 'running' ? ' (agent is starting; follow with: drift tasks watch ' + task.id + ')' : ''}\n`);
   process.stdout.write(`  Project:  ${task.projectId}\n  Scope:    ${task.scope.map((s) => `${s.type} ${s.value}${s.allowSubdomains ? ' (subdomains)' : ''}`).join('; ')}\n  Profile:  ${task.profile}\n  Policy:   ${task.allowDestructive ? 'state-changing requests pre-approved' : 'state-changing requests need operator approval'}\n`);
-  if (!opts.start) process.stdout.write(`\nStart it with: ${pc.bold(`proofhound tasks start ${task.id}`)}\n`);
-  else process.stdout.write(`\nWatch it with: ${pc.bold(`proofhound tasks watch ${task.id}`)}\n`);
+  if (!opts.start) process.stdout.write(`\nStart it with: ${pc.bold(`drift tasks start ${task.id}`)}\n`);
+  else process.stdout.write(`\nWatch it with: ${pc.bold(`drift tasks watch ${task.id}`)}\n`);
 }
 
 export async function tasksShow(client: ApiClient, id: string, opts: CliOptions): Promise<void> {
@@ -204,7 +204,7 @@ export async function tasksShow(client: ApiClient, id: string, opts: CliOptions)
   const pending = approvals.filter((a) => a.status === 'pending');
   if (pending.length) {
     process.stdout.write(`\n  ${pc.magenta(pc.bold('Pending approvals'))}\n`);
-    for (const a of pending) process.stdout.write(`    ${a.id}  ${a.action}\n      Approve: proofhound approvals approve ${a.id}   Deny: proofhound approvals deny ${a.id}\n`);
+    for (const a of pending) process.stdout.write(`    ${a.id}  ${a.action}\n      Approve: drift approvals approve ${a.id}   Deny: drift approvals deny ${a.id}\n`);
   }
   if (task.checkpoints?.length) {
     process.stdout.write(`\n  ${pc.bold('Checkpoints')}\n` + task.checkpoints.slice(0, 8).map((c) => `    ${fmtDate(c.createdAt)}  ${c.kind}`).join('\n') + '\n');
@@ -220,8 +220,8 @@ export async function tasksAction(client: ApiClient, id: string, action: 'start'
   }
   const verbs: Record<string, string> = { start: 'started', pause: 'paused', resume: 'resumed', stop: 'stop requested (graceful)', cancel: 'canceled' };
   process.stdout.write(`${pc.green('Task ' + task.id)} ${verbs[action]} — status: ${statusColor(task.status)}${task.error ? pc.red(' — ' + task.error) : ''}\n`);
-  if (action === 'stop') process.stdout.write(pc.dim('The agent will checkpoint and finish; use "cancel" to abort immediately. Watch with: proofhound tasks watch ' + task.id + '\n'));
-  if (task.status === 'paused') process.stdout.write(`Resume with: proofhound tasks resume ${task.id}\n`);
+  if (action === 'stop') process.stdout.write(pc.dim('The agent will checkpoint and finish; use "cancel" to abort immediately. Watch with: drift tasks watch ' + task.id + '\n'));
+  if (task.status === 'paused') process.stdout.write(`Resume with: drift tasks resume ${task.id}\n`);
 }
 
 export async function tasksRestart(client: ApiClient, id: string, opts: CliOptions & { noStart?: boolean }): Promise<void> {
@@ -232,7 +232,7 @@ export async function tasksRestart(client: ApiClient, id: string, opts: CliOptio
   }
   process.stdout.write(`${pc.green('Task restarted')} as ${task.id} — status: ${statusColor(task.status)}${task.restartOf ? pc.dim(' (restart of ' + task.restartOf + ')') : ''}\n`);
   if (task.error) process.stderr.write(pc.red(`Start failed: ${task.error}\n`));
-  if (task.status === 'running') process.stdout.write(`Watch with: proofhound tasks watch ${task.id}\n`);
+  if (task.status === 'running') process.stdout.write(`Watch with: drift tasks watch ${task.id}\n`);
 }
 
 export async function tasksDelete(client: ApiClient, id: string, opts: CliOptions & { yes?: boolean }): Promise<void> {
@@ -355,7 +355,7 @@ export async function tasksWatch(client: ApiClient, id: string, opts: CliOptions
   const initial = await client.get<TaskEvent[]>(`/api/tasks/${task.id}/events?limit=12&order=desc`);
   for (const e of initial.reverse()) process.stdout.write(formatEventLine(e) + '\n');
   if (TERMINAL.includes(task.status)) {
-    process.stdout.write(pc.dim(`\nTask is ${task.status}. Use "proofhound tasks show ${task.id}" or "proofhound findings list --task ${task.id}".\n`));
+    process.stdout.write(pc.dim(`\nTask is ${task.status}. Use "drift tasks show ${task.id}" or "drift findings list --task ${task.id}".\n`));
     return;
   }
   process.stdout.write(pc.dim(`--- live (Ctrl+C to stop watching; the task keeps running) ---\n`));
@@ -374,7 +374,7 @@ export async function tasksWatch(client: ApiClient, id: string, opts: CliOptions
         process.stdout.write(formatEventLine(ev) + '\n');
         sawActivity = true;
         if (ev.type === 'verification_result' || ev.type === 'retest_result' || ev.type === 'finding_created') {
-          process.stdout.write(pc.cyan(`  ↳ proofhound findings list --task ${task.id}\n`));
+          process.stdout.write(pc.cyan(`  ↳ drift findings list --task ${task.id}\n`));
         }
       } else if (event === 'task.updated') {
         const t = d.task as Task;
@@ -382,8 +382,8 @@ export async function tasksWatch(client: ApiClient, id: string, opts: CliOptions
         if (t.status !== lastStatus || t.progress !== lastProgress) {
           if (t.status !== lastStatus) {
             process.stdout.write(`\n${statusColor(t.status)} · ${t.phase} · ${progressBar(t.progress)}\n`);
-            if (t.status === 'waiting_approval') process.stdout.write(pc.magenta(`  ⚑ Operator approval required. Run: proofhound approvals list  (then approve/deny <id>)\n`));
-            if (t.status === 'paused') process.stdout.write(pc.yellow(`  Paused. Resume with: proofhound tasks resume ${t.id}\n`));
+            if (t.status === 'waiting_approval') process.stdout.write(pc.magenta(`  ⚑ Operator approval required. Run: drift approvals list  (then approve/deny <id>)\n`));
+            if (t.status === 'paused') process.stdout.write(pc.yellow(`  Paused. Resume with: drift tasks resume ${t.id}\n`));
             if (t.status === 'stopping') process.stdout.write(pc.yellow(`  Graceful stop requested; waiting for agent to finish.\n`));
           }
           lastStatus = t.status;
@@ -396,7 +396,7 @@ export async function tasksWatch(client: ApiClient, id: string, opts: CliOptions
           break;
         }
       } else if (event === 'approval.created') {
-        process.stdout.write(pc.magenta(`\n⚑ Approval requested for task ${task.id}. Run: proofhound approvals list\n`));
+        process.stdout.write(pc.magenta(`\n⚑ Approval requested for task ${task.id}. Run: drift approvals list\n`));
       } else if (event === 'task.deleted') {
         process.stdout.write(pc.yellow('\nTask was deleted.\n'));
         break;
@@ -411,7 +411,7 @@ export async function tasksWatch(client: ApiClient, id: string, opts: CliOptions
   const final = await client.get<TaskDetail>(`/api/tasks/${task.id}`).catch(() => null);
   if (final) {
     process.stdout.write(`\n${pc.bold('Finished')} — status: ${statusColor(final.status)} · ${final.confirmedCount ?? 0} confirmed / ${final.findingsCount ?? 0} finding(s)${final.error ? pc.red(' — ' + final.error) : ''}\n`);
-    process.stdout.write(pc.dim(`  Tasks:    proofhound tasks show ${final.id}\n  Findings: proofhound findings list --task ${final.id}\n  Reports:  proofhound reports list --task ${final.id}\n`));
+    process.stdout.write(pc.dim(`  Tasks:    drift tasks show ${final.id}\n  Findings: drift findings list --task ${final.id}\n  Reports:  drift reports list --task ${final.id}\n`));
     if (!sawActivity) process.stdout.write(pc.dim('  (no new events)\n'));
   }
 }

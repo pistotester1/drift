@@ -9,13 +9,16 @@ import type { CreateTaskInput, Finding, ProviderKind, ApiType, ThinkingLevel, Ta
 import { HttpError } from '../repositories/approvals.js';
 import { normalizeScopeEntry } from '../repositories/projects.js';
 import { webDistDir } from '../config.js';
-import { constantTimeEqual, nowIso, redactText } from '../crypto.js';
+import { constantTimeEqual, nowIso, redactText, sha256, maskKeyHint } from '../crypto.js';
 import { formatTrafficEvidence } from '../repositories/findings.js';
+import { detectExternalTools, listSkills, SPECIALISTS, TOOL_CATALOG } from '../catalog.js';
+import { WEBHOOK_EVENTS } from '../repositories/webhooks.js';
+import { NotificationService } from '../services/notifications.js';
 
-const COOKIE_NAME = 'ph_session';
+const COOKIE_NAME = 'drift_session';
 
 function sessionCookieValue(apiToken: string): string {
-  return createHmac('sha256', apiToken).update('proofhound-session-v1').digest('hex');
+  return createHmac('sha256', apiToken).update('drift-session-v1').digest('hex');
 }
 
 function parseCookies(header: string | undefined): Record<string, string> {
@@ -140,7 +143,7 @@ export async function startServer(platform: Platform, opts: StartServerOptions):
       if (!res.headersSent) {
         if (err instanceof HttpError) sendError(res, err.status, redactText(err.message), err.code, err.details);
         else {
-          console.error('[proofhound] unhandled request error:', redactText((err as Error)?.stack || String(err)));
+          console.error('[drift] unhandled request error:', redactText((err as Error)?.stack || String(err)));
           sendError(res, 500, 'Internal server error');
         }
       } else if (!res.writableEnded) {
@@ -196,7 +199,7 @@ export async function startServer(platform: Platform, opts: StartServerOptions):
 }
 
 function createRequestHandler(platform: Platform, opts: StartServerOptions): (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> {
-  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config } = platform;
+  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db } = platform;
   const webDist = webDistDir();
   const sessionExpected = sessionCookieValue(platform.apiToken);
 
@@ -222,7 +225,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
     const method = (req.method ?? 'GET').toUpperCase();
     if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return;
     const xrw = String(req.headers['x-requested-with'] ?? '');
-    if (xrw !== 'ProofHound') throw new HttpError(403, 'Missing CSRF header X-Requested-With: ProofHound', 'csrf');
+    if (xrw !== 'DRIFT') throw new HttpError(403, 'Missing CSRF header X-Requested-With: DRIFT', 'csrf');
     const origin = req.headers.origin;
     if (origin) {
       let originHost = '';
@@ -281,7 +284,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
     if (pathname === '/' || pathname === '/index.html') {
       if (isLoopbackAddress(req.socket.remoteAddress) && config.isLoopbackHost) setSessionCookie(res);
       if (!fs.existsSync(indexFile)) {
-        sendText(res, 503, 'ProofHound dashboard is not built yet. Run "npm run build" and restart the server, or use the CLI.', 'text/plain; charset=utf-8');
+        sendText(res, 503, 'DRIFT dashboard is not built yet. Run "npm run build" and restart the server, or use the CLI.', 'text/plain; charset=utf-8');
         return;
       }
       const html = fs.readFileSync(indexFile, 'utf8');
@@ -325,7 +328,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
 
     // Host validation defeats DNS-rebinding against the local API/dashboard.
     if (config.isLoopbackHost && !hostHeaderAllowed(req.headers.host, config.isLoopbackHost, config.host)) {
-      sendError(res, 403, 'Invalid Host header. Use 127.0.0.1 or localhost to access ProofHound.');
+      sendError(res, 403, 'Invalid Host header. Use 127.0.0.1 or localhost to access DRIFT.');
       return;
     }
 
@@ -357,8 +360,8 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         if (!res.writableEnded) controller.abort();
       });
       const result = await gateway.executeForAgent({
-        taskId: String(body.taskId ?? req.headers['x-proofhound-task'] ?? ''),
-        role: String(body.role ?? req.headers['x-agent-role'] ?? '') as 'assessment' | 'verifier' | 'retest',
+        taskId: String(body.taskId ?? req.headers['x-drift-task'] ?? ''),
+        role: String(body.role ?? req.headers['x-agent-role'] ?? '') as 'assessment' | 'specialist' | 'verifier' | 'retest',
         token,
         toolName: toolFromPath,
         args: body.args && typeof body.args === 'object' ? (body.args as Record<string, unknown>) : {},
@@ -470,8 +473,205 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           recentFindings: findings.list({ limit: 8 }),
           providers: providers.count(),
           reports: reportsRepo.list(1000).length,
+          assetsTotal: assets.summary().total,
+          knowledgeTotal: Number(db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM knowledge_entries`)?.c ?? 0),
+          webhooks: webhooks.list().length,
+          verifiedCount: fcounts.byVerification.confirmed ?? 0,
         });
         return;
+      }
+      if (pathname === '/api/catalog' && method === 'GET') {
+        sendJson(res, 200, {
+          app: { name: 'DRIFT', version: VERSION },
+          tools: TOOL_CATALOG,
+          skills: listSkills().map((sk) => ({ name: sk.name, title: sk.title, description: sk.description, tags: sk.tags, roles: sk.roles, bytes: sk.bytes })),
+          specialists: SPECIALISTS,
+          roles: ['assessment', 'specialist', 'verifier', 'retest'],
+          externalTools: detectExternalTools(Boolean(url.searchParams.get('refresh'))),
+          webhookEvents: WEBHOOK_EVENTS,
+          reportFormats: ['markdown', 'html', 'json', 'sarif'],
+        });
+        return;
+      }
+      const skillMatch = pathname.match(/^\/api\/skills\/([^/]+)$/);
+      if (skillMatch && method === 'GET') {
+        const skill = listSkills().find((sk) => sk.name === decodeURIComponent(skillMatch[1]));
+        if (!skill) throw new HttpError(404, 'Skill not found');
+        sendJson(res, 200, { name: skill.name, title: skill.title, description: skill.description, tags: skill.tags, roles: skill.roles, bytes: skill.bytes, content: skill.content });
+        return;
+      }
+      if (pathname === '/api/system/health' && method === 'GET') {
+        const checks: Array<{ id: string; label: string; status: 'ok' | 'warn' | 'fail'; detail: string; optional?: boolean }> = [];
+        let integrity = 'unknown';
+        try {
+          const row = db.raw.prepare('PRAGMA quick_check').get() as Record<string, unknown> | undefined;
+          integrity = String(Object.values(row ?? {})[0] ?? 'unknown');
+        } catch (err) { integrity = (err as Error).message; }
+        checks.push({ id: 'database', label: 'SQLite database integrity', status: integrity === 'ok' ? 'ok' : 'fail', detail: integrity === 'ok' ? `PRAGMA quick_check = ok · ${paths.dbFile}` : integrity });
+        checks.push({ id: 'pi', label: 'Pi agent harness bundle', status: fs.existsSync(config.piCliPath) ? 'ok' : 'fail', detail: config.piCliPath });
+        checks.push({ id: 'extension', label: 'DRIFT gateway extension', status: fs.existsSync(config.extensionPath) ? 'ok' : 'fail', detail: config.extensionPath });
+        const providerCounts = providers.count();
+        const cfgProviders = providers.list().filter((p) => p.hasKey && !p.lastTestOk && p.lastTestedAt);
+        checks.push({ id: 'providers', label: 'AI providers configured', status: providerCounts.configured > 0 ? (cfgProviders.length === providerCounts.configured && providerCounts.configured > 0 ? 'warn' : 'ok') : 'warn', detail: `${providerCounts.configured}/${providerCounts.total} providers with stored keys${cfgProviders.length ? `; failing connection test: ${cfgProviders.map((p) => p.name).join(', ')}` : ''}`, optional: true });
+        const b = browser.status();
+        checks.push({ id: 'browser', label: 'Browser runtime (Chromium/Chrome/Edge)', status: b.available ? 'ok' : 'warn', detail: b.available ? `${b.executable}${b.enabled ? '' : ' (browser tools disabled in settings)'}` : 'Not found — set DRIFT_BROWSER_PATH; browser tools unavailable', optional: true });
+        const webhookList = webhooks.list();
+        const failedHooks = webhookList.filter((w) => w.enabled && w.lastStatus !== null && (w.lastStatus < 200 || w.lastStatus >= 300));
+        checks.push({ id: 'webhooks', label: 'Notification webhooks', status: failedHooks.length ? 'warn' : 'ok', detail: webhookList.length ? `${webhookList.length} configured${failedHooks.length ? `, ${failedHooks.length} last delivery failed` : ''}` : 'None configured (optional)', optional: true });
+        let storage: Record<string, unknown> = { dataDir: paths.dataDir };
+        try {
+          const st: any = fs.statfsSync(paths.dataDir);
+          const totalBytes = Number(st.blocks) * Number(st.bsize);
+          const freeBytes = Number(st.bavail) * Number(st.bsize);
+          const pctUsed = totalBytes > 0 ? Math.round(((totalBytes - freeBytes) / totalBytes) * 100) : 0;
+          storage = { ...storage, totalBytes, freeBytes, usedPercent: pctUsed, dbBytes: fs.existsSync(paths.dbFile) ? fs.statSync(paths.dbFile).size : 0, walBytes: fs.existsSync(paths.dbFile + '-wal') ? fs.statSync(paths.dbFile + '-wal').size : 0 };
+          checks.push({ id: 'storage', label: 'Data directory storage', status: pctUsed >= 95 ? 'fail' : pctUsed >= 85 ? 'warn' : 'ok', detail: `${Math.round(freeBytes / 1024 / 1024)} MB free of ${Math.round(totalBytes / 1024 / 1024)} MB (${pctUsed}% used) · DB ${Math.round(Number((storage as any).dbBytes) / 1024)} KB` });
+        } catch { checks.push({ id: 'storage', label: 'Data directory storage', status: 'warn', detail: paths.dataDir }); }
+        const recentErrors = db.all<{ id: number; task_id: string; ts: string; message: string }>(`SELECT id, task_id, ts, message FROM task_events WHERE level = 'error' ORDER BY id DESC LIMIT 12`).map((e) => ({ id: Number(e.id), taskId: e.task_id, ts: e.ts, message: e.message }));
+        const mem = process.memoryUsage();
+        sendJson(res, 200, {
+          ok: checks.every((c) => c.status !== 'fail'),
+          timestamp: nowIso(), version: VERSION, platform: process.platform, arch: process.arch, node: process.version, pid: process.pid, uptimeSeconds: Math.round(process.uptime()),
+          memory: { rssBytes: mem.rss, heapUsedBytes: mem.heapUsed, heapTotalBytes: mem.heapTotal },
+          storage, checks, recentErrors,
+          counts: { activeRuns: orchestrator.activeRunCount(), tasks: tasks.countByStatus(), pendingApprovals: approvals.pendingCount(), providers: providerCounts, webhooks: webhookList.length, assets: assets.summary().total, knowledge: Number(db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM knowledge_entries`)?.c ?? 0) },
+          externalTools: detectExternalTools(false).filter((x) => x.installed).map((x) => ({ name: x.name, version: x.version })),
+        });
+        return;
+      }
+
+      // ---- Assets (attack surface graph) ----
+      if (pathname === '/api/assets' && method === 'GET') {
+        const projectId = queryOne(url, 'project_id');
+        const resolved = projectId ? projects.resolve(projectId) : undefined;
+        if (projectId && !resolved) { sendJson(res, 200, []); return; }
+        sendJson(res, 200, assets.list({ projectId: resolved?.id, type: queryOne(url, 'type'), search: queryOne(url, 'search'), limit: toInt(queryOne(url, 'limit'), 400) }));
+        return;
+      }
+      if (pathname === '/api/assets/summary' && method === 'GET') {
+        const projectId = queryOne(url, 'project_id');
+        const resolved = projectId ? projects.resolve(projectId) : undefined;
+        if (projectId && !resolved) { sendJson(res, 200, { total: 0, byType: {} }); return; }
+        sendJson(res, 200, { ...assets.summary(resolved?.id), knowledge: resolved ? knowledge.counts(resolved.id) : {}, projects: projects.list().map((p) => ({ id: p.id, name: p.name })) });
+        return;
+      }
+      const assetMatch = pathname.match(/^\/api\/assets\/([^/]+)$/);
+      if (assetMatch && method === 'DELETE') {
+        const asset = assets.resolve(decodeURIComponent(assetMatch[1]));
+        if (!asset) throw new HttpError(404, 'Asset not found');
+        assets.delete(asset.id);
+        audit.add(actor, 'asset.deleted', 'asset', asset.id, { value: asset.value });
+        bus.emit('asset.updated', { projectId: asset.projectId });
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      // ---- Knowledge / agent memory ----
+      if (pathname === '/api/knowledge' && method === 'GET') {
+        const projectId = queryOne(url, 'project_id');
+        const resolved = projectId ? projects.resolve(projectId) : undefined;
+        if (projectId && !resolved) { sendJson(res, 200, []); return; }
+        const taskId = queryOne(url, 'task_id') ? tasks.resolve(queryOne(url, 'task_id')!)?.id : undefined;
+        sendJson(res, 200, knowledge.list({ projectId: resolved?.id, taskId, category: queryOne(url, 'category'), search: queryOne(url, 'search'), limit: toInt(queryOne(url, 'limit'), 200) }));
+        return;
+      }
+      if (pathname === '/api/knowledge' && method === 'POST') {
+        const body = asObject(await readBody(req));
+        const project = projects.resolve(String(body.projectId ?? body.project_id ?? ''));
+        if (!project) throw new HttpError(404, 'Project not found');
+        const title = String(body.title ?? '').trim();
+        const content = String(body.content ?? '').trim();
+        const category = String(body.category ?? 'note').toLowerCase().slice(0, 40);
+        if (title.length < 3) throw new HttpError(400, 'Title must be at least 3 characters');
+        if (content.length < 3) throw new HttpError(400, 'Content is required');
+        const tags = Array.isArray(body.tags) ? body.tags.map(String).slice(0, 10) : [];
+        const confidence = ['high', 'medium', 'low'].includes(String(body.confidence)) ? (String(body.confidence) as 'high' | 'medium' | 'low') : 'medium';
+        const entry = knowledge.upsert({ projectId: project.id, taskId: body.taskId ? tasks.resolve(String(body.taskId))?.id ?? null : null, category, key: body.key ? String(body.key) : '', title, content, tags, confidence, source: actor });
+        audit.add(actor, 'knowledge.created', 'knowledge', entry.id, { projectId: project.id, category });
+        bus.emit('knowledge.updated', { projectId: project.id, knowledgeId: entry.id });
+        sendJson(res, 201, entry);
+        return;
+      }
+      const kwMatch = pathname.match(/^\/api\/knowledge\/([^/]+)$/);
+      if (kwMatch) {
+        const entry = knowledge.resolve(decodeURIComponent(kwMatch[1]));
+        if (!entry) throw new HttpError(404, 'Knowledge entry not found');
+        if (method === 'GET') { sendJson(res, 200, entry); return; }
+        if (method === 'PATCH') {
+          const body = asObject(await readBody(req));
+          const updated = knowledge.update(entry.id, { category: body.category ? String(body.category).toLowerCase().slice(0, 40) : entry.category, title: body.title !== undefined ? String(body.title) : entry.title, content: body.content !== undefined ? String(body.content) : entry.content, tags: Array.isArray(body.tags) ? body.tags.map(String).slice(0, 10) : entry.tags, confidence: ['high', 'medium', 'low'].includes(String(body.confidence)) ? (String(body.confidence) as 'high' | 'medium' | 'low') : entry.confidence, source: body.source ? String(body.source) : entry.source })!;
+          audit.add(actor, 'knowledge.updated', 'knowledge', entry.id);
+          bus.emit('knowledge.updated', { projectId: entry.projectId, knowledgeId: entry.id });
+          sendJson(res, 200, updated);
+          return;
+        }
+        if (method === 'DELETE') {
+          knowledge.delete(entry.id);
+          audit.add(actor, 'knowledge.deleted', 'knowledge', entry.id, { title: entry.title });
+          bus.emit('knowledge.updated', { projectId: entry.projectId, knowledgeId: entry.id });
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+      }
+
+      // ---- Notification webhooks / integrations ----
+      if (pathname === '/api/webhooks' && method === 'GET') {
+        sendJson(res, 200, webhooks.list());
+        return;
+      }
+      if (pathname === '/api/webhooks' && method === 'POST') {
+        const body = asObject(await readBody(req));
+        const name = String(body.name ?? '').trim();
+        const hookUrl = String(body.url ?? '').trim();
+        if (name.length < 2) throw new HttpError(400, 'Webhook name is required');
+        let parsedHook: URL;
+        try { parsedHook = new URL(hookUrl); } catch { throw new HttpError(400, 'Webhook URL is not valid'); }
+        if (!['http:', 'https:'].includes(parsedHook.protocol) || parsedHook.username || parsedHook.password) throw new HttpError(400, 'Webhook URL must be http(s) without embedded credentials');
+        const events = NotificationService.validEvents(body.events);
+        const secret = String(body.secret ?? '').trim();
+        const created = webhooks.create({ name: name.slice(0, 100), url: hookUrl, events, enabled: body.enabled !== false, secretEncrypted: secret ? platform.secretBox.encrypt(secret) : null, secretHint: secret ? `••••${secret.slice(-4)}` : '' });
+        audit.add(actor, 'webhook.created', 'webhook', created.id, { name, url: hookUrl, events });
+        bus.emit('integration.updated', { webhookId: created.id });
+        sendJson(res, 201, created);
+        return;
+      }
+      const whMatch = pathname.match(/^\/api\/webhooks\/([^/]+)(?:\/(test))?$/);
+      if (whMatch) {
+        const row = webhooks.resolve(decodeURIComponent(whMatch[1]));
+        if (!row) throw new HttpError(404, 'Webhook not found');
+        if (whMatch[2] === 'test' && method === 'POST') {
+          const result = await notifications.send(row.id, 'webhook.test', { message: 'DRIFT webhook test event', triggeredBy: actor });
+          audit.add(actor, 'webhook.tested', 'webhook', row.id, { ok: result.ok, status: result.status });
+          sendJson(res, 200, { ...result, webhook: webhooks.toPublic(webhooks.getRow(row.id)!) });
+          return;
+        }
+        if (method === 'PATCH') {
+          const body = asObject(await readBody(req));
+          const patch: Parameters<typeof webhooks.update>[1] = {};
+          if (body.name !== undefined) patch.name = String(body.name).trim().slice(0, 100);
+          if (body.url !== undefined) {
+            let parsedHook: URL;
+            try { parsedHook = new URL(String(body.url)); } catch { throw new HttpError(400, 'Webhook URL is not valid'); }
+            if (!['http:', 'https:'].includes(parsedHook.protocol) || parsedHook.username || parsedHook.password) throw new HttpError(400, 'Webhook URL must be http(s) without embedded credentials');
+            patch.url = String(body.url);
+          }
+          if (body.events !== undefined) patch.events = NotificationService.validEvents(body.events);
+          if (body.enabled !== undefined) patch.enabled = Boolean(body.enabled);
+          if (body.clearSecret) { patch.secretEncrypted = null; patch.secretHint = ''; }
+          else if (typeof body.secret === 'string' && body.secret.trim()) { patch.secretEncrypted = platform.secretBox.encrypt(body.secret.trim()); patch.secretHint = `••••${body.secret.trim().slice(-4)}`; }
+          const updated = webhooks.update(row.id, patch);
+          audit.add(actor, 'webhook.updated', 'webhook', row.id, { fields: Object.keys(body).filter((k) => k !== 'secret') });
+          bus.emit('integration.updated', { webhookId: row.id });
+          sendJson(res, 200, updated);
+          return;
+        }
+        if (method === 'DELETE') {
+          webhooks.delete(row.id);
+          audit.add(actor, 'webhook.deleted', 'webhook', row.id, { name: row.name });
+          bus.emit('integration.updated', { webhookId: row.id });
+          sendJson(res, 200, { ok: true });
+          return;
+        }
       }
       if (pathname === '/api/audit' && method === 'GET') {
         const limit = toInt(queryOne(url, 'limit'), 200);
@@ -731,7 +931,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         if (method === 'GET') {
           const task = orchestrator.resolveTask(id);
           const detail = tasks.get(task.id)!;
-          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id) });
+          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id) });
           return;
         }
         if (method === 'PATCH') {
@@ -743,6 +943,45 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         if (method === 'DELETE') {
           await orchestrator.deleteTask(id, actor);
           sendJson(res, 200, { ok: true });
+          return;
+        }
+      }
+      const planMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/plan(?:\/([^/]+))?$/);
+      if (planMatch) {
+        const task = orchestrator.resolveTask(decodeURIComponent(planMatch[1]));
+        const itemId = planMatch[2] ? decodeURIComponent(planMatch[2]) : '';
+        if (!itemId && method === 'GET') {
+          sendJson(res, 200, { items: plans.list(task.id), counts: plans.counts(task.id) });
+          return;
+        }
+        if (!itemId && method === 'POST') {
+          const body = asObject(await readBody(req));
+          const title = String(body.title ?? '').trim();
+          if (title.length < 3) throw new HttpError(400, 'Plan item title must be at least 3 characters');
+          const item = plans.add(task.id, { title, phase: body.phase ? String(body.phase) : 'testing', priority: body.priority !== undefined ? Number(body.priority) : 2, notes: body.notes ? String(body.notes) : '' });
+          const ev = tasks.addEvent(task.id, { type: 'plan_updated', level: 'info', source: actor, message: `Plan item added: ${item.title}`, data: { planItemId: item.id, action: 'add' } });
+          bus.emit('task.event', { taskId: task.id, event: ev });
+          bus.emit('plan.updated', { taskId: task.id });
+          sendJson(res, 201, { item, counts: plans.counts(task.id) });
+          return;
+        }
+        if (itemId && method === 'PATCH') {
+          const body = asObject(await readBody(req));
+          let item;
+          try {
+            item = plans.update(task.id, itemId, { title: body.title !== undefined ? String(body.title) : undefined, phase: body.phase !== undefined ? String(body.phase) : undefined, status: body.status !== undefined ? String(body.status) : undefined, priority: body.priority !== undefined ? Number(body.priority) : undefined, notes: body.notes !== undefined ? String(body.notes) : undefined });
+          } catch (err) { throw new HttpError(400, (err as Error).message); }
+          if (!item) throw new HttpError(404, 'Plan item not found');
+          const ev = tasks.addEvent(task.id, { type: 'plan_updated', level: 'info', source: actor, message: `Plan item ${item.id} → ${item.status}: ${item.title}`, data: { planItemId: item.id, action: 'update', status: item.status } });
+          bus.emit('task.event', { taskId: task.id, event: ev });
+          bus.emit('plan.updated', { taskId: task.id });
+          sendJson(res, 200, { item, counts: plans.counts(task.id) });
+          return;
+        }
+        if (itemId && method === 'DELETE') {
+          if (!plans.delete(task.id, itemId)) throw new HttpError(404, 'Plan item not found');
+          bus.emit('plan.updated', { taskId: task.id });
+          sendJson(res, 200, { ok: true, counts: plans.counts(task.id) });
           return;
         }
       }
@@ -941,6 +1180,40 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           return;
         }
       }
+      const integrityMatch = pathname.match(/^\/api\/findings\/([^/]+)\/evidence-integrity$/);
+      if (integrityMatch && method === 'GET') {
+        const finding = findings.resolve(decodeURIComponent(integrityMatch[1]));
+        if (!finding) throw new HttpError(404, 'Finding not found');
+        const items = finding.evidence.map((e) => {
+          let actual = '';
+          let detail = '';
+          let ok = false;
+          try {
+            if (e.kind === 'traffic' && e.trafficId) {
+              const tr = traffic.get(e.trafficId);
+              if (tr) { actual = sha256(formatTrafficEvidence(tr)); ok = actual === e.sha256; detail = ok ? 'Traffic record present; rendered capture matches recorded hash.' : 'Traffic content changed or hash mismatch.'; }
+              else { detail = 'Referenced traffic record is missing.'; }
+            } else if ((e.kind === 'screenshot' || e.kind === 'artifact') && e.artifactId) {
+              const row = findings.getEvidenceRow(e.id);
+              const artifact = tasks.getArtifactRow(e.artifactId);
+              const file = row?.file_path || artifact?.file_path || '';
+              if (artifact) {
+                if (file && fs.existsSync(file)) { actual = sha256(fs.readFileSync(file)); ok = actual === e.sha256 || actual === artifact.sha256; detail = ok ? 'Artifact file present; file SHA-256 matches recorded hash.' : 'Artifact file hash mismatch.'; }
+                else if (artifact.content_text !== null) { actual = sha256(artifact.content_text); ok = actual === e.sha256; detail = ok ? 'Inline artifact content matches hash.' : 'Inline artifact hash mismatch.'; }
+                else detail = 'Artifact file missing from disk.';
+              } else detail = 'Referenced artifact record is missing.';
+            } else if (e.kind === 'note') {
+              actual = sha256(e.contentText ?? ''); ok = actual === e.sha256; detail = ok ? 'Note content matches recorded hash.' : 'Note content changed or hash mismatch.';
+            } else { detail = 'Unsupported evidence kind.'; }
+          } catch (err) { detail = `Verification error: ${(err as Error).message}`; }
+          return { id: e.id, kind: e.kind, title: e.title, ok, expectedSha256: e.sha256, actualSha256: actual, detail };
+        });
+        const digest = sha256(items.map((i) => `${i.id}:${i.expectedSha256}`).sort().join('|'));
+        const ok = items.length > 0 && items.every((i) => i.ok);
+        audit.add(actor, 'finding.evidence_integrity_checked', 'finding', finding.id, { ok, items: items.length });
+        sendJson(res, 200, { findingId: finding.id, ok, noEvidence: items.length === 0, digest, checkedAt: nowIso(), items });
+        return;
+      }
       m = pathname.match(/^\/api\/findings\/([^/]+)\/retest$/);
       if (m && method === 'POST') {
         const body = await readBody(req).then(asObject).catch(() => ({} as Record<string, unknown>));
@@ -1062,8 +1335,8 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           throw new HttpError(404, (err as Error).message);
         }
         const inline = queryOne(url, 'inline') === '1' || queryOne(url, 'inline') === 'true';
-        const ext = payload.report.format === 'markdown' ? 'md' : payload.report.format;
-        const ctype = payload.report.format === 'html' ? 'text/html; charset=utf-8' : payload.report.format === 'json' ? 'application/json; charset=utf-8' : 'text/markdown; charset=utf-8';
+        const ext = payload.report.format === 'markdown' ? 'md' : payload.report.format === 'sarif' ? 'sarif' : payload.report.format;
+        const ctype = payload.report.format === 'html' ? 'text/html; charset=utf-8' : payload.report.format === 'json' ? 'application/json; charset=utf-8' : payload.report.format === 'sarif' ? 'application/sarif+json; charset=utf-8' : 'text/markdown; charset=utf-8';
         const headers: Record<string, string> = { 'content-type': ctype, 'cache-control': 'no-store', 'content-disposition': `${inline ? 'inline' : 'attachment'}; filename="${payload.report.id}.${ext}"` };
         if (payload.report.format === 'html') {
           headers['content-security-policy'] = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
@@ -1111,18 +1384,20 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
   }
 }
 
-function parseFormats(input: unknown): ('markdown' | 'html' | 'json')[] | undefined {
+type ReportFormat = 'markdown' | 'html' | 'json' | 'sarif';
+
+function parseFormats(input: unknown): ReportFormat[] | undefined {
   if (input === undefined) return undefined;
   const raw = Array.isArray(input) ? input.map(String) : String(input).split(',').map((s) => s.trim()).filter(Boolean);
-  const map: Record<string, 'markdown' | 'html' | 'json'> = { md: 'markdown', markdown: 'markdown', html: 'html', json: 'json' };
-  const out: ('markdown' | 'html' | 'json')[] = [];
+  const map: Record<string, ReportFormat> = { md: 'markdown', markdown: 'markdown', html: 'html', json: 'json', sarif: 'sarif' };
+  const out: ReportFormat[] = [];
   for (const r of raw) {
     if (r === 'all') {
-      out.push('markdown', 'html', 'json');
+      out.push('markdown', 'html', 'json', 'sarif');
       continue;
     }
     const f = map[r.toLowerCase()];
-    if (!f) throw new HttpError(400, `Unsupported report format "${r}". Use markdown/md, html, json, or all.`);
+    if (!f) throw new HttpError(400, `Unsupported report format "${r}". Use markdown/md, html, json, sarif, or all.`);
     out.push(f);
   }
   return [...new Set(out)];

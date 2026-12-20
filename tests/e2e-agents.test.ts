@@ -95,14 +95,14 @@ test('E2E: task -> real Pi assessment -> independent verification -> confirmed f
   assert.equal(xss.parameter, 'q');
   assert.equal(bola.parameter, 'id');
 
-  // Pi used only the ProofHound gateway extension tools, and role prompts were distinct.
+  // Pi used only the DRIFT gateway extension tools, and role prompts were distinct.
   const toolsSeen = new Set(mock.state.requests.flatMap((r) => r.tools));
-  assert.ok(toolsSeen.has('proofhound_http') && toolsSeen.has('proofhound_save_finding') && toolsSeen.has('proofhound_submit_verdict'));
-  for (const tool of toolsSeen) assert.ok(tool.startsWith('proofhound_'), `unexpected tool offered to model: ${tool}`);
+  assert.ok(toolsSeen.has('drift_http') && toolsSeen.has('drift_save_finding') && toolsSeen.has('drift_submit_verdict'));
+  for (const tool of toolsSeen) assert.ok(tool.startsWith('drift_'), `unexpected tool offered to model: ${tool}`);
   assert.ok(!toolsSeen.has('bash') && !toolsSeen.has('read') && !toolsSeen.has('write'));
   assert.ok(mock.state.requests.some((r) => r.role === 'assessment'));
   assert.ok(mock.state.requests.some((r) => r.role === 'verifier'));
-  assert.ok(mock.state.requests.some((r) => r.role === 'assessment' && r.messages.some((m: any) => m.role === 'system' && String(m.content).includes('[PROOFHOUND ROLE: ASSESSMENT]') && String(m.content).includes('Scope is enforced server-side'))));
+  assert.ok(mock.state.requests.some((r) => r.role === 'assessment' && r.messages.some((m: any) => m.role === 'system' && String(m.content).includes('[DRIFT ROLE: ASSESSMENT]') && String(m.content).includes('Scope is enforced server-side'))));
   assert.ok(mock.state.requests.some((r) => r.role === 'verifier' && r.messages.some((m: any) => m.role === 'system' && String(m.content).includes('must not trust its claims'))));
 
   // Verification traffic belongs to verifier role; no shell/extra traffic to lab from verifier beyond its GETs.
@@ -112,7 +112,7 @@ test('E2E: task -> real Pi assessment -> independent verification -> confirmed f
 
   // Auto-generated reports: Markdown + HTML + JSON
   const reports = await t.api('GET', `/api/reports?task_id=${task.id}`);
-  assert.deepEqual(reports.map((r: any) => r.format).sort(), ['html', 'json', 'markdown']);
+  assert.deepEqual(reports.map((r: any) => r.format).sort(), ['html', 'json', 'markdown', 'sarif']);
   for (const r of reports) {
     assert.equal(r.findingCount, 2);
     const res = await t.request('GET', `/api/reports/${r.id}/content?inline=1`, undefined, { raw: true });
@@ -192,4 +192,66 @@ test('E2E: task -> real Pi assessment -> independent verification -> confirmed f
   // Retest role prompt was independent and did not reuse assessment/verifier traffic as proof.
   assert.ok(mock.state.requests.some((r) => r.role === 'retest' && r.messages.some((m: any) => m.role === 'system' && String(m.content).includes('independent regression-testing agent'))));
   void providerId;
+});
+
+test('E2E multi-agent: lead delegates to a web specialist Pi session, specialist saves finding + memory, lead integrates, verifier confirms, sessions are revoked', async () => {
+  lab.state.fixed = false;
+  const task = await t.api('POST', '/api/tasks', {
+    projectId,
+    title: 'Delegation assessment',
+    goal: 'Assess /search using a specialist web workstream',
+    instructions: '[DELEGATE_TEST] Delegate the /search XSS workstream to a web specialist, integrate results, and finish.',
+    targets: [lab.url],
+    authorized: true,
+    authorizationNote: 'Owned local test lab',
+    allowStateChanges: true,
+    maxTurns: 30,
+    providerId,
+  });
+  const started = await t.api('POST', `/api/tasks/${task.id}/start`, {});
+  assert.ok(['running', 'completed'].includes(started.status));
+  const done = await waitTerminal(task.id, 60000);
+  assert.equal(done.status, 'completed', `delegated task failed: ${done.error}`);
+
+  // Specialist ran as its own Pi session and role, with lead initiator metadata.
+  assert.ok(mock.state.requests.some((r) => r.role === 'specialist' && r.messages.some((m: any) => m.role === 'system' && String(m.content).includes('[DRIFT ROLE: SPECIALIST]'))));
+  assert.ok(mock.state.requests.some((r) => r.role === 'specialist' && r.messages.some((m: any) => m.role === 'system' && String(m.content).includes('Web Application Specialist'))));
+  assert.ok(mock.state.requests.some((r) => r.role === 'specialist' && r.tools.includes('drift_save_finding')));
+  // Lead received the specialist's structured summary + saved finding id in the delegation tool result.
+  const leadRequests = mock.state.requests.filter((r) => r.role === 'assessment');
+  assert.ok(leadRequests.some((r) => JSON.stringify(r.messages).includes('SPECIALIST SUMMARY')));
+  const events = await t.api('GET', `/api/tasks/${task.id}/events?limit=200`);
+  assert.ok(events.some((e: any) => e.type === 'delegation_started' && e.data.specialist === 'web'));
+  assert.ok(events.some((e: any) => e.type === 'delegation_completed' && e.data.findings.length === 1));
+  assert.ok(events.some((e: any) => e.type === 'specialist_started' && e.data.agent === 'web'));
+
+  // Specialist-attributed finding with memory + endpoint asset automatically recorded.
+  const findings = await t.api('GET', `/api/findings?task_id=${task.id}`);
+  const f = findings.find((x: any) => x.title.includes('specialist'));
+  assert.ok(f, 'specialist finding saved');
+  const detail = await t.api('GET', `/api/findings/${f.id}`);
+  assert.equal(detail.source, 'specialist:web');
+  assert.equal(detail.verificationStatus, 'confirmed', 'specialist finding is independently verified after lead finishes');
+  assert.match(detail.verifications[0].reasoning, /Independently executed/);
+  const knowledge = await t.api('GET', `/api/knowledge?project_id=${projectId}&category=endpoint`);
+  assert.ok(knowledge.some((k: any) => k.title.includes('/search reflects q')));
+  const findingMemory = await t.api('GET', `/api/knowledge?project_id=${projectId}&category=finding`);
+  assert.ok(findingMemory.some((k: any) => k.key === `finding:${f.id}`));
+  const assets = await t.api('GET', `/api/assets?project_id=${projectId}&search=/search`);
+  assert.ok(assets.some((a: any) => a.type === 'endpoint'));
+
+  // Plan has both lead and specialist items. Specialist plan item is persisted against the same task.
+  const plan = await t.api('GET', `/api/tasks/${task.id}/plan`);
+  assert.ok(plan.items.some((i: any) => i.title.startsWith('Lead:')));
+  assert.ok(plan.items.some((i: any) => i.title.startsWith('Specialist:')));
+
+  // Agent session tokens are revoked once runs clean up.
+  await waitFor(async () => {
+    const active = t.platform.db.all(`SELECT id FROM agent_sessions WHERE task_id = ? AND revoked_at IS NULL`, task.id);
+    return active.length === 0;
+  }, { timeoutMs: 8000, intervalMs: 100, label: 'agent sessions revoked' });
+  assert.equal(t.platform.orchestrator.activeRunCount(), 0);
+
+  // Role prompts exposed memory + plan + skills to specialist and lead.
+  assert.ok(mock.state.requests.some((r) => r.role === 'specialist' && r.messages.some((m: any) => m.role === 'system' && String(m.content).includes('Project memory'))));
 });

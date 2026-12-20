@@ -11,7 +11,7 @@ import { pc, printJson, section, table, fmtDate, statusColor } from '../render.j
 export async function runServe(opts: CliOptions & { quiet?: boolean }): Promise<void> {
   const dataDir = resolveDataDir(opts);
   const host = opts.host || '127.0.0.1';
-  const port = opts.port ?? Number(process.env.PROOFHOUND_PORT || 4310);
+  const port = opts.port ?? Number(process.env.DRIFT_PORT || 4310);
   const platform = createPlatform({ dataDir, host, port });
   const recovered = platform.orchestrator.recoverAfterRestart();
   let running: RunningServer | undefined;
@@ -37,20 +37,20 @@ export async function runServe(opts: CliOptions & { quiet?: boolean }): Promise<
     },
   });
   process.on('SIGINT', () => {
-    if (!opts.quiet) process.stdout.write('\nShutting down ProofHound…\n');
+    if (!opts.quiet) process.stdout.write('\nShutting down DRIFT…\n');
     void shutdown(0);
   });
   process.on('SIGTERM', () => void shutdown(0));
   process.on('uncaughtException', (err) => {
-    console.error('[proofhound] uncaught exception:', (err as Error)?.stack || err);
+    console.error('[drift] uncaught exception:', (err as Error)?.stack || err);
   });
   process.on('unhandledRejection', (err) => {
-    console.error('[proofhound] unhandled rejection:', (err as Error)?.stack || String(err));
+    console.error('[drift] unhandled rejection:', (err as Error)?.stack || String(err));
   });
   if (!opts.quiet) {
     const lines = [
       '',
-      pc.bold(pc.cyan('  ProofHound')) + pc.dim(` v${VERSION}`) + ' — AI penetration testing with independent verification',
+      pc.bold(pc.cyan('  DRIFT')) + pc.dim(` v${VERSION}`) + ' — AI penetration testing with independent verification',
       '',
       `  ${pc.dim('Dashboard')}   ${pc.cyan(running.url)}`,
       `  ${pc.dim('API')}         ${pc.cyan(running.url + '/api')}`,
@@ -76,12 +76,12 @@ export async function runStart(opts: CliOptions): Promise<void> {
     return;
   }
   if (result.alreadyRunning) {
-    process.stdout.write(`ProofHound server is already running at ${url}\n`);
+    process.stdout.write(`DRIFT server is already running at ${url}\n`);
     return;
   }
-  process.stdout.write(`${pc.green('ProofHound server started')} at ${pc.cyan(url)}\n`);
+  process.stdout.write(`${pc.green('DRIFT server started')} at ${pc.cyan(url)}\n`);
   process.stdout.write(`  Data dir:  ${dataDir}\n  API token: ${paths.apiTokenFile}\n  Log file:  ${result.logFile}\n`);
-  process.stdout.write(`\nOpen the dashboard in a browser, or try: ${pc.bold('proofhound doctor')} / ${pc.bold('proofhound providers list')}\n`);
+  process.stdout.write(`\nOpen the dashboard in a browser, or try: ${pc.bold('drift doctor')} / ${pc.bold('drift providers list')}\n`);
 }
 
 export async function runStop(opts: CliOptions): Promise<void> {
@@ -90,7 +90,7 @@ export async function runStop(opts: CliOptions): Promise<void> {
   const token = readToken(dataDir);
   if (!token) {
     if (opts.json) printJson({ running: false, stopped: false, message: 'No API token found; server is probably not running.' });
-    else process.stdout.write('ProofHound server is not running (no API token found).\n');
+    else process.stdout.write('DRIFT server is not running (no API token found).\n');
     return;
   }
   try {
@@ -98,7 +98,7 @@ export async function runStop(opts: CliOptions): Promise<void> {
     if (!res.ok) throw new Error('unhealthy');
   } catch {
     if (opts.json) printJson({ running: false, stopped: false });
-    else process.stdout.write('ProofHound server is not running.\n');
+    else process.stdout.write('DRIFT server is not running.\n');
     return;
   }
   const stopped = await stopDaemon(url, token);
@@ -106,7 +106,7 @@ export async function runStop(opts: CliOptions): Promise<void> {
     printJson({ running: !stopped, stopped });
     return;
   }
-  process.stdout.write(stopped ? `${pc.green('ProofHound server stopped')} (active tasks were paused and checkpointed).\n` : `${pc.red('Server did not stop within 15s.')} Check ${path.join(runtimePaths(dataDir).logsDir, 'server.log')}.\n`);
+  process.stdout.write(stopped ? `${pc.green('DRIFT server stopped')} (active tasks were paused and checkpointed).\n` : `${pc.red('Server did not stop within 15s.')} Check ${path.join(runtimePaths(dataDir).logsDir, 'server.log')}.\n`);
 }
 
 export async function runRestart(opts: CliOptions): Promise<void> {
@@ -130,13 +130,13 @@ export async function runStatus(opts: CliOptions): Promise<void> {
     if (opts.json) {
       printJson({ running: false, url, dataDir });
     } else {
-      process.stdout.write(`${pc.yellow('ProofHound server is not running')} at ${url}\nStart it with: ${pc.bold('proofhound start')}\n`);
+      process.stdout.write(`${pc.yellow('DRIFT server is not running')} at ${url}\nStart it with: ${pc.bold('drift start')}\n`);
     }
     return;
   }
   if (!token) {
     if (opts.json) printJson({ running: true, url, health });
-    else process.stdout.write(`ProofHound server is running at ${url} (pid ${health.pid}), but no API token was found for ${dataDir}.\n`);
+    else process.stdout.write(`DRIFT server is running at ${url} (pid ${health.pid}), but no API token was found for ${dataDir}.\n`);
     return;
   }
   const client = new ApiClient({ dataDir, url, token });
@@ -148,12 +148,12 @@ export async function runStatus(opts: CliOptions): Promise<void> {
   const tasks = (dash.tasks ?? {}) as Record<string, number>;
   const findings = (dash.findings ?? {}) as { total: number; byVerification: Record<string, number> };
   const providers = (status.providers ?? {}) as { total: number; configured: number };
-  process.stdout.write(`\n${pc.bold(pc.cyan('ProofHound'))} ${pc.dim('v' + String(status.version))} ${pc.green('● running')}\n`);
+  process.stdout.write(`\n${pc.bold(pc.cyan('DRIFT'))} ${pc.dim('v' + String(status.version))} ${pc.green('● running')}\n`);
   process.stdout.write(`  URL        ${pc.cyan(url)}  ${pc.dim('(pid ' + String(status.pid ?? health.pid) + ', up ' + String(status.uptimeSeconds) + 's)')}\n`);
   process.stdout.write(`  Data dir   ${String(status.dataDir)}\n`);
   process.stdout.write(`  Platform   ${String(status.platform)}/${String(status.arch)} · Node ${String(status.node)} · Pi ${String(status.piVersion)}\n`);
   const browser = status.browser as { available: boolean; enabled: boolean; executable: string | null };
-  process.stdout.write(`  Browser    ${browser.available && browser.enabled ? pc.green('available') : pc.yellow('unavailable')} ${pc.dim(browser.executable ?? 'set PROOFHOUND_BROWSER_PATH')}\n`);
+  process.stdout.write(`  Browser    ${browser.available && browser.enabled ? pc.green('available') : pc.yellow('unavailable')} ${pc.dim(browser.executable ?? 'set DRIFT_BROWSER_PATH')}\n`);
   process.stdout.write(`  Providers  ${providers.configured}/${providers.total} configured\n`);
   process.stdout.write(`  Projects   ${String(dash.projects)}\n`);
   const taskSummary = Object.entries(tasks).map(([k, v]) => `${k}=${v}`).join('  ') || 'none';
@@ -181,13 +181,13 @@ export async function runDoctor(opts: CliOptions): Promise<void> {
   const pi = piCliPath();
   checks.push({ name: 'Pi agent bundle (MIT)', ok: fs.existsSync(pi), required: true, detail: pi });
   const ext = extensionPath();
-  checks.push({ name: 'ProofHound Pi gateway extension', ok: fs.existsSync(ext), required: true, detail: ext });
+  checks.push({ name: 'DRIFT Pi gateway extension', ok: fs.existsSync(ext), required: true, detail: ext });
   const webIndex = path.join(webDistDir(), 'index.html');
   checks.push({ name: 'Dashboard build', ok: fs.existsSync(webIndex), required: false, detail: webIndex });
   const browser = findBrowserExecutable();
-  checks.push({ name: 'Chromium/Chrome/Edge for browser testing', ok: Boolean(browser), required: false, detail: browser ?? 'not found — set PROOFHOUND_BROWSER_PATH (browser tools optional)' });
+  checks.push({ name: 'Chromium/Chrome/Edge for browser testing', ok: Boolean(browser), required: false, detail: browser ?? 'not found — set DRIFT_BROWSER_PATH (browser tools optional)' });
   let online = false;
-  let serverDetail = 'not running (start with "proofhound start")';
+  let serverDetail = 'not running (start with "drift start")';
   const url = resolveUrl(opts, dataDir);
   try {
     const res = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1500) });
@@ -199,14 +199,14 @@ export async function runDoctor(opts: CliOptions): Promise<void> {
   } catch {
     /* offline */
   }
-  checks.push({ name: 'ProofHound server reachable', ok: online, required: false, detail: serverDetail });
+  checks.push({ name: 'DRIFT server reachable', ok: online, required: false, detail: serverDetail });
   const token = readToken(dataDir);
   checks.push({ name: 'API token available', ok: Boolean(token), required: false, detail: token ? paths.apiTokenFile : 'start the server once to generate it' });
   const ok = checks.every((c) => c.ok || !c.required);
   if (opts.json) {
     printJson({ ok, platform: process.platform, arch: process.arch, dataDir, checks });
   } else {
-    process.stdout.write(`\n${pc.bold('ProofHound doctor')} ${pc.dim(`(${process.platform}/${process.arch})`)}\n\n`);
+    process.stdout.write(`\n${pc.bold('DRIFT doctor')} ${pc.dim(`(${process.platform}/${process.arch})`)}\n\n`);
     for (const c of checks) {
       const mark = c.ok ? pc.green('✔') : c.required ? pc.red('✘') : pc.yellow('!');
       process.stdout.write(`  ${mark} ${c.name.padEnd(38)} ${pc.dim(c.detail)}\n`);

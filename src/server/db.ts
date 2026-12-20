@@ -332,7 +332,81 @@ export class Database {
         entity_id TEXT NOT NULL DEFAULT '',
         detail_json TEXT
       );
+
+      CREATE TABLE IF NOT EXISTS agent_sessions (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        role TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
+        token_hash TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        revoked_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_sessions_task ON agent_sessions(task_id, revoked_at);
+
+      CREATE TABLE IF NOT EXISTS knowledge_entries (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        task_id TEXT,
+        category TEXT NOT NULL,
+        key TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        confidence TEXT NOT NULL DEFAULT 'medium',
+        source TEXT NOT NULL DEFAULT 'assessment',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_unique ON knowledge_entries(project_id, category, key) WHERE key != '';
+      CREATE INDEX IF NOT EXISTS idx_knowledge_project ON knowledge_entries(project_id, updated_at);
+
+      CREATE TABLE IF NOT EXISTS assets (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        type TEXT NOT NULL,
+        value TEXT NOT NULL,
+        normalized TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT '',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        first_task_id TEXT,
+        last_task_id TEXT,
+        first_seen TEXT NOT NULL,
+        last_seen TEXT NOT NULL,
+        UNIQUE(project_id, type, normalized)
+      );
+      CREATE INDEX IF NOT EXISTS idx_assets_project ON assets(project_id, type);
+
+      CREATE TABLE IF NOT EXISTS task_plan_items (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        phase TEXT NOT NULL DEFAULT 'testing',
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        priority INTEGER NOT NULL DEFAULT 2,
+        notes TEXT NOT NULL DEFAULT '',
+        position INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_plan_task ON task_plan_items(task_id, position);
+
+      CREATE TABLE IF NOT EXISTS webhooks (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        events_json TEXT NOT NULL DEFAULT '[]',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        secret_encrypted TEXT,
+        secret_hint TEXT NOT NULL DEFAULT '',
+        last_status INTEGER,
+        last_message TEXT NOT NULL DEFAULT '',
+        last_triggered_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
-    this.exec(`INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '1');`);
+    this.exec(`INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '2');`);
   }
 }

@@ -20,7 +20,7 @@ export async function providersList(client: ApiClient, opts: CliOptions): Promis
     return;
   }
   if (!list.length) {
-    process.stdout.write('No providers configured. Add one with: proofhound providers add --kind tokenrouter\n');
+    process.stdout.write('No providers configured. Add one with: drift providers add --kind tokenrouter\n');
     return;
   }
   process.stdout.write(
@@ -39,7 +39,7 @@ export async function providersList(client: ApiClient, opts: CliOptions): Promis
       ]),
     ) + '\n',
   );
-  process.stdout.write(pc.dim('\n* = default provider. Set a key with: proofhound providers set-key <id>\n'));
+  process.stdout.write(pc.dim('\n* = default provider. Set a key with: drift providers set-key <id>\n'));
 }
 
 export async function providersShow(client: ApiClient, id: string, opts: CliOptions): Promise<void> {
@@ -74,8 +74,8 @@ export async function providersAdd(client: ApiClient, opts: CliOptions & { name?
     return;
   }
   process.stdout.write(`${pc.green('Provider created')}: ${created.name} ${pc.dim(created.id)} (${created.kind}, ${created.baseUrl})\n`);
-  if (!created.hasKey) process.stdout.write(pc.yellow(`No API key stored yet. Set one with: proofhound providers set-key ${created.id}\n`));
-  process.stdout.write(`Test the connection with: proofhound providers test ${created.id}\n`);
+  if (!created.hasKey) process.stdout.write(pc.yellow(`No API key stored yet. Set one with: drift providers set-key ${created.id}\n`));
+  process.stdout.write(`Test the connection with: drift providers test ${created.id}\n`);
 }
 
 export async function providersUpdate(client: ApiClient, id: string, opts: CliOptions & { name?: string; kind?: string; baseUrl?: string; apiType?: string; key?: string; keyStdin?: boolean; defaultModel?: string; default?: boolean }): Promise<void> {
@@ -136,7 +136,7 @@ export async function providersModels(client: ApiClient, id: string, opts: CliOp
     return;
   }
   if (!p.models.length) {
-    process.stdout.write('No models cached. Run: proofhound providers refresh ' + p.id + '\n');
+    process.stdout.write('No models cached. Run: drift providers refresh ' + p.id + '\n');
     return;
   }
   process.stdout.write(`\n${pc.bold(p.name)} models (${p.models.length}) — default: ${p.defaultModel || '—'}\n\n`);

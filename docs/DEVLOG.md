@@ -99,3 +99,30 @@ DRIFT v1 established the foundation: original TypeScript server + built-in SQLit
 - Live TokenRouter smoke with user key.
 - Rate governor/request budget controls; longer soak/performance benchmarks; external security review.
 - Additional specialist presets/playbooks (cloud, mobile, GraphQL-specific) and optional CI integrations.
+
+
+---
+
+# v3 Deep Security Engine Transformation (v3.0.0)
+
+Branch: `v3-deep-engine` (from v2 `3f85ffb`). Date: 2026-12-20.
+
+## v3 delivery checklist
+
+- [x] Security core: `security/network.ts` private/reserved IPv4/IPv6 classification (mapped/NAT64), DNS TTL cache + pinned connections, explicit IP/CIDR local policy; scope rewritten externally and tested.
+- [x] HTTP hardening: response/decompression caps, total wall-clock deadline, GET no-body, origin-scoped cookies, cross-origin redirect stripping + state-change redirect block.
+- [x] Browser egress proxy (HTTP/CONNECT/upgrade, pinned IP, governor, provenance, service-worker deny), per-role profiles, TLS verify default, sandbox-first launch, ServiceWorker register block in depth.
+- [x] Resource governor (per-task requests/host/concurrency/rate/burst/size/tool/external runs/timeouts) wired into HTTP/proxy/browser/adapters + settings API/CLI/UI.
+- [x] Provider/cost: pricing/free/tags/endpoints parsing, real `piModelsConfig` costs, atomic role resolution, corrected thinking defaults/fallback, live probe endpoint/CLI/UI (streaming/tools/JSON/reasoning/usage/retries/timeout/redaction), token/cache/cost ledger & costBasis; mock probe tests pass. Live TokenRouter probe awaiting key in env.
+- [x] Evidence & verification: category/machine-evidence gate, strict verdict fields, fresh session/run-bound evidence, finding assignment, single-shot verdicts, retest comparison/no auto-confirm, coverage+plan finish gate, provenance across traffic/artifacts/evidence, signed hash-chained manifests with live verify (API/CLI/UI/tests), deep report redaction + content security headers.
+- [x] Hunting engine: 17 controlled test actions with negative controls/evidence/coverage; benchmark 24 scenarios (12 classes × pos/neg) precision/recall 1/1 FPR/FNR 0/0 on local lab.
+- [x] Recon depth: HTML parser crawl, acorn AST JS analysis, source maps, pinned TLS chain/hostname, DNS SPF/DMARC/classification, takeover leads, OpenAPI/GraphQL/JWT improvements, parameters/auth_surface/api_inventory/playbook precheck + asset ingestion/edges.
+- [x] External adapters: 9 tools (`nuclei`, `httpx`, `subfinder`, `katana`, `naabu`, `dnsx`, `ffuf`, `semgrep`, `zap`) with fixed argv/no shell, input allowlists, scope pre/post-filtering (observations/assets/result rows), workspace/env isolation, timeout/abort process-tree kill, raw artifact, ledger, coverage/events, operator API/CLI; mock executable tests.
+- [x] Approvals: atomic decide race, timeout/abort/cancel waiter settlement, heuristic risk score/reasons; UI/API risk badges; tests.
+- [x] Asset graph edges table/ingestion/API/CLI; recovery run ledger interruption; task delete cleanup.
+- [x] API/CLI/UI parity: v3 routes, CLI commands, REPL findings fix; dashboard additions preserve Carbon & Signal (Settings limits, Providers probe/free labels, Task Coverage/Runs & tools/manifests, approval risk).
+- [x] Benchmark harness `tests/helpers/benchmark-runner.ts`, `scripts/benchmark-v3.mjs`, JSON/Markdown results `docs/BENCHMARK_V3.{json,md}`, test `v3-benchmark.test.ts`.
+- [x] Docs: AUDIT_V3, V3_RESEARCH_MATRIX, BENCHMARK_V3, README, FEATURE_MATRIX, ARCHITECTURE, API, CLI, USER_GUIDE, SECURITY, TESTING, TEST_REPORT, WINDOWS_TESTING, THIRD_PARTY_NOTICES (new MIT deps + adapter upstream licenses), DEVLOG, CI workflow.
+- [x] Full Linux suite + Wine v3 validation; screenshots regenerated; package version 3.0.0; no secrets committed.
+- [ ] Live TokenRouter full probe/assessment: blocked in this session because `TOKENROUTER_API_KEY` is not present in the environment. Earlier live `/v1/models` validation was done with the user-supplied key; `tests/tokenrouter-live.test.ts` is ready and skipped until the env var is set. Do not commit the key.
+- [ ] `.github/workflows/ci.yml` upload to GitHub: workflow authored (also at `docs/ci-example.yml`) but push rejected because current OAuth token lacks `workflow` scope (`gist, read:org, repo`). Local untracked copy remains at `.github/workflows/ci.yml`; run `gh auth refresh -h github.com -s workflow` and commit/push it to enable hosted CI. Hosted execution not run here.

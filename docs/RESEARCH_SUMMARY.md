@@ -1,6 +1,6 @@
 # Research Summary & License Audit
 
-This document summarizes the source-level research behind DRIFT. The v2 feature comparison and clean-room capability map is in [FEATURE_MATRIX.md](FEATURE_MATRIX.md). Full, file-cited analyses are in:
+This document summarizes the source-level research behind DRIFT. The v3 feature comparison, clean-room capability map and v3 source-level research matrix are in [FEATURE_MATRIX.md](FEATURE_MATRIX.md), [V3_RESEARCH_MATRIX.md](V3_RESEARCH_MATRIX.md) and [AUDIT_V3.md](AUDIT_V3.md). Full, file-cited analyses are in:
 
 - [docs/research/01-strix-shannon.md](research/01-strix-shannon.md)
 - [docs/research/02-pentagi-cai-artex.md](research/02-pentagi-cai-artex.md)
@@ -17,7 +17,7 @@ This document summarizes the source-level research behind DRIFT. The v2 feature 
 | CAI | Split license: MIT-derived components + proprietary “research/academic only” additions; archived repository | **No code reused** (commercial/production use of additions prohibited). |
 | Pi (`pi-mono`) | MIT | **Used as npm runtime dependency** (`@earendil-works/pi-coding-agent` 1.10.0). Original DRIFT extension/orchestration built around its documented RPC/SDK and extension APIs. |
 
-No dependency with a copyleft license was added to DRIFT's runtime dependencies. Runtime deps: Pi (MIT), playwright-core (Apache-2.0), commander (MIT), picocolors (ISC), typebox (MIT). Dev deps: TypeScript (Apache-2.0), Vite/React tooling (MIT).
+No dependency with a copyleft license was added to DRIFT's runtime dependencies. Runtime deps: Pi (MIT), playwright-core (Apache-2.0), commander (MIT), picocolors (ISC), typebox (MIT), yaml (ISC), node-html-parser (MIT), acorn/acorn-walk (MIT). Dev deps: TypeScript (Apache-2.0), Vite/React tooling (MIT). External tool adapters are not bundled; upstream licenses (mostly MIT, Semgrep LGPL-2.1 external process only, ZAP Apache-2.0) are listed in THIRD_PARTY_NOTICES.md.
 
 ## Key lessons per project → DRIFT decisions
 

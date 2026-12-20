@@ -11,7 +11,10 @@ DRIFT's original source code (everything in `src/`, `web/src/`, `tests/`, `bin/`
 | `commander` | 14.0.3 | MIT | CLI argument parsing |
 | `picocolors` | 1.1.1 | ISC | Terminal colors |
 | `typebox` | 1.4.10 | MIT | JSON schema definitions for Pi extension tool parameters |
-| `yaml` | 2.9.0 | ISC | Parsing YAML OpenAPI/Swagger specifications in recon v2 (repo `src/server/tools/recon.ts`) |
+| `yaml` | 2.9.0 | ISC | Parsing YAML OpenAPI/Swagger specifications in recon (`src/server/tools/recon.ts`) |
+| `node-html-parser` | 9.x | MIT | HTML DOM parsing for crawl, parameter, auth-surface and API-inventory recon (`src/server/tools/recon-intel.ts`) |
+| `acorn` | 8.x | MIT | JavaScript AST parsing for endpoint/parameter/GraphQL/source-map analysis (`src/server/tools/recon-intel.ts`) |
+| `acorn-walk` | 8.x | MIT | AST traversal for JavaScript analysis |
 
 ## Development dependencies (not required at runtime unless running tests/build)
 
@@ -38,7 +41,7 @@ The full SIL Open Font License 1.1 text is included at [docs/OFL-1.1.txt](docs/O
 
 ## Research references — no code reused
 
-DRIFT was designed after source-level study of these open-source projects. **No source code from these repositories was copied, adapted, or vendored into DRIFT.** Only architectural ideas and lessons informed the original TypeScript implementation. Comparison details are in [docs/FEATURE_MATRIX.md](docs/FEATURE_MATRIX.md) and [docs/RESEARCH_SUMMARY.md](docs/RESEARCH_SUMMARY.md).
+DRIFT was designed after source-level study of these open-source projects. **No source code from these repositories was copied, adapted, or vendored into DRIFT.** Only architectural ideas and lessons informed the original TypeScript implementation. Comparison details are in [docs/FEATURE_MATRIX.md](docs/FEATURE_MATRIX.md), [docs/V3_RESEARCH_MATRIX.md](docs/V3_RESEARCH_MATRIX.md) and [docs/RESEARCH_SUMMARY.md](docs/RESEARCH_SUMMARY.md).
 
 | Project | License observed | Reuse decision |
 | --- | --- | --- |
@@ -50,6 +53,24 @@ DRIFT was designed after source-level study of these open-source projects. **No 
 | Pi (`badlogic/pi-mono`) | MIT | **Used as runtime dependency** in unmodified form (`@earendil-works/pi-coding-agent` 1.10.0). Studied harness/RPC/extension/session/model architecture; DRIFT's extension, orchestrator, gateway and all other code are original. |
 
 License texts of reference clones were inspected directly during research; summaries and file references are in [docs/research/](docs/research/) and [docs/RESEARCH_SUMMARY.md](docs/RESEARCH_SUMMARY.md).
+
+## External security tool adapters (not bundled)
+
+DRIFT v3 can invoke operator-installed external tools only through confined, scope-enforced adapters (`src/server/tools/adapters/`). No source code or binaries from these projects are bundled, copied or vendored; they are spawned as separate processes with fixed argv (no shell), input allowlists, per-run workspaces, timeouts/cancellation and scope pre/post-filtering. Operators install them under their own licenses.
+
+| Adapter | Upstream tool | License (upstream) | Notes |
+| --- | --- | --- | --- |
+| `nuclei` | ProjectDiscovery nuclei | MIT | Local operator template directory only; no cloud/interactsh/auto-download |
+| `httpx` | ProjectDiscovery httpx | MIT | Routed through DRIFT egress proxy |
+| `subfinder` | ProjectDiscovery subfinder | MIT | Passive OSINT requires explicit `allow_passive_osint=true`; results not auto-scoped |
+| `katana` | ProjectDiscovery katana | MIT | Routed through DRIFT egress proxy |
+| `naabu` | ProjectDiscovery naabu | MIT | TCP connect scan with explicit ports only |
+| `dnsx` | ProjectDiscovery dnsx | MIT | DNS answers scope-filtered |
+| `ffuf` | ffuf | MIT | Path/query FUZZ only, curated wordlist, proxy-pinned |
+| `semgrep` | Semgrep OSS | LGPL-2.1 | External process only; local rule config inside task workspace; no registry/auto |
+| `zap` | OWASP ZAP baseline | Apache-2.0 | Passive baseline wrapper/parser; operator must configure ZAP proxy/install |
+
+Adapter output is treated as leads only; observations/assets/results are scope-filtered and a raw output artifact is preserved for audit.
 
 ## Research publications / specifications
 

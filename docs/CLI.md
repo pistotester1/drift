@@ -1,4 +1,4 @@
-# DRIFT v2 — CLI Reference
+# DRIFT v3 — CLI Reference
 
 The terminal is a primary control center. DRIFT's CLI (`drift`) and interactive REPL share the same REST API, SQLite database and live event stream as the dashboard.
 
@@ -6,7 +6,7 @@ Global options may be placed before or after subcommands:
 
 | Option | Description |
 | --- | --- |
-| `--url <url>` | Server URL (default `DRIFT_URL`, `data/server.json`, then `http://127.0.0.1:4310`) — **global option; webhook URLs use `--endpoint`** |
+| `--url <url>` | Server URL (default `DRIFT_URL`, `data/server.json`, then `http://127.0.0.1:4310`) — **global option; webhook URLs use `--endpoint`; `tasks test` target uses `--target-url`** |
 | `--data-dir <dir>` | Data directory (default platform dir or `DRIFT_HOME`) |
 | `--port <port>` | Server port for daemon/URL resolution (default 4310 or `DRIFT_PORT`) |
 | `--host <host>` | Bind address for `serve`/`start` (default `127.0.0.1`) |
@@ -41,6 +41,7 @@ drift providers update <id> [--name ...] [--base-url ...] [--api-type ...] [--ki
     [--key-stdin|--key] [--default-model ...] [--default]
 drift providers set-key <id> [--key-stdin | --key KEY]     # hidden prompt if TTY and no flag
 drift providers test <id>       # GET {baseUrl}/models with stored key; refreshes catalogue
+drift providers probe <id> [--model ID] [--thinking LEVEL]   # live chat/stream/tools/JSON/reasoning/usage probe
 drift providers refresh <id>    # alias of test
 drift providers models <id>
 drift providers default <id>
@@ -83,7 +84,17 @@ drift tasks restart <id> [--no-start]
 drift tasks delete <id> [--yes]
 drift tasks logs <id> [--limit N] [--level warn|error|success|info] [--types a,b] [-f]
 drift tasks watch <id> [--json]
+drift tasks runs <id> [--limit N]              # execution ledger: role, model, turns, tokens, cost/basis, errors
+drift tasks tools <id> [--limit N]             # external adapter execution ledger
+drift tasks coverage <id>                      # coverage summary, entries, gaps
+drift tasks coverage <id> --record --endpoint /path --method GET --vuln-class xss --status candidate --notes "..." [--traffic trf_...]
+drift tasks traffic <id> [--limit N] [--search Q] [--method M] [--status CODE]
+drift tasks artifacts <id>                     # artifact provenance table
+drift tasks tool <id> <tool> [--args '<json>'] # operator tool: drift_scope/http/recon/test/coverage/tool/...
+drift tasks test <id> --action <action> [--target-url URL] [--parameter NAME] [--method M] [--args '<json>']
 ```
+
+`tasks test` runs a controlled engine action (`xss_scan`, `sqli_scan`, `nosqli_scan`, `ssti_scan`, `command_injection`, `path_traversal`, `open_redirect`, `cors`, `host_header`, `cache_probe`, `hpp`, `prototype_pollution`, `ssrf_probe`, `authz_matrix`, `workflow`, `race`, `diff`) and records observations/coverage/provenance. `--target-url` is used instead of `--url` because `--url` is the global server URL option. Operator execution is audited and excludes agent-lifecycle/finding/verdict spoofing tools.
 
 - Targets accept URLs, domains (`*.example.com` enables subdomains), `domain example.com subdomains [ports 80,443]`, IPs and CIDRs. Without targets, project scope entries are inherited; otherwise creation fails.
 - Without TTY flags, `tasks create` prompts interactively and requires explicit authorization confirmation. Scripts must pass `--authorized --authorization-note "..."`.
@@ -221,3 +232,32 @@ Prompts with `drift> `. Context shortcuts: `use task <id>`, `use finding <id>`, 
 | `DRIFT_BROWSER_HEADED=1` | Launch browser headed (default headless) |
 | `DRIFT_DEBUG_RPC=1` | Log raw Pi RPC events to stderr for debugging (never logs API keys) |
 | `TOKENROUTER_API_KEY` | Optional live TokenRouter test only (not used by the app at runtime) |
+
+
+## v3 command groups
+
+### Evidence manifests
+
+```bash
+drift evidence list <task>
+drift evidence create <task>                 # signed hash-chained snapshot
+drift evidence show <manifest>               # metadata + payload summary
+drift evidence verify <manifest> [--live]    # signature/digest/chain (+ live evidence re-hash); exits 1 on failure
+```
+
+### Adapters
+
+```bash
+drift adapters list [--probe]                # 9 adapters, availability, versions, proxy routing
+drift adapters run <task> <tool> [--args '<json>']   # operator-initiated confined external tool run
+```
+
+### Assets edges & settings limits
+
+```bash
+drift assets edges [--project ID] [--relation loads-script] [--limit N]
+
+drift settings set   --max-requests-per-task 1500 --max-requests-per-host 1000   --max-concurrent-per-host 6 --requests-per-second 100 --burst-requests 50   --max-response-bytes 3145728 --max-decompressed-bytes 5242880   --max-tool-calls 500 --max-external-tool-runs 25   --external-tool-timeout-seconds 120
+```
+
+`drift settings show` displays resource limits. `tasks runs` and `tasks tools` show token/cost/tool execution provenance. The REPL `findings` shortcut now preserves explicit subcommands (`findings list`, `findings show <id>`, `findings retest <id>`, ...) while still scoping bare `findings [filters]` to the selected task.

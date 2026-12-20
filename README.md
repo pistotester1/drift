@@ -1,8 +1,8 @@
 # DRIFT
 
-**Proof over noise.** DRIFT is a unified, local-first AI penetration testing and bug-hunting platform: a multi-agent assessment team on the [Pi](https://github.com/badlogic/pi-mono) harness, independent fresh-context verification, an automatically built attack-surface graph, durable project memory, evidence integrity checks, retests, professional reports, and a complete terminal + web control plane.
+**Proof over noise.** DRIFT is a unified, local-first AI penetration testing and bug-hunting platform: a multi-agent assessment team on the [Pi](https://github.com/badlogic/pi-mono) harness, deterministic controlled vulnerability tests, advanced parser-based recon, confined external tool adapters, independent fresh-evidence verification, signed hash-chained evidence manifests, an automatically built attack-surface graph, durable project memory, retests, professional reports, and a complete terminal + web control plane.
 
-**Version 2.0.0** · Apache-2.0 · Node.js ≥ 22.19 · Linux / Windows / macOS · built-in SQLite · no Docker, Temporal or external database required.
+**Version 3.0.0** · Apache-2.0 · Node.js ≥ 22.19 · Linux / Windows / macOS · built-in SQLite · no Docker, Temporal or external database required.
 
 ![DRIFT operations overview](docs/screenshots/01-overview-empty.png)
 
@@ -15,27 +15,38 @@
 Most AI security tools optimize for finding volume. DRIFT is built around a different standard: **a finding is only confirmed when a separate, fresh-context verifier reproduces it with new evidence.**
 
 1. **Assessment lead** scopes the work, maintains a plan and project memory, and delegates focused workstreams to specialist Pi sessions (`drift_delegate`).
-2. **Specialists** (recon, web, API, access control, injection, business logic) run as isolated Pi subprocesses in the same task scope. They share memory, plan and assets, save evidence-backed candidates tagged `specialist:<name>`, and return a structured summary to the lead.
-3. **Independent verifier** is a fresh Pi session with a fresh browser profile. It receives candidate claims as untrusted input and must capture **fresh verifier-owned evidence** — original assessment traffic cannot be cited as proof.
+2. **Specialists** (recon, web, API, auth, access control, injection, business logic, review) run as isolated Pi subprocesses in the same task scope with separate browser profiles. They share memory, plan and assets, save evidence-backed candidates tagged `specialist:<name>`, and return a structured summary to the lead.
+3. **Independent verifier** is a fresh Pi session with a fresh browser profile, bound to the assigned finding. It receives candidate claims as untrusted input, must capture **fresh verifier-owned evidence from its own session/run**, and for `confirmed` must record a negative control, realistic impact assessment, `security_relevant=true` and `reproduced!=false`. Verdicts are single-shot.
 4. **Retest agent** re-tests findings after remediation in a fresh session and records `fixed`, `still_present`, `partial` or `inconclusive` with fresh evidence and a side-by-side comparison.
 5. **Falsified candidates stay visible** in the report appendix. Duplicate fingerprints and similar findings are linked automatically but never silently dropped.
-6. **Evidence integrity** can be verified on demand: SHA-256 hashes for traffic captures, artifacts, screenshots and notes are checked against recorded hashes, exposing tampering or corruption.
+6. **Evidence integrity** can be verified on demand: SHA-256 hashes for traffic captures, artifacts, screenshots and notes expose tampering, and signed hash-chained evidence manifests snapshot a task's findings/evidence/traffic/artifacts for later live verification and external anchoring.
 
 ---
 
-## What is in DRIFT v2
+## What is in DRIFT v3
+
+### Hunting engine, recon & external adapters (v3)
+- **Controlled differential test engine** (`drift_test`): `diff`, `xss_scan`, `sqli_scan`, `nosqli_scan`, `ssti_scan`, `command_injection`, `path_traversal`, `open_redirect`, `cors`, `host_header`, `cache_probe`, `hpp`, `prototype_pollution`, `ssrf_probe` (harmless loopback callback or authorized callback URL), `authz_matrix` (identity comparison using status/body/JSON/sensitive-field signals), `workflow` and `race`. Returns candidate/negative observations with baseline controls, evidence traffic IDs and coverage cells. State-changing actions require approval unless pre-approved.
+- **Advanced recon**: HTML parser-based crawling (forms, inputs, links, scripts, source maps), acorn AST JavaScript analysis (endpoints, methods, parameters, GraphQL ops, secrets redacted, source-map analysis), pinned TLS chain/hostname checks, DNS SPF/DMARC + classified answers, subdomain wildcard/CNAME takeover leads, richer OpenAPI/GraphQL/JWT, expanded content discovery with soft-404 control, plus `parameters`, `auth_surface`, `api_inventory` and playbook precheck actions.
+- **Confined external tool adapters** (`drift_tool`, operator API/CLI): `nuclei`, `httpx`, `subfinder`, `katana`, `naabu`, `dnsx`, `ffuf`, `semgrep`, `zap`. Fixed argv/no shell, input key allowlists, explicit binary paths, per-run workspace, run-scoped env, process-tree timeout/cancellation, bounded stdout/stderr, raw output artifact, execution ledger, scope pre/post-filtering of observations/assets/result rows, coverage cells and events. External matches are leads only. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for upstream licenses.
+- **Coverage ledger** (`drift_coverage` + API/CLI/UI): cells keyed by endpoint/method/vuln class/identity/status/result/evidence; summary, per-class counts and gap detection; finish gate requires non-empty coverage and explicit unresolved notes for open plan items.
+- **Resource governor**: per-task request quota, per-host quota, concurrency queue with abort, token-bucket rate limit, response/decompression size caps, tool-call and external-tool-run budgets, configurable in Settings/CLI/API; stats exposed in health.
+- **Network security**: DNS resolution with TTL cache and IP pinning (no re-resolution after scope check), private/loopback/link-local/metadata/reserved IPv4+IPv6 blocking (mapped/NAT64 included), explicit IP/CIDR scope required for local labs, pinned TLS verification by default, decompression/wall-clock bounds, cookie origin isolation and cross-origin redirect credential stripping / state-changing redirect block.
+- **Browser egress proxy**: every Chromium context routes through a local HTTP/CONNECT/upgrade proxy enforcing scope against pinned IPs, blocking service-worker script requests, recording provenance traffic and capping tunnel bytes; per-full-role isolated browser profiles; sandbox-first launch with recorded fallback flag.
+- **Signed evidence manifests**: HMAC-SHA256 + SHA-256 hash chain over finding/evidence/traffic/artifact snapshots, with chain/signature/digest/live verification via API, CLI (`drift evidence ...`) and dashboard.
+- **Execution ledger, coverage, tool ledger & cost accounting**: `task_runs`, `test_coverage`, `tool_executions`, `evidence_manifests` tables; per-run tokens/cache/cost/costBasis (`reported`/`estimated`/`free`/`unknown`), interrupted-run recovery, agent message redaction, provider pricing/free/endpoint parsing and a live model probe (`providers probe` / Providers UI) for streaming, tool calling, structured JSON, reasoning parameter, retries/timeout and usage extraction.
 
 ### Multi-agent assessment & intelligence
-- **Lead → specialist delegation** via `drift_delegate`, with six specialist presets: recon, web, API, access control (IDOR/BOLA/BFLA), injection, business logic. Specialists cannot delegate recursively, submit verdicts or finish assessments. Session tokens are random, stored only as SHA-256 hashes, role-scoped and revoked when the process exits.
+- **Lead → specialist delegation** via `drift_delegate`, with eight specialist presets: recon, web, API, auth, authz (IDOR/BOLA/BFLA), injection, business logic, review. Specialists cannot delegate recursively, submit verdicts or finish assessments. Session tokens are random, stored only as SHA-256 hashes, role-scoped and revoked when the process exits.
 - **Durable project memory** (`knowledge_entries`, agent tool `drift_memory`): technologies, targets, endpoints, auth behavior, dead ends and verified findings are shared across tasks in a project. Verifier and retest prompts exclude candidate finding claims from injected memory to reduce anchoring.
-- **Automatic attack-surface graph** (`assets`): domains, IPs, services, endpoints, parameters, technologies and certificates are ingested from targets, HTTP requests, recon actions and findings. Agents query it via `drift_assets`.
+- **Automatic attack-surface graph** (`assets` + `asset_edges`): domains, IPs, services, endpoints, parameters, technologies and certificates are ingested from targets, HTTP requests, recon actions, findings and adapters; relationships (`loads-script`, `form-submits-to`, `links-to`, `references-endpoint`, `exposes-endpoint`, `accepts-parameter`) are recorded and exposed via API/CLI. Agents query it via `drift_assets`.
 - **Engagement plan / coverage checklist** (`task_plan_items`, `drift_plan`): the lead and specialists add and complete workstreams; operators can curate the plan in the dashboard Plan tab or with `drift plan`.
 - **Security playbooks** (8 built-in skills: recon, web, API, authz, injection, business logic, browser, verification) loaded on demand with `drift_skill`, with metadata exposed in the UI and CLI.
 - **Advanced recon toolkit**: HTTP gateway with traffic capture and cookie jars, real Chromium browser tools, DNS/TLS/scope-filtered port probes/subdomains/fingerprinting/robots/CORS/headers/methods/sensitive paths, plus v2 crawl, JavaScript analysis, OpenAPI/Swagger (JSON/YAML), GraphQL introspection, JWT analysis and baseline content discovery.
 - **No shell, ever.** Pi launches with all built-in tools disabled (`--no-builtin-tools --no-extensions ... -e src/agent/extension.mjs`); only `drift_*` gateway tools are exposed, with per-role allowlists and server-side scope checks.
 
 ### Verification, retests & reporting
-- **Four explicit verdicts**: `confirmed`, `potential`, `inconclusive`, `falsified` (plus pending while queued). Triage status is independent.
+- **Four explicit verdicts**: `confirmed`, `potential`, `inconclusive`, `falsified` (plus pending while queued). Triage status is independent. Non-inconclusive verdicts require fresh evidence from the bound verifier session/run; `confirmed` additionally requires negative control, impact assessment, security relevance, reproduction and medium/high confidence.
 - **Gateway-enforced evidence ownership**: confirmed verdicts require fresh verifier-role traffic or artifacts; retests require fresh retest-role evidence.
 - **Retests** are tasks sharing the same lifecycle, approval queue and event stream; attempts are numbered and compared to the original verification; only one active retest per finding.
 - **Evidence integrity verification** via API, CLI (`drift findings integrity <id>`) and finding UI.
@@ -49,7 +60,7 @@ Most AI security tools optimize for finding volume. DRIFT is built around a diff
 - **New v2 workspace pages**: Attack surface, Memory & knowledge (full CRUD), Agents, Tools & skills (catalog, playbook reader, external binary detection), Integrations (signed webhook CRUD + test delivery), System health (DB integrity, harness, browser, providers, storage, memory, errors). Task detail adds a Plan tab; finding detail adds evidence integrity verification; reports include SARIF.
 - **Notification webhooks**: JSON payloads for `task.completed`, `task.failed`, `approval.requested`, `finding.verified`, `retest.completed` and `webhook.test`, with optional HMAC-SHA256 signing (`X-DRIFT-Signature-256`), encrypted signing secrets, last-delivery status and zero impact on task execution.
 - **System health** diagnostics: SQLite `PRAGMA quick_check`, Pi bundle/extension presence, provider configuration, browser availability, webhook failures, disk usage, memory and recent error events.
-- **Terminal parity**: full Commander CLI + REPL for daemon, providers, projects/scope, tasks, findings (including integrity), retests, approvals, reports, settings, audit, assets, knowledge, plan, catalog, integrations, system health and JSON output.
+- **Terminal parity**: full Commander CLI + REPL for daemon, providers (including `probe`), projects/scope, tasks (including `runs`, `tools`, `coverage`, `traffic`, `artifacts`, `tool`, `test`), findings (including integrity), retests, approvals, reports, evidence manifests, adapters, settings (including resource limits), audit, assets (including `edges`), knowledge, plan, catalog, integrations, system health and JSON output.
 
 ### Platform
 - **Pi first-class foundation**: one Pi RPC subprocess per agent run; persisted sessions support pause/restart → resume; verifier/retest always start fresh.
@@ -64,21 +75,21 @@ A concise view of how DRIFT combines and improves on capabilities studied in ART
 
 | Capability | DRIFT v2 | ARTEX | Strix | Shannon | PentAGI | CAI | Pi |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Multi-agent orchestration | Lead + 6 on-demand specialists + verifier + retest | Specialized roles | Multi-agent graph | Fixed 5-phase pipeline | Broad agent teams | Configurable agents | Harness primitives only |
+| Multi-agent orchestration | Lead + 8 on-demand specialists + verifier + retest | Specialized roles | Multi-agent graph | Fixed 5-phase pipeline | Broad agent teams | Configurable agents | Harness primitives only |
 | Persistent memory / knowledge | Project-scoped knowledge with agent read/write + prompt digests | Partial | Partial | Limited | Knowledge graph | Agent memory patterns | Session files |
 | Attack-surface asset graph | Auto-ingested domains/IPs/services/endpoints/params/tech | Evidence-focused | Coverage/output storage | Partial | Research/memory | Tool taxonomy | — |
 | Engagement plan / coverage | Task checklist written by lead/specialists, curated by operator | Goals/proof gates | Coverage ledger | Phase pipeline | Task flows | Goal patterns | — |
-| Hard server-side scope enforcement | Every HTTP/browser/recon action | Egress/scope gates | Sandbox-oriented | Scope config | Limited | Guardrails optional | None |
-| Independent fresh-evidence verification | Mandatory verifier with evidence ownership rules | Proof-gated/model-attested | Agent-attested | Exploit-or-no-report, workflow context | Model-attested | Agent-attested | — |
+| Hard server-side scope enforcement | Every HTTP/browser/recon/adapter action, DNS-pinned, private-address blocking | Egress/scope gates | Sandbox-oriented | Scope config | Limited | Guardrails optional | None |
+| Independent fresh-evidence verification | Mandatory verifier, session-bound fresh evidence, negative controls, single-shot | Proof-gated/model-attested | Agent-attested | Exploit-or-no-report, workflow context | Model-attested | Agent-attested | — |
 | Retests with fresh evidence + comparison | Yes, first-class retest tasks | Retest ideas | Partial | No primary loop | No primary loop | No | — |
-| Evidence integrity hashing | SHA-256 verification on demand | Strong hashed evidence | Output storage | Report artifacts | Partial | Partial | — |
-| Browser automation | Real Chromium with scope-filtered routes + approvals | External/browser tooling | Container tools | — | Docker browser tools | Tool integrations | Optional tools |
-| Recon v2 (crawl, JS, OpenAPI, GraphQL, JWT, content discovery) | Built-in, scope-enforced | Recon tools | Recon toolset | Source/recon pipeline | 20+ pentest tools | Broad tool taxonomy | — |
+| Evidence integrity hashing | SHA-256 per item + signed hash-chained manifests + live verification | Strong hashed evidence | Output storage | Report artifacts | Partial | Partial | — |
+| Browser automation | Real Chromium + scope-enforcing HTTP/CONNECT/WS proxy + per-role profiles + approvals | External/browser tooling | Container tools | — | Docker browser tools | Tool integrations | Optional tools |
+| Recon depth | HTML parser crawl + acorn AST JS/source maps, OpenAPI, GraphQL, JWT, auth surface, API inventory, parameters, content discovery | Recon tools | Recon toolset | Source/recon pipeline | 20+ pentest tools | Broad tool taxonomy | — |
 | Skills / playbooks | 8 built-in playbooks, on-demand loader | Prompt/goal library | Skills library | Methodology prompts | Prompt templates | Agent configs | User skills (disabled for safety) |
 | SARIF 2.1.0 reporting | Yes, plus HTML/MD/JSON | Reports | Report/SARIF | Deterministic reports | Reporting | Reports | — |
 | Webhook / integrations | HMAC-signed outbound webhooks + UI/CLI | Notifications | Notifications | Delivery UX | Integrations | API integrations | — |
 | Local-first single process | Node + built-in SQLite, no Docker/DB server | Go+PG+Next+Docker | Docker/Python ecosystem | TS+Temporal+Docker | Go+PG+Docker | Python host tools | Node library |
-| Terminal + web control parity | Full CLI/REPL + dashboard over one API/DB/SSE | Web-centric | TUI/web | CLI/CI launcher | Web/GraphQL | TUI/REPL/API | RPC/SDK |
+| Terminal + web control parity | Full CLI/REPL + dashboard over one API/DB/SSE incl. coverage/runs/manifests/limits/probe | Web-centric | TUI/web | CLI/CI launcher | Web/GraphQL | TUI/REPL/API | RPC/SDK |
 | Built-in no-shell gateway | Yes (`drift_*` extension only) | No shell? container tools | Shell/sandbox tools | Sandbox tools | Docker tools | Host shell tooling | Provides bash command |
 | Provider freedom | TokenRouter first-class + 5 other kinds | Multi-provider | LiteLLM-style | Claude-centric | Multi-provider | Multi-provider | Multi-provider |
 | Command palette + premium dashboard | Yes | Web UI | Web UI/offline viewer | Launcher UX | Web UI | TUI | — |
@@ -147,10 +158,11 @@ Open **http://127.0.0.1:4310**. Loopback dashboard sessions sign in automaticall
 drift providers list
 drift providers set-key <tokenrouter-provider-id>   # hidden prompt, or --key-stdin
 drift providers test <tokenrouter-provider-id>      # validate key + refresh live models
+drift providers probe <tokenrouter-provider-id>     # live chat/stream/tools/JSON/reasoning/usage probe
 drift settings set --assessment-model <model> --verifier-model <another-model> --verifier-thinking high
 ```
 
-Or in the dashboard: **Providers → Edit / key → Test & refresh models**. Keys are encrypted at rest with AES-256-GCM and never returned by the API, written to logs, shown in the dashboard, or embedded in reports.
+Or in the dashboard: **Providers → Edit / key → Test & refresh models → Probe model**. Keys are encrypted at rest with AES-256-GCM and never returned by the API, written to logs, shown in the dashboard, or embedded in reports.
 
 ### First assessment
 
@@ -169,6 +181,8 @@ drift assets summary --project <prj_id>
 drift knowledge list --project <prj_id>
 drift findings list --task <tsk_id>
 drift findings integrity <fnd_id>
+drift tasks coverage <tsk_id>
+drift evidence create <tsk_id> && drift evidence verify <manifest_id> --live
 drift reports create --task <tsk_id> --format all
 ```
 
@@ -200,14 +214,16 @@ Both interfaces are first-class clients of the same REST API, SQLite database an
 
 | Area | Terminal | Dashboard |
 | --- | --- | --- |
-| Tasks | `tasks create/start/pause/resume/stop/cancel/restart/delete/watch/logs` | Task creation form, task hero controls, live Activity stream, traffic drawer, artifacts |
+| Tasks | `tasks create/start/pause/resume/stop/cancel/restart/delete/watch/logs/runs/tools/coverage/traffic/artifacts/tool/test` | Task creation form, hero controls, live Activity stream, Coverage and Runs & tools tabs, traffic drawer, artifacts, manifests |
 | Plans | `plan show/add/update/delete` | Task → Plan tab: add, check off, change status, delete, counts/progress |
 | Findings | `findings list/show/update/delete/evidence/retest` | Findings list + detail, triage, duplicates, manual override, retest controls |
-| Evidence integrity | `findings integrity <id>` | Finding → Evidence → **Verify integrity** |
+| Evidence integrity | `findings integrity <id>`, `evidence list/create/show/verify` | Finding → Evidence → **Verify integrity**; Task → Runs & tools → manifests |
+| Resource limits | `settings set --max-requests-per-task …` etc. | Settings → Resource limits card |
+| External adapters | `adapters list/run`, `tools` | Tools & skills catalog; `drift_tool` by agents |
 | Retests | `retests list/show/pause/resume/stop/cancel`, `findings retest` | Finding detail retest launch, pause/resume/stop/cancel, comparisons |
 | Reports | `reports create/download/show/delete` (incl. `--format sarif`) | Reports page generator (4 formats), view/download/delete |
 | Projects & scope | `projects …`, `projects scope …` | Projects list/detail, scope library editor |
-| Providers | `providers list/add/update/test/set-key/models/default/delete` | Providers page add/edit/test/refresh/default/delete |
+| Providers | `providers list/add/update/test/probe/set-key/models/default/delete` | Providers page add/edit/test/refresh/probe/default/delete |
 | Agents/config | `agents`, `settings show/set` | Agents page, Settings page |
 | Assets / memory | `assets summary/list/remove`, `knowledge list/add/update/delete` | Attack surface page, Memory & knowledge page |
 | Tools & skills | `tools`, `skills`, `skills show <name>` | Tools & skills page with playbook reader and binary probe |
@@ -222,12 +238,13 @@ Complete CLI reference: [docs/CLI.md](docs/CLI.md) · User guide: [docs/USER_GUI
 ## Security posture
 
 - **Explicit authorization attestation** is mandatory on every task; retests inherit it with a documented note.
-- **Scope engine** validates URL/domain/IP/CIDR and ports on every HTTP hop, browser request/subresource/redirect, DNS/port probe and recon action. Out-of-scope redirects are never followed.
-- **Approval gate** pauses state-changing HTTP methods and browser click/press/evaluate_js unless the task pre-approves them; pending approvals are denied on pause/cancel/restart/timeout.
+- **Scope engine** validates URL/domain/IP/CIDR and ports on every HTTP hop, browser request/subresource/redirect/service-worker/WebSocket, DNS/port probe, recon action and external adapter, resolves DNS with TTL caching and pins connections to validated public IPs; private/reserved ranges are blocked unless explicitly scoped. Out-of-scope redirects are never followed and credentials never cross origins.
+- **Approval gate** pauses state-changing HTTP methods, browser click/press/evaluate_js and state-changing test/adapters unless the task pre-approves them; approvals are atomically decided (single winner), abortable, risk-scored, and pending requests are denied on pause/cancel/restart/timeout.
 - **Agent isolation**: scrubbed environment, no shell, only `drift_*` extension tools; session tokens hashed and role-bound; per-task locks serialize tool calls.
 - **Verification independence**: fresh Pi process/session/browser profile for each verifier and retest run; candidate claims are untrusted; fresh evidence ownership enforced server-side.
 - **Secrets**: provider keys and webhook signing secrets encrypted with AES-256-GCM; never returned by public APIs; redacted from traffic headers, logs, events and reports.
-- **Evidence integrity**: SHA-256 recorded for every evidence item; `findings integrity` / UI verification detects tampering.
+- **Evidence integrity**: SHA-256 recorded for every evidence item; `findings integrity` verifies live content; signed hash-chained manifests (`drift evidence`) detect DB/file tampering; findings require machine-verifiable evidence; verifier verdicts require fresh session-bound evidence and explicit negative controls/impact.
+- **Resource governor**: per-task request/host/rate/concurrency/tool/external budgets plus raw/decompressed size and wall-clock caps; settings validated server-side.
 - **Local by default**: binds `127.0.0.1`, validates Host and Origin, CSRF header for cookie-auth mutations, strict CSP, path-contained static/evidence/report serving, no telemetry, no external report submission.
 
 Full threat model, limitations and operational guidance: [docs/SECURITY.md](docs/SECURITY.md).
@@ -239,13 +256,14 @@ Full threat model, limitations and operational guidance: [docs/SECURITY.md](docs
 ```bash
 npm run typecheck
 npm run test:unit
-npm run test:core       # API, gateway, browser, real Pi E2E, lifecycle, CLI, v2 capabilities
-npm run test:dashboard  # Playwright E2E (incl. v2 pages, command palette, responsive)
+npm run test:core       # API, gateway, browser, real Pi E2E, lifecycle, CLI, v2/v3 capabilities
+npm run test:dashboard  # Playwright E2E (incl. v3 coverage/runs/manifests/limits controls)
+node scripts/benchmark-v3.mjs --repeats 3 --out docs/BENCHMARK_V3.json  # reproducible benchmark
 npm test                # build + full Linux suite
 npm run test:wine       # optional Windows Node under Wine (env required)
 ```
 
-The suite covers unit, integration, security, API, real-Pi agent E2E (normal + multi-agent delegation), lifecycle (pause/restart/resume/cancel/stop/retest/max-turn), browser tools, CLI/REPL, v2 capabilities (catalog, recon v2, assets, knowledge/plan, evidence integrity, SARIF, webhooks, health), dashboard E2E with zero browser errors, and an optional live TokenRouter check. See [docs/TESTING.md](docs/TESTING.md) and the latest [docs/TEST_REPORT.md](docs/TEST_REPORT.md), plus [docs/WINDOWS_TESTING.md](docs/WINDOWS_TESTING.md).
+The suite covers unit, integration, security, API, real-Pi agent E2E (normal + multi-agent delegation), lifecycle (pause/restart/resume/cancel/stop/retest/max-turn), browser tools, CLI/REPL, v2 capabilities (catalog, recon v2, assets, knowledge/plan, evidence integrity, SARIF, webhooks, health), dashboard E2E with zero browser errors, v3 security/engine/adapters/browser/API/CLI/benchmark suites, and an optional live TokenRouter probe check (`TOKENROUTER_API_KEY`). See [docs/TESTING.md](docs/TESTING.md) and the latest [docs/TEST_REPORT.md](docs/TEST_REPORT.md), plus [docs/WINDOWS_TESTING.md](docs/WINDOWS_TESTING.md).
 
 ---
 
@@ -259,7 +277,8 @@ The suite covers unit, integration, security, API, real-Pi agent E2E (normal + m
 - [API reference](docs/API.md) — REST, SSE and internal agent gateway
 - [Testing guide](docs/TESTING.md) · [Test report](docs/TEST_REPORT.md) · [Windows testing](docs/WINDOWS_TESTING.md)
 - [Development log](docs/DEVLOG.md) · [Research summary](docs/RESEARCH_SUMMARY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
-- [CI example](docs/ci-example.yml) — GitHub Actions for Ubuntu + Windows (moved from `.github/workflows` because the publishing token lacked `workflow` scope; copy it to `.github/workflows/ci.yml` to enable)
+- [CI workflow example](docs/ci-example.yml) — GitHub Actions for Ubuntu + Windows (typecheck, tests, benchmark, doctor). The ready workflow file is also at `.github/workflows/ci.yml` locally, but uploading `.github/workflows/*` is blocked by the current GitHub OAuth token lacking the `workflow` scope; see TEST_REPORT/Windows notes
+- [v3 benchmark results](docs/BENCHMARK_V3.md) · [v3 audit](docs/AUDIT_V3.md) · [v3 research matrix](docs/V3_RESEARCH_MATRIX.md)
 
 ---
 

@@ -1,4 +1,4 @@
-# DRIFT v2 — Testing Guide
+# DRIFT v3 — Testing Guide
 
 ## Commands
 
@@ -8,6 +8,9 @@ npm run typecheck        # server + web TS checks (no emit)
 npm test                 # build + full Linux suite; requires Chromium/Chrome/Edge for browser & dashboard tests
 npm run test:unit        # unit tests only (no browser/LLM)
 npm run test:core        # API, gateway, browser, agent E2E, lifecycle, CLI, v2 capabilities
+node scripts/benchmark-v3.mjs --repeats 3 --out docs/BENCHMARK_V3.json  # reproducible v3 benchmark
+# full v3 targeted suites (after npm run build):
+node --test --test-concurrency=1 dist/tests/v3-*.test.js
 npm run test:dashboard   # Playwright dashboard E2E (v1 flows + v2 pages/command palette/responsive)
 npm run test:wine        # optional real win32 Node under Wine (env required)
 ```
@@ -16,7 +19,7 @@ Environment hints:
 
 - `INSTABOX_HEADLESS=1` keeps Playwright from opening a window on a shared desktop.
 - `DRIFT_SCREENSHOT_DIR=docs/screenshots` saves all dashboard screenshots during dashboard E2E.
-- `TOKENROUTER_API_KEY=sk-…` enables the optional live TokenRouter test; otherwise skipped.
+- `TOKENROUTER_API_KEY=sk-…` enables the optional live TokenRouter test (models + full probe); otherwise skipped. Never commit the key.
 - `DRIFT_WINE_TEST=1 DRIFT_WINE_PREFIX=… DRIFT_WIN_NODE='Z:\…\node.exe' npm run test:wine` runs the Windows runtime test; optional `DRIFT_WINE_BIN` (default `/usr/lib/wine/wine64`), `DRIFT_WIN_NODE_VERSION`, `DRIFT_WINE_KEEP=1`.
 - Tests use ephemeral ports, isolated temp data dirs, a local vulnerable lab (`tests/helpers/lab.ts`) and a deterministic OpenAI-compatible mock LLM (`tests/helpers/mock-llm.ts`). No external targets are contacted. Real Pi child processes are exercised end-to-end; only the LLM HTTP endpoint is mocked.
 
@@ -33,9 +36,18 @@ Environment hints:
 | `tests/e2e-agents.test.ts` | E2E (real Pi) | Full v1 workflow (task → lead assessment → independent verifier → 2 confirmed findings with fresh verifier traffic → 4 report formats, redaction/CSP → retest fixed, still_present, fixed attempt 2 → report history) **plus** multi-agent delegation: lead launches web specialist Pi session → specialist saves finding, memory, plan item → lead receives structured summary → verifier confirms specialist finding → attribution `specialist:web`, auto memory/asset ingestion, plan items from both agents, session tokens revoked, zero active runs |
 | `tests/e2e-lifecycle.test.ts` | E2E (real Pi) | Pause → full server/platform restart → persisted events/session/provider key → resume completion; immediate cancel; graceful stop with steer/finish; retest pause/resume & concurrent-retest conflict; restart linked task; active delete guard; max-turn safe failure |
 | `tests/cli.test.ts` | Integration | Daemon lifecycle/doctor/providers/projects/scope/settings; task create/start/pause/resume/watch JSON/logs; findings show/list/download; approvals/retest from terminal; audit/REPL/auto-start; **v2**: agents/tools/skills show; assets summary/list/remove; knowledge add/list/update/delete upsert; plan add/show/update/delete; webhook add/list/test delivery/disable/enable/update/remove with HMAC secret non-leak; findings integrity; SARIF report create/show/download; system health JSON/text |
-| `tests/dashboard.test.ts` | E2E (Playwright) | Workflow 1: project+scope, add/test provider, create/launch task, pause/resume, completion/live log, findings/reports tabs (4 reports), finding evidence/verification, retest launch/pause/resume/fixed, triage, reports modal (4 generated), approvals sync with API-created task, settings save/restore, audit, findings filter. Workflow 2 (v2): command palette keyboard navigate & Escape; system health; attack surface filters; knowledge create/edit/delete; agent fleet counts; tools/playbook reader/binary probe; signed webhook UI add/test delivery/toggle/delete; task Plan tab add/done/delete; finding evidence integrity UI; SARIF report row; mobile viewport menu/sidebar. Asserts zero console/page/HTTP errors and captures 23 screenshots when `DRIFT_SCREENSHOT_DIR` set |
-| `tests/tokenrouter-live.test.ts` | Optional live | Store key, test against live TokenRouter `/v1/models`, refresh models, minimal live chat completion (skipped without `TOKENROUTER_API_KEY`) |
-| `tests/windows-wine.test.ts` | E2E (real win32 Node under Wine) | daemon start/restart/stop, provider add/test, Pi assessment + independent verification + 4 reports, retest fixed, **v2 CLI parity on win32** (agents/tools/skills show, assets, knowledge update/delete, plan add/update/delete, findings integrity, SARIF create/show/download), pause/resume, persistence (skipped unless env set) |
+| `tests/dashboard.test.ts` | E2E (Playwright) | Workflow 1: project+scope, add/test provider + Probe model button, create/launch task, pause/resume, completion/live log, v3 Coverage and Runs & tools tabs, evidence manifest create + verify live, findings/reports tabs (4 reports), finding evidence/verification, retest launch/pause/resume/fixed, triage, reports modal (4 generated), approvals sync with API-created task, settings save/restore incl. resource limits, audit, findings filter. Workflow 2 (v2): command palette, system health, attack surface, knowledge CRUD, agents, tools/playbooks/binary probe, webhook UI, Plan tab, evidence integrity, SARIF, mobile viewport. Asserts zero console/page/HTTP errors and captures screenshots when `DRIFT_SCREENSHOT_DIR` set |
+| `tests/tokenrouter-live.test.ts` | Optional live | Store key, test against live TokenRouter `/v1/models`, refresh models, full model probe (streaming/tools/JSON/reasoning/usage) (skipped without `TOKENROUTER_API_KEY`) |
+
+| `tests/v3-security.test.ts` | Unit/Integration | IPv4/IPv6 private/reserved classification (incl. mapped/NAT64), scope DNS private blocking/rebinding/TTL/pinning, explicit IP/CIDR lab policy, HTTP decompression bomb/wire cap/slow-drip deadline/GET no-body, cross-origin redirect credential stripping/state-change block, resource governor quotas/concurrency/abort/rate/tool/external budgets, signed evidence manifest chain/tamper/live verification, provider pricing parsing + streaming/tool/JSON probe + retry + `piModelsConfig` costs |
+| `tests/v3-hunting.test.ts` | Integration | HTML parser crawl/parameters/auth_surface/api_inventory/asset ingestion, acorn JS AST endpoints/source maps, deterministic engine positive+negative controls for all 12 classes, diff/workflow/race/SSRF/authz matrix, coverage ledger, gateway category/note-only rejection, strict verifier fields/fresh session evidence/assignment/single-shot, coverage+plan finish gate |
+| `tests/v3-api.test.ts` | Integration | Approval risk scoring, concurrent decide race 200/409, timeout/abort/cancel waiters, settings limits bounds, health governor/adapters/counts, operator tool/test endpoints, coverage validation/ownership, assets edges from crawl/API inventory |
+| `tests/v3-adapters.test.ts` | Integration (mock executables) | Adapter catalogue/version probe; httpx/nuclei mock binaries; scope pre/post-filtering of observations/assets/results; raw artifact preservation; execution ledger/events/coverage/assets; template path + input key validation; pre-spawn scope block; timeout (~5 s), abort cancellation, no-shell metacharacter safety |
+| `tests/v3-browser.test.ts` | Integration (Chromium + proxy) | Per-role localStorage/profile isolation, service-worker registration blocked, browser traffic provenance, egress proxy HTTP allow/deny, CONNECT/WebSocket upgrade 403, blocked traffic audit rows |
+| `tests/v3-cli.test.ts` | Integration | `providers probe`, settings limits flags, `tasks test/coverage/traffic/tool/runs/tools/artifacts`, asset edges, operator tool denial, evidence create/list/show/verify live, `adapters list`, system health v3 fields |
+| `tests/v3-benchmark.test.ts` | Benchmark harness | 24 scenarios × 3 repeats: precision/recall/FPR/FNR, fresh verifier confirmations, decoy falsification, duplicate detection, evidence completeness, coverage, time/requests, stability, recovery reconciliation, scripted mock-model tokens/cost cross-check |
+
+| `tests/windows-wine.test.ts` | E2E (real win32 Node under Wine) | daemon start/restart/stop, provider add/test, Pi assessment + independent verification + 4 reports, retest fixed, **v2 CLI parity**, **v3 checks** (8 specialists, settings limits, runs/traffic/coverage, evidence manifest create/list/verify live, adapters list, v3 health), pause/resume, persistence (skipped unless env set) |
 
 ## Test design notes
 

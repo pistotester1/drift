@@ -1,6 +1,6 @@
-# DRIFT v2 — Feature Comparison & Capability Map
+# DRIFT v3 — Feature Comparison & Capability Map
 
-This document records how DRIFT v2 combines genuine capabilities identified during source-level study of ARTEX, Strix, Shannon, PentAGI, CAI and Pi, and where it deliberately improves on them. It is a product-capability comparison, not a benchmark. Status assessments reflect the public repositories as studied on 2026-12-20; see [docs/research/](research/) and [RESEARCH_SUMMARY.md](RESEARCH_SUMMARY.md) for file-cited analysis.
+This document records how DRIFT v3 combines genuine capabilities identified during source-level study of ARTEX, Strix, Shannon, PentAGI, CAI and Pi, and where it deliberately improves on them. It is a product-capability comparison, not a benchmark. Status assessments reflect the public repositories as studied on 2026-12-20; see [docs/research/](research/) and [RESEARCH_SUMMARY.md](RESEARCH_SUMMARY.md) for file-cited analysis.
 
 **Clean-room statement:** DRIFT is an original TypeScript implementation. No source code from ARTEX, Strix, Shannon, PentAGI or CAI was copied, adapted or vendored. Pi (`@earendil-works/pi-coding-agent`, MIT) is used unmodified as a runtime dependency; DRIFT's gateway extension, prompts, orchestrator, tools, data model, API, CLI and dashboard are original.
 
@@ -16,18 +16,18 @@ Legend: **●** first-class / strong; **◐** partial or adjacent; **○** not a
 | Lead engagement plan | ● Task plan table + `drift_plan` + dashboard Plan tab + CLI `plan` | ◐ Goals/proof gating | ◐ Coverage ledger | ◐ Phase pipeline | ◐ Task flows | ○ | ○ |
 | Durable project memory | ● Cross-task knowledge per project, upsert keys, prompt digest, verifier excludes finding claims | ◐ Evidence/context store | ◐ Coverage/output storage | ◐ Artifacts between phases | ● Knowledge graph / memory | ◐ Agent memory patterns | ◐ Session JSONL persistence |
 | Attack-surface graph | ● Auto-ingested 7 asset types (domain, IP, endpoint, parameter, service, technology, certificate) from traffic/recon/findings | ◐ Evidence records | ◐ Output/coverage store | ◐ Recon outputs | ○ Research/memory | ◐ Tool outputs | ○ |
-| Scope enforcement | ● Server-side engine on every HTTP, redirect, browser request/subresource, DNS, port and recon action | ● Egress proxy / scope gates | ◐ Sandbox/tool restrictions | ◐ Scope config | ◐ Limited documented scope controls | ◐ Optional guardrails | ○ Harness has none |
+| Scope enforcement | ● Server-side engine on HTTP/redirect, browser proxy (HTTP/CONNECT/WS/SW), DNS-pinned, private-address blocking, ports, recon and adapters | ● Egress proxy / scope gates | ◐ Sandbox/tool restrictions | ◐ Scope config | ◐ Limited documented scope controls | ◐ Optional guardrails | ○ Harness has none |
 | Authorization attestation | ● Mandatory server-side on task creation; retests record inheritance | ◐ Policy gates | ○ | ◐ Engagement config | ○ | ○ | — |
 | State-changing action approvals | ● Per-action pause + dashboard/CLI/API approve or deny; pre-approve option; timeout denial | ● Approval gates | ◐ Budget/approval controls | ○ | ○ | ◐ Guardrails optional | ○ |
 | No-shell agent sandbox | ● Pi built-in tools disabled; only `drift_*` extension tools; scrubbed env | ◐ Container isolation | ◐ Container/sandbox tooling | ◐ Sandboxed tools | ◐ Docker tool sandbox | ○ Host shell tooling | ○ RPC exposes bash command |
-| Independent verification | ● Mandatory fresh Pi session + fresh browser profile + gateway-enforced fresh verifier evidence | ◐ Proof-gated goals; model-attested | ◐ Agent-attested findings | ◐ "No exploit, no report" within workflow context | ◐ Model/agent-attested | ◐ Agent-attested | — |
+| Independent verification | ● Fresh Pi session/profile bound to finding, fresh session/run evidence, negative control/impact/reproduction fields, single-shot verdicts | ◐ Proof-gated goals; model-attested | ◐ Agent-attested findings | ◐ "No exploit, no report" within workflow context | ◐ Model/agent-attested | ◐ Agent-attested | — |
 | Verdict semantics | ● Confirmed / potential / inconclusive / falsified; falsified kept in appendix | ◐ Proof goals | ◐ Validation stages | ◐ Exploit gate | ○ | ○ | — |
 | Retest loop | ● Retest tasks inherit scope; fresh evidence; numbered attempts; comparison; history in reports | ◐ Retest ideas | ◐ Partial | ○ | ○ | ○ | — |
-| Evidence integrity | ● SHA-256 on evidence items; on-demand verifier checks traffic/artifacts/notes against recorded hashes | ● Strong hashed/immutable evidence snapshots | ◐ Artifact storage | ◐ Report artifacts | ◐ Partial | ◐ Partial | — |
+| Evidence integrity | ● SHA-256 per item + signed hash-chained manifests with chain/signature/live verification | ● Strong hashed/immutable evidence snapshots | ◐ Artifact storage | ◐ Report artifacts | ◐ Partial | ◐ Partial | — |
 | Duplicate detection | ● Normalized fingerprint + similar candidates; link/unlink; never auto-falsifies | ○ | ● Report dedupe | ◐ Partial | ○ | ○ | — |
 | HTTP capture & traffic viewer | ● Redacted stored traffic, live tool output, cookie jars, replayable evidence, traffic drawer | ● Evidence captures | ◐ Tool output | ◐ Partial | ◐ Tool logs | ◐ Partial | ○ |
-| Browser automation | ● Playwright-core persistent contexts, scope-filtered routes, snapshots/forms/screenshots, approval-gated click/JS | ◐ External browser tools | ● Container browser tools | ○ | ● Docker browser tools | ◐ Tool integrations | ◐ Optional tools |
-| Recon toolkit | ● Built-in DNS/TLS/ports/subdomains/fingerprint/robots/CORS/headers/methods/sensitive paths + crawl/JS/OpenAPI/GraphQL/JWT/content discovery | ● Broad recon | ● Broad recon tools | ◐ Recon pipeline | ● 20+ pentest tools | ● Broad taxonomy | ○ |
+| Browser automation | ● Playwright-core per-role profiles, route + HTTP/CONNECT/WS egress proxy with pinned IPs, service-worker block, snapshots/forms/screenshots, approval-gated click/JS | ◐ External browser tools | ● Container browser tools | ○ | ● Docker browser tools | ◐ Tool integrations | ◐ Optional tools |
+| Recon toolkit | ● Built-in DNS/TLS(pinned)/ports/subdomains/fingerprint/robots/CORS/headers/methods/sensitive paths + parser crawl, acorn AST JS/source maps, OpenAPI/GraphQL/JWT, parameters/auth_surface/api_inventory/content discovery | ● Broad recon | ● Broad recon tools | ◐ Recon pipeline | ● 20+ pentest tools | ● Broad taxonomy | ○ |
 | Skills / playbooks | ● 8 built-in playbooks, `drift_skill` loader, role tags, UI reader, CLI `skills show` | ◐ Prompt/goal library | ● Skills library | ◐ Methodology prompts | ◐ Prompt templates | ◐ Agent configs | ◐ User skills (disabled in DRIFT) |
 | Prompt-injection posture | ● Target output treated as untrusted in all prompts; scope/approval enforced outside model | ◐ Hardening | ◐ Partial | ◐ Partial | ◐ Partial | ◐ Guardrail tests | ○ |
 | Provider breadth | ● TokenRouter first-class + OpenAI-compatible / OpenAI / Anthropic / Gemini / OpenRouter; per-role/per-task model selection | ● Multi-provider | ● LiteLLM-style | ◐ Claude-centric | ● Multi-provider | ● Multi-provider | ● Multiple APIs |
@@ -95,9 +95,27 @@ Legend: **●** first-class / strong; **◐** partial or adjacent; **○** not a
 
 ## 4. Deliberate non-goals / trade-offs
 
-- **No host shell or arbitrary binaries for agents.** DRIFT's built-in gateway tools cover HTTP, browser, recon and reasoning; optional binaries (`nmap`, `nuclei`, `subfinder`, `ffuf`) are only detected and listed, never invoked by agents.
+- **No host shell or arbitrary binaries for agents.** Agents can only call built-in gateway tools and nine confined adapters (`nuclei`, `httpx`, `subfinder`, `katana`, `naabu`, `dnsx`, `ffuf`, `semgrep`, `zap`) with fixed argv, scope checks, allowlisted inputs, workspace/env confinement and timeouts; no shell and no arbitrary commands.
 - **No multi-user RBAC/SSO.** DRIFT is a single-operator local-first tool; anyone with access to the OS account and data directory has control.
-- **No anti-DoS rate governor.** Turn/time budgets and prompt rules discourage abusive volume; operators must scope and monitor engagements.
+- **Per-task resource governor, not global/cgroup limiter.** Request/host/rate/concurrency/size/tool/external budgets bound each task; operators must monitor concurrent engagements.
 - **No external report submission.** Reports and webhooks are local/operator-configured; DRIFT never contacts bug-bounty platforms.
-- **No native Windows GUI validation in this environment.** Windows runtime was validated via win32 Node under Wine; native CI workflow is provided in [docs/ci-example.yml](ci-example.yml).
+- **No native Windows GUI validation in this environment.** Windows runtime was validated via win32 Node under Wine including v3 CLI checks; a GitHub Actions workflow example is provided at `docs/ci-example.yml` (identical local copy at `.github/workflows/ci.yml`); uploading/enabling it depends on repository token `workflow` scope and hosted CI availability.
 - **Reference statuses are comparative, not certification.** Other projects evolve quickly; verify current upstream capabilities before making procurement decisions.
+
+
+## 5. v3 capability additions (Deep Security Engine Transformation)
+
+| Area | Added in v3 | Evidence |
+| --- | --- | --- |
+| Controlled hunting engine | `drift_test` actions: diff, xss_scan, sqli_scan, nosqli_scan, ssti_scan, command_injection, path_traversal, open_redirect, cors, host_header, cache_probe, hpp, prototype_pollution, ssrf_probe, authz_matrix, workflow, race | `src/server/hunting/engine.ts`, `tests/v3-hunting.test.ts`, [BENCHMARK_V3.md](BENCHMARK_V3.md) |
+| Recon depth | HTML parser crawl, acorn AST JS analysis, source maps, TLS pinned chain/hostname, SPF/DMARC DNS classification, takeover leads, richer OpenAPI/GraphQL/JWT, parameters/auth_surface/api_inventory | `src/server/tools/recon-intel.ts`, `recon.ts`, tests |
+| External adapters | 9 confined adapters with no-shell argv, input allowlists, scope pre/post-filtering, workspace/env isolation, timeout/cancel, raw artifact, ledger, assets/coverage | `src/server/tools/adapters/*`, `tests/v3-adapters.test.ts` |
+| Network security | DNS TTL cache + pinned IP connections, private/reserved IPv4/IPv6 blocking, explicit IP scope policy, zlib/decompression bombs, wall-clock deadline, origin-scoped cookies, redirect policy | `security/network.ts`, `scope.ts`, `tools/http.ts`, `tests/v3-security.test.ts` |
+| Browser egress | HTTP/CONNECT/upgrade proxy with scope/pin/provenance, service-worker script block, per-full-role profiles, sandbox-first launch, TLS verify default | `tools/browser-proxy.ts`, `browser.ts`, `tests/v3-browser.test.ts` |
+| Resource governor | Per-task request/host/concurrency/rate/burst/size/tool/external budgets + settings/API/CLI/UI | `services/governor.ts`, tests |
+| Evidence & verification | Machine-evidence gate, strict verdict fields/fresh session/run evidence/assignment/single-shot, retest comparisons, signed hash-chained manifests + live verify, provenance everywhere, report deep redaction | `gateway.ts`, `services/evidence.ts`, `reports/service.ts`, tests |
+| Cost & providers | Pricing/free/model metadata parsing, real `piModelsConfig` costs, atomic role resolution, run/task ledger tokens/cache/cost basis, live model probe (stream/tool/JSON/thinking/usage/retry) | `providers/service.ts`, orchestrator, API/CLI/UI |
+| Approvals | Atomic single-decision + timeout/abort races, cancel pending waiters, heuristic risk score/reasons | `repositories/approvals.ts`, UI, tests |
+| Coverage, runs, tools, manifests | DB/API/CLI/UI ledgers, gap summary, finish gate, task tabs | repos/services/API/UI/CLI/tests |
+| Asset graph | Relationship edges from crawl/JS/API inventory + API/CLI | `assets.ts`, DB, tests |
+| Benchmarks & CI/docs | Reproducible 24-scenario benchmark with precision/recall/FPR/FNR/verification/dupes/evidence/coverage/time/stability/recovery/mock cost, audit, research matrix, CI workflow | `scripts/benchmark-v3.mjs`, `docs/BENCHMARK_V3.*`, `.github/workflows/ci.yml`, `docs/AUDIT_V3.md`, `docs/V3_RESEARCH_MATRIX.md` |

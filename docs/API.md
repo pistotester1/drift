@@ -1,4 +1,4 @@
-# DRIFT v2 — HTTP API Reference
+# DRIFT v3 — HTTP API Reference
 
 Base URL defaults to `http://127.0.0.1:4310`. Responses are JSON unless noted. Errors use `{"error":{"code":"...","message":"...","details":...}}` with standard 4xx/5xx status. IDs may be full IDs (`tsk_…`, `fnd_…`, …) or unambiguous prefixes on most `/:id` routes.
 
@@ -33,12 +33,12 @@ Named events: `hello`, `agent.delta`, `task.created`, `task.updated`, `task.dele
 | --- | --- | --- |
 | GET | `/api/system/status` | Version, platform, Node, Pi version, paths, browser availability, active runs, pending approvals, provider counts |
 | POST | `/api/system/shutdown` | Graceful shutdown (pauses/checkpoints active tasks; used by `drift stop`) |
-| GET | `/api/system/health` | Detailed diagnostics: `ok`, `timestamp`, runtime info, `memory`, `storage` (dataDir, total/free/usedPercent, dbBytes, walBytes), `checks[]` (`database` PRAGMA quick_check, `pi`, `extension`, `providers`, `browser`, `webhooks`, `storage`), `counts` (active runs, tasks, pending approvals, providers, webhooks, assets, knowledge), `recentErrors[12]`, `externalTools[]` |
+| GET | `/api/system/health` | Detailed diagnostics: `ok`, `timestamp`, runtime info, `memory`, `storage`, `checks[]`, `counts` (active runs, tasks, pending approvals, providers, webhooks, assets, knowledge, coverageCells, toolExecutions, evidenceManifests, activeRequests), `governor` stats/limits, `limits`, `adapters[]`, `recentErrors[12]`, `externalTools[]` |
 | GET | `/api/dashboard` | Project count, task counts, finding counts, pending approvals, recent tasks/findings, providers, reports, `assetsTotal`, `knowledgeTotal`, `webhooks`, `verifiedCount` |
 | GET | `/api/catalog` | `{app:{name:"DRIFT",version}, tools, skills(metadata), specialists, roles, externalTools, webhookEvents, reportFormats}`; `?refresh=1` re-probes external binaries |
 | GET | `/api/skills/:name` | Full playbook `{name,title,description,tags,roles,bytes,content}` |
 | GET | `/api/audit?limit=&project_id=` | Audit log entries (no secret values) |
-| GET/PUT | `/api/settings` | Read/update `AppSettings`: agent role models (`assessment`, `verifier`, `retest`), defaults, `autoVerify`, `autoReportOnComplete`, approval flags, timeouts, browser enabled, default profile/turns/timeout |
+| GET/PUT | `/api/settings` | Read/update `AppSettings`: agent role models (`assessment`, `verifier`, `retest`), defaults, `autoVerify`, `autoReportOnComplete`, `requireApprovalForStateChanges`, `defaultAllowStateChanges`, approval/stop timeouts, browser enabled, default profile/turns/timeout, and per-task `limits` (request/host/concurrency/rate/burst/response/decompressed/tool/external budgets; bounded server-side) |
 
 ## Attack surface assets
 
@@ -46,6 +46,7 @@ Named events: `hello`, `agent.delta`, `task.created`, `task.updated`, `task.dele
 | --- | --- | --- |
 | GET | `/api/assets?project_id=&type=&search=&limit=` | List assets (`domain`, `ip`, `endpoint`, `service`, `technology`, `parameter`, `certificate`) ordered by last seen |
 | GET | `/api/assets/summary?project_id=` | `{total, byType}` plus project list and knowledge category counts when project supplied |
+| GET | `/api/assets/edges?project_id=&relation=&limit=` | Directed relationship edges (`loads-script`, `form-submits-to`, `links-to`, `references-endpoint`, `exposes-endpoint`, `accepts-parameter`) with from/to asset values/types |
 | DELETE | `/api/assets/:id` | Remove an asset from the graph (audited; re-added if observed again) |
 
 Assets are created automatically: task target host/URL/parameter entries, HTTP requests/responses (host/endpoint/parameters/tech), findings (endpoint/parameter), and recon v2 outputs (`crawl`, `js_analysis`, `openapi`, `graphql`, `content_discovery`). There is no manual POST; agents query via `drift_assets`.
@@ -85,6 +86,7 @@ Allowed events: `task.completed`, `task.failed`, `approval.requested`, `finding.
 | POST | `/api/providers/:id/refresh-models` | Alias of test |
 | POST | `/api/providers/:id/default` | Set default provider |
 | GET | `/api/providers/:id/models` | Public model list |
+| POST | `/api/providers/:id/probe` | Live model integration probe `{model?, thinking?}` → `{ok, providerId, model, capabilities:{chat, streaming, toolCalling, structuredJson, reasoningParameter}, steps[], usage, latencyMs, message}`. Supports OpenAI-compatible endpoints; retries 408/429/5xx; durations/timeouts; redacts API key. |
 
 Kinds: `tokenrouter` (seeded, preferred), `openai-compatible`, `openai`, `anthropic`, `google`, `openrouter`. API types: `openai-completions`, `openai-responses`, `anthropic-messages`, `google-generative-ai`.
 
@@ -125,7 +127,7 @@ Kinds: `tokenrouter` (seeded, preferred), `openai-compatible`, `openai`, `anthro
 | --- | --- | --- |
 | GET | `/api/tasks?project_id=&status=&kind=&finding_id=&restart_of=&search=&limit=&offset=` | List tasks (`status` may be comma-separated) |
 | POST | `/api/tasks` | Create task (201) |
-| GET | `/api/tasks/:id` | Task detail + `checkpoints`, `artifacts`, `trafficCount`, `plan[]`, `planCounts` |
+| GET | `/api/tasks/:id` | Task detail + `checkpoints`, `artifacts`, `trafficCount`, `plan[]`, `planCounts`, `runs[]`, `coverage` summary, `coverageEntries[]`, `toolExecutions[]`, `resource` governor stats |
 | PATCH | `/api/tasks/:id` | Edit queued task (title, goal, instructions, profile, targets/scope, authorization note, policy, provider/model/verifier fields, thinking, budgets) |
 | DELETE | `/api/tasks/:id` | Delete queued/terminal task (409 active primary or specialist run) |
 | POST | `/api/tasks/:id/start` | Start queued task (400 if provider/key/model not ready) |
@@ -136,7 +138,7 @@ Kinds: `tokenrouter` (seeded, preferred), `openai-compatible`, `openai`, `anthro
 | POST | `/api/tasks/:id/restart` | `{start?: true}` create linked new assessment task (`restart_of`) |
 | POST | `/api/tasks/:id/report` | `{title?, formats?: "all"|["markdown","html","json","sarif"]}` → generated reports (201) |
 | GET | `/api/tasks/:id/events?after=&limit=&order=asc|desc&types=a,b&level=` | Task events (default newest first) |
-| GET | `/api/tasks/:id/traffic?limit=&search=&method=&status=` | Traffic summaries |
+| GET | `/api/tasks/:id/traffic?limit=&search=&method=&status=` | Traffic summaries including provenance (`role`, `agentName`, `sessionId`, `runId`, `toolName`) |
 | GET | `/api/tasks/:id/artifacts` | Artifact metadata |
 | GET | `/api/tasks/:id/stream` | Task-filtered SSE |
 | GET | `/api/traffic/:id` | Full traffic record (redacted stored headers) |
@@ -203,3 +205,34 @@ Role tool matrices (server-enforced):
 ## Dashboard static hosting
 
 `GET /` serves `web/dist/index.html` and sets the loopback session cookie. `GET /assets/*` serves hashed bundles with immutable caching; `/fonts/*` serves local font files; unknown paths or traversal attempts return 404 (dashboard uses hash routing, no SPA fallback).
+
+
+## v3 endpoints (runs, coverage, tool executions, evidence manifests, adapters, operator tools)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/tasks/:id/runs?limit=` | Execution ledger: role runs, agent/specialist, provider/model, status, turns, tokens in/out/cache, cost, costBasis, error, metadata |
+| GET | `/api/tasks/:id/coverage?limit=` | `{summary: {total, byStatus, byClass, byEndpoint, gaps}, entries: CoverageEntry[]}` |
+| POST | `/api/tasks/:id/coverage` | Operator record cell `{endpoint, method?, vulnClass?, identity?, status?, result?, notes?, evidenceTrafficIds?}`; statuses validated, traffic must belong to task |
+| GET | `/api/tasks/:id/tool-executions?limit=` | External adapter execution ledger (`toolName`, command, status/exit/duration/error, output summary, artifactId, provenance) |
+| GET/POST | `/api/tasks/:id/evidence-manifests` | List signed manifests / create snapshot |
+| POST | `/api/tasks/:id/evidence-manifest` | Create signed hash-chained manifest (seq increments; links `previousDigest`) |
+| GET | `/api/evidence-manifests/:id` | Manifest metadata + payload snapshot (findings/evidence/traffic/artifacts) |
+| GET | `/api/evidence-manifests/:id/verify?live=1` | Verify `{signatureValid, digestValid, chainValid, liveValid?, manifest, ok}`; `live=1` re-hashes current evidence/traffic/artifact content and detects DB/file tampering |
+| GET | `/api/resources` | Global/task governor resource stats |
+| GET | `/api/adapters?probe=1` | Adapter catalogue (name/description/license/capabilities/proxies/available/binary/version/allowedInputKeys); `probe=1` runs `<tool> --version` |
+| POST | `/api/tasks/:id/adapters/run` (or `/api/adapters/run` with `taskId`) | Operator-invoked confined adapter `{tool, args}`; returns result + executionId/artifactId/observations/results/blocked/summary |
+| POST | `/api/tasks/:id/tool` | Operator tool execution `{tool, args}` for non-lifecycle tools (`drift_scope/http/browser/recon/traffic/test/coverage/tool/list_findings/get_finding/assets/memory/plan/skill`); scope/governor/coverage/provenance enforced; approvals bypassed because operator is approver |
+| POST | `/api/tasks/:id/tests` | Convenience operator `drift_test` action `{action, ...args}`; records coverage cells, events, traffic evidence |
+
+### Approval objects (v3)
+
+`Approval` now includes optional `risk: {score: 0-100, level: 'low'|'medium'|'high', reasons: string[]}` computed deterministically for every request. `POST /api/approvals/:id/approve|deny` is atomic: concurrent decisions return `409` for the loser; timeout/cancel/abort settle waiters and restore task status correctly.
+
+### Verifier / retest payload requirements (v3 gateway)
+
+`drift_submit_verdict` requires `finding_id`, `verdict`, `confidence`, `reasoning`, `negative_control`, `impact_assessment`, `security_relevant`, `evidence {notes?, traffic_ids?, artifact_ids?}` (and for confirmed `reproduced != false` and medium/high confidence). All non-inconclusive verdicts require fresh evidence captured by the verifier session bound to that finding; verdicts are single-shot. `drift_submit_retest_verdict` additionally requires `comparison` for non-inconclusive verdicts and never auto-confirms.
+
+### Finding save requirements (v3 gateway)
+
+`drift_save_finding` requires a valid `category` from `FINDING_CATEGORIES` and at least one machine-verifiable evidence item (`traffic_id` or `artifact_id`); note-only candidates are rejected. Evidence provenance (role/agent/session/run/tool) is stored and returned.

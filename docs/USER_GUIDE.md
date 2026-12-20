@@ -1,220 +1,310 @@
-# DRIFT v2 — User Guide
+# DRIFT v3 — CLI Reference
 
-This guide walks through a complete engagement from install to verified, signed-off report, using the terminal and the dashboard interchangeably.
+The terminal is a primary control center. DRIFT's CLI (`drift`) and interactive REPL share the same REST API, SQLite database and live event stream as the dashboard.
 
-## 1. Install and start
+Global options may be placed before or after subcommands:
 
-1. Install **Node.js 22.19+** (22.23 recommended) and npm.
-2. From the DRIFT directory: `npm install && npm run build` (optionally `npm link` for a global `drift` command).
-3. Start with `drift start` (background daemon) or `drift serve` (foreground). Open **http://127.0.0.1:4310**. On loopback the dashboard signs in automatically with an HttpOnly session cookie.
-4. Run `drift doctor` — checks Node, writable data dir, Pi bundle, gateway extension, dashboard build, optional browser, server and API token. `drift system health` (or **System health** in the dashboard) gives deeper diagnostics: SQLite integrity, storage, memory, webhook failures and recent errors.
+| Option | Description |
+| --- | --- |
+| `--url <url>` | Server URL (default `DRIFT_URL`, `data/server.json`, then `http://127.0.0.1:4310`) — **global option; webhook URLs use `--endpoint`; `tasks test` target uses `--target-url`** |
+| `--data-dir <dir>` | Data directory (default platform dir or `DRIFT_HOME`) |
+| `--port <port>` | Server port for daemon/URL resolution (default 4310 or `DRIFT_PORT`) |
+| `--host <host>` | Bind address for `serve`/`start` (default `127.0.0.1`) |
+| `--json` | Machine-readable JSON output where supported |
+| `-v, --version`, `-h, --help` | Version/help |
 
-First run creates the data directory, `master.key`, `api-token`, SQLite DB, and seeds **TokenRouter** at `https://api.tokenrouter.com/v1` with example model IDs. Seed models are examples; **Test & refresh models** loads your live catalogue.
+Data commands auto-start a detached background server if none is running locally (notice on stderr; stdout remains clean JSON). Disable with `DRIFT_NO_AUTOSTART=1`. For a remote/custom server use `--url` plus `--data-dir` (for token) or `DRIFT_API_TOKEN`.
 
-## 2. Configure an AI provider
-
-### TokenRouter (preferred)
-
-1. Create an API key at https://www.tokenrouter.com.
-2. CLI: `drift providers set-key <tokenrouter-id>` (hidden prompt) or `printf '%s' "$KEY" | drift providers set-key <id> --key-stdin`.
-   Dashboard: **Providers → TokenRouter → Edit / key** → paste key → Save.
-3. CLI: `drift providers test <id>`. Dashboard: **Test & refresh models**. This calls `GET {baseUrl}/models` with `Authorization: Bearer <key>`; success shows model count and refreshes the catalogue. 401/403 = auth failure; 404 = check base URL (`/v1` required).
-4. Pick a default model and optionally assign different models/thinking levels per role under **Settings → Default agent models** or `drift settings set`:
-   ```bash
-   drift settings set --assessment-provider <prv> --assessment-model <model> \
-     --verifier-provider <prv2> --verifier-model <strong-model> --verifier-thinking high \
-     --retest-provider <prv> --retest-model <model>
-   ```
-5. Per-task overrides exist in the task creation form (`providerId`, `model`, `verifierProviderId`, `verifierModel`).
-
-Keys are encrypted with AES-256-GCM using `master.key`, shown only as last-4 hint, passed to Pi only via a per-run environment variable (`DRIFT_LLM_KEY`), and never exposed to the dashboard DOM, API, logs or reports.
-
-### Other providers
-
-Add any OpenAI-compatible endpoint (including local gateways exposing `/models`), OpenAI, Anthropic, Google Gemini or OpenRouter:
+## Server lifecycle
 
 ```bash
-drift providers add --kind openai-compatible --name "Local lab gateway" \
-  --base-url http://127.0.0.1:8000/v1 --key-stdin --default-model my-model
-drift providers test <id>
+drift serve [--quiet]          # foreground server + dashboard
+drift start                    # detached background daemon; logs under <dataDir>/logs/server.log
+drift stop                     # graceful authenticated shutdown; active tasks paused/checkpointed
+drift restart
+drift status [--json]          # server, providers, tasks, findings, approvals, reports
+drift doctor [--json]          # Node, data dir, Pi bundle, extension, dashboard, browser, server, token
+drift logs [-n 80] [-f]        # background server log
+drift system health [--json]   # detailed DB/harness/browser/provider/storage/error diagnostics
 ```
 
-## 3. Create a project and authorized scope
+Exit codes: `0` success; `1` command/API error or failed required check (`doctor`, failed provider test, `system health` when a primary check fails).
 
-**Projects → New project**, or:
+## Providers
 
 ```bash
-drift projects create "Acme Customer Portal" --client "Acme" --description "Q1 web/API assessment"
-drift projects scope add prj_… --type url --value https://portal.acme.example
-drift projects scope add prj_… --type domain --value acme.example --subdomains --ports 443
+drift providers list
+drift providers add --kind tokenrouter [--name "TokenRouter"] [--base-url URL] [--api-type TYPE] \
+    [--key-stdin | --key KEY] [--default-model MODEL] [--model ID ...] [--default]
+drift providers show <id>
+drift providers update <id> [--name ...] [--base-url ...] [--api-type ...] [--kind ...] \
+    [--key-stdin|--key] [--default-model ...] [--default]
+drift providers set-key <id> [--key-stdin | --key KEY]     # hidden prompt if TTY and no flag
+drift providers test <id>       # GET {baseUrl}/models with stored key; refreshes catalogue
+drift providers probe <id> [--model ID] [--thinking LEVEL]   # live chat/stream/tools/JSON/reasoning/usage probe
+drift providers refresh <id>    # alias of test
+drift providers models <id>
+drift providers default <id>
+drift providers delete <id>     # rejected if used by an active task
 ```
 
-Projects group tasks, findings, reports, assets and knowledge. Project scope entries can be inherited by tasks without explicit targets. **Authorization is mandatory** — a task cannot be created without `authorized: true` and a non-empty authorization note. Only test systems you own or have written permission to test.
+Kinds: `tokenrouter`, `openai-compatible`, `openai`, `anthropic`, `google`, `openrouter`. API types: `openai-completions`, `openai-responses`, `anthropic-messages`, `google-generative-ai`.
 
-## 4. Launch a task
+Prefer `--key-stdin` (e.g. `printf '%s' "$KEY" | drift providers set-key prv_… --key-stdin`) or the hidden prompt; `--key` can leak into shell history. Keys are never printed.
 
-Dashboard **New task** or:
+## Projects & scope library
 
 ```bash
-drift tasks create \
-  --project prj_… --title "Customer portal — web & API" \
-  --target https://portal.acme.example \
-  --target "domain api.acme.example subdomains ports 443" \
-  --authorized --authorization-note "SOW #2026-14, signed 2026-11-02" \
-  --profile full \
-  --goal "Prioritise access control, auth flows and injection flaws in portal and API" \
-  --instructions "Test accounts: user-a@example.test / ..., user-b@example.test / ... . Do not test billing providers." \
-  --max-turns 60 --timeout 3600 --start
+drift projects list
+drift projects create "Name" [--client "..."] [--description "..."]
+drift projects show <id>
+drift projects update <id> [--name ...] [--client ...] [--description ...]
+drift projects delete <id> [--yes]             # only when no tasks exist
+drift projects scope list <project>
+drift projects scope add <project> --type domain|url|ip|cidr --value <value> [--subdomains] [--ports 80,443] [--notes ...]
+drift projects scope remove <project> <scopeId>
 ```
 
-Key fields:
-
-- **Targets / scope:** URLs, domains (`*.example.com` or `domain x subdomains`), optional port restrictions, IPs, CIDRs — one per line/flag. Scope is snapshotted on the task and checked on every agent action.
-- **Profile:** `full` (default), `web`, `api`, `recon`, `custom`.
-- **State-changing actions:** unchecked by default → POST/PUT/PATCH/DELETE and browser click/press/evaluate_js pause for approval. Checking **Pre-approve state-changing actions** (`--allow-state-changes`) skips per-action prompts; use only where writes are explicitly permitted.
-- **Operator instructions:** methodology focus, test accounts, bug-bounty headers, out-of-bounds areas, rate limits. Never include unrelated secrets.
-
-## 5. Multi-agent execution: lead, specialists, plan and memory
-
-### How the lead delegates
-
-The **Assessment Lead** is a Pi RPC session. It can call `drift_delegate` to run a focused specialist Pi subprocess in the same task scope. Specialists are listed on the **Agents** page: Recon, Web Application, API, Access Control (IDOR/BOLA/BFLA), Injection and Business Logic. Delegation calls are serialized per task. Each specialist:
-
-- gets its own agent directory, session token (hashed in `agent_sessions`), prompt with `[DRIFT ROLE: SPECIALIST]`, focus, assignment, memory digest, plan and existing findings;
-- has a 300 s wall-clock limit and preset/assigned turn budget (3–25 turns);
-- can use scope/http/browser/recon/memory/plan/assets/skill tools and save candidate findings tagged `specialist:<name>`;
-- **cannot** delegate further, call `drift_finish`, or submit any verification/retest verdict (gateway-enforced even if prompted);
-- returns a structured summary + list of findings to the lead; its session token is revoked on exit.
-
-Delegation events (`delegation_started`, `delegation_completed`, `specialist_started`) appear in the live Activity feed. Pause/stop/cancel also abort specialist runs. Test the behavior in the E2E suite (`tests/e2e-agents.test.ts`).
-
-### Engagement plan
-
-The lead/specialists maintain a checklist with `drift_plan` (`add`, `update`, `list`): phases planning/recon/enumeration/testing/verification/reporting, priority 1–3, statuses pending/in_progress/done/skipped. Operators curate the same plan in **Task → Plan tab** or:
+## Tasks
 
 ```bash
-drift plan show <task>
-drift plan add <task> "Verify IDOR on /api/orders/:id" --phase testing --priority 1
-drift plan update <task> <itemId> --status done
+drift tasks list [--project ID] [--status STATUS[,STATUS]] [--kind assessment|retest] [--search TEXT] [--limit N]
+drift tasks create --project ID --title "…" --target "…" [--target "…" ...] \
+    --authorized --authorization-note "…" [--allow-state-changes] \
+    [--goal "…"] [--instructions "…" | --instructions-file FILE] [--profile full|web|api|recon|custom] \
+    [--provider ID] [--model MODEL] [--verifier-provider ID] [--verifier-model MODEL] \
+    [--thinking off|minimal|low|medium|high|xhigh|max] [--max-turns N] [--timeout SECONDS] [--start]
+drift tasks show <id>
+drift tasks start <id>
+drift tasks pause <id> [--reason "…"]
+drift tasks resume <id>
+drift tasks stop <id>          # graceful: agents wrap up/checkpoint within stopGraceSeconds
+drift tasks cancel <id>        # immediate abort (lead + specialists); preserves partial work
+drift tasks restart <id> [--no-start]
+drift tasks delete <id> [--yes]
+drift tasks logs <id> [--limit N] [--level warn|error|success|info] [--types a,b] [-f]
+drift tasks watch <id> [--json]
+drift tasks runs <id> [--limit N]              # execution ledger: role, model, turns, tokens, cost/basis, errors
+drift tasks tools <id> [--limit N]             # external adapter execution ledger
+drift tasks coverage <id>                      # coverage summary, entries, gaps
+drift tasks coverage <id> --record --endpoint /path --method GET --vuln-class xss --status candidate --notes "..." [--traffic trf_...]
+drift tasks traffic <id> [--limit N] [--search Q] [--method M] [--status CODE]
+drift tasks artifacts <id>                     # artifact provenance table
+drift tasks tool <id> <tool> [--args '<json>'] # operator tool: drift_scope/http/recon/test/coverage/tool/...
+drift tasks test <id> --action <action> [--target-url URL] [--parameter NAME] [--method M] [--args '<json>']
+```
+
+`tasks test` runs a controlled engine action (`xss_scan`, `sqli_scan`, `nosqli_scan`, `ssti_scan`, `command_injection`, `path_traversal`, `open_redirect`, `cors`, `host_header`, `cache_probe`, `hpp`, `prototype_pollution`, `ssrf_probe`, `authz_matrix`, `workflow`, `race`, `diff`) and records observations/coverage/provenance. `--target-url` is used instead of `--url` because `--url` is the global server URL option. Operator execution is audited and excludes agent-lifecycle/finding/verdict spoofing tools.
+
+- Targets accept URLs, domains (`*.example.com` enables subdomains), `domain example.com subdomains [ports 80,443]`, IPs and CIDRs. Without targets, project scope entries are inherited; otherwise creation fails.
+- Without TTY flags, `tasks create` prompts interactively and requires explicit authorization confirmation. Scripts must pass `--authorized --authorization-note "..."`.
+- `--allow-state-changes` pre-approves state-changing HTTP methods and browser click/press/evaluate_js for that task; otherwise each pauses for `approvals approve/deny`.
+- `tasks watch` prints live status, messages, tool calls, specialist delegation events, verdicts and approval prompts, exiting when terminal. `--json` emits JSONL objects `{kind:"task"|"event"|"approval.created", …}`.
+- `tasks logs -f` follows task events until terminal status.
+
+## Engagement plan
+
+```bash
+drift plan show <task> [--json]
+drift plan add <task> "Title" [--phase planning|recon|enumeration|testing|verification|reporting] \
+    [--priority 1|2|3] [--notes "…"]
+drift plan update <task> <itemId> [--status pending|in_progress|done|skipped] \
+    [--title "…"] [--priority N] [--notes "…"]
 drift plan delete <task> <itemId>
 ```
 
-### Project memory & knowledge
+The lead and specialists also maintain the plan through `drift_plan`; operators can curate it from the task Plan tab or CLI. Changes emit `plan.updated` and task events.
 
-Agents share durable facts across tasks with `drift_memory` (`search`, `list`, `get`, `remember`). Categories include technology, endpoint, auth, behavior, dead_end and note; a non-empty `key` upserts in place. Assessment/specialists can write; verifier/retest can read but not write. Verifier/retest prompt digests exclude finding claims to avoid anchoring. Operators curate memory on **Memory & knowledge** or:
+## Findings
 
 ```bash
-drift knowledge list --project <prj>
-drift knowledge add --project <prj> --category auth --title "Admin API uses bearer tokens" --content "..." --confidence high --tags auth,admin
-drift knowledge update <knw_id> --content "Updated observation" --confidence high
-drift knowledge delete <knw_id>
+drift findings list [--project ID] [--task ID] [--verification pending|confirmed|potential|inconclusive|falsified] \
+    [--status new|triaged|accepted|fixed|duplicate|false_positive|wontfix] [--severity …] [--category …] \
+    [--retest none|requested|running|still_present|fixed|partial|inconclusive] [--search TEXT] [--limit N]
+drift findings show <id> [--full]
+drift findings integrity <id>                  # re-hash all evidence items; exits 1 on mismatch
+drift findings retest <id> [--notes "…"] [--no-start] [--provider ID] [--model MODEL]
+drift findings update <id> [--status STATUS] [--verification VERDICT --confidence high|medium|low --note "reason"] \
+    [--severity …] [--duplicate-of FND_ID|none] [--description …] [--impact …] [--remediation …]
+drift findings delete <id> [--yes]             # rejected with active retest
+drift findings evidence <id> [evidenceId] [--out FILE]
 ```
 
-Saving a finding auto-upserts memory `key="finding:<id>"`; verification/retest append their verdict and reasoning. Verified findings stay searchable for later tasks.
+- `findings integrity` prints per-item expected/actual SHA-256 details, overall digest and exits non-zero on mismatch/tamper. Same endpoint backs the dashboard **Verify integrity** button.
+- `--verification` on `findings update` is a manual operator override recorded as `kind=manual` with note in verification history and audit log.
+- `findings retest` creates a retest task inheriting original scope/authorization; prints retest id/task id. Only one active retest per finding.
+- `findings evidence <id> <evd_…> --out shot.png` saves screenshot or text evidence.
 
-### Attack-surface assets
-
-**Attack surface** (or `drift assets summary/list`) shows the graph built automatically from targets, HTTP requests, recon v2, findings and parameters. Filter by project/type/search, inspect source/metadata, or remove stale entries. Agents query it with `drift_assets`.
-
-### Playbooks / skills
-
-Eight original playbooks (recon, web, API, authz, injection, business logic, browser, verification) live in `skills/`. Agents load them with `drift_skill`; operators read them on **Tools & skills → Playbooks**, `drift skills show authz-testing`, or by viewing the file. The same page lists all 18 gateway tools with roles/risk classes and probes optional host binaries (detected only — never invoked by agents).
-
-## 6. Control and monitor a task
-
-| Action | Dashboard | CLI |
-| --- | --- | --- |
-| Start queued | Task → Start | `drift tasks start <id>` |
-| Pause (checkpoint) | Task → Pause | `drift tasks pause <id>` |
-| Resume | Task → Resume | `drift tasks resume <id>` |
-| Graceful stop | Task → Stop | `drift tasks stop <id>` |
-| Cancel immediately | Task → Cancel | `drift tasks cancel <id>` |
-| Restart as linked new task | Task → Restart (terminal assessment) | `drift tasks restart <id>` |
-| Delete (queued/finished) | Task → Delete | `drift tasks delete <id> --yes` |
-| Live monitor | Activity tab + SSE | `drift tasks watch <id>` |
-| Logs | Activity filters (all/agent/tools/verification/warnings) | `drift tasks logs <id> [-f]` |
-| Plan | Plan tab: add/check/status/delete | `drift plan ...` |
-| Approvals | Task cards + Approvals page | `drift approvals list/approve/deny` |
-
-**Pause** denies pending approvals, aborts/settles the lead Pi process and any specialist runs, closes browser roles (preserving assessment/specialist profiles, wiping verifier), writes a checkpoint/session file. **Resume** relaunches Pi with the saved session for assessment/retest (fresh for verification); cookie jars reset. **Stop** aborts specialists and steers the lead to call `drift_finish`; after `stopGraceSeconds` it aborts. **Cancel** stops immediately and preserves partial events/traffic/findings. Server restart/crash recovery marks stale running tasks paused so you can resume them.
-
-### Approvals
-
-State-changing requests without pre-approval set the task to `waiting_approval`. Approve or deny with an optional note from the task page, **Approvals** page (sidebar badge), or CLI. Unanswered requests are denied after `approvalTimeoutSeconds` (default 900 s). Out-of-scope requests fail immediately and never ask for approval.
-
-## 7. Findings, evidence integrity and independent verification
-
-The assessment lead/specialists save **candidate** findings with `drift_save_finding`: title, category, severity, confidence, description, impact/remediation, endpoint/method/parameter, reproduction steps, and evidence (traffic IDs / artifact IDs / notes). Evidence ownership is validated; the first traffic item snapshots request/response; fingerprints link exact duplicates and surface similar candidates. Findings start **Pending verification**.
-
-After `drift_finish` (or one auto-reminder and auto-finalize), DRIFT verifies every pending finding:
-
-1. A fresh verifier Pi process is launched with a fresh agent dir and wiped browser profile.
-2. It receives the candidate claim as untrusted input (memory digest excludes finding claims) and must reproduce the issue through the same scope-enforced gateway.
-3. `drift_submit_verdict` accepts `confirmed`, `potential`, `inconclusive` or `falsified`. **Confirmed requires fresh verifier-owned evidence** (traffic or artifact captured by the verifier role); citing original assessment evidence or cross-task IDs is rejected by the gateway.
-4. Missing verdict/turn exhaustion yields `inconclusive` with a system record.
-
-Verdicts and triage are separate. Operators can triage (`new → triaged → accepted → fixed/duplicate/false_positive/wontfix`), link/unlink duplicates, or record a **manual verification override** (`kind=manual`, note required in audit/verification history). Falsified candidates remain visible in the finding list and report appendix.
-
-### Evidence integrity
-
-On **Finding detail → Evidence**, click **Verify integrity** (or `drift findings integrity <id>`, or `GET /api/findings/:id/evidence-integrity`). DRIFT re-hashes each traffic capture, artifact/screenshot file or inline content, and note text against the recorded SHA-256 and shows per-item match/mismatch, expected/actual hashes, overall digest and timestamp. Any mismatch flags the finding; the check is audited. This detects database/file tampering or corruption.
-
-### Retests
-
-Click **Retest finding** (or `drift findings retest <id> --notes "..."`). A retest task inherits original scope/authorization/policy (recorded as inherited), launches a **fresh** retest Pi session/profile, and must submit fresh retest-role evidence for `fixed`, `still_present` or `partial` (or an explanation for `inconclusive`). Only one active retest per finding. Control it from the finding page or task commands; results update `retestState`, add a retest verification record, preserve the original verification verdict, and show original-vs-retest comparison, evidence IDs and attempt history. The dashboard shows retest comparison; reports include retest history when regenerated.
-
-## 8. Reports
-
-Generate from the task Reports tab, the **Reports** page modal, or:
+## Retests, approvals & reports
 
 ```bash
-drift reports create --task <tsk_id> --format all
-# formats: markdown (md), html, json, sarif, or comma-separated subset
-drift reports download <reportId> --out report.sarif
-drift reports show <reportId> --json
+drift retests list [--finding ID] [--limit N]
+drift retests show <retestId>
+drift retests pause|resume|stop|cancel <retestId>
+
+drift approvals list [--status pending|approved|denied] [--task ID] [--all]
+drift approvals approve <id> [--note "…"]
+drift approvals deny <id> [--note "…"]
+
+drift reports list [--project ID] [--task ID]
+drift reports create --project ID [--task ID] [--title "…"] [--format markdown,html,json,sarif|all]
+drift reports download <id> [--out FILE]
+drift reports show <id>
+drift reports delete <id> [--yes]
 ```
 
-- **Markdown** — readable engagement report with verification reasoning, evidence IDs and retest history.
-- **HTML** — standalone editorial DRIFT report (light, print-friendly) with embedded screenshots ≤ 1.5 MB, escaped content, strict CSP and print CSS.
-- **JSON** — structured model for tooling/integration.
-- **SARIF 2.1.0** — one result per non-falsified finding with category rule, severity level, URI/logical location, fingerprint, verification/retest/CVSS properties; falsified candidates are documented as excluded in top-level properties.
+Reports support Markdown (`.md`), standalone HTML, JSON and SARIF 2.1.0 (`.sarif`, served as `application/sarif+json`). Falsified candidates are excluded from SARIF and placed in HTML/Markdown appendices.
 
-Reports redact sensitive headers and best-effort free text, are stored locally, and are never submitted externally. Auto-report on completion can be toggled in Settings.
-
-## 9. Integrations (webhooks)
-
-**Integrations** page or CLI:
+## Attack surface & knowledge (v2)
 
 ```bash
+drift assets summary [--project ID]
+drift assets list [--project ID] [--type domain|ip|endpoint|service|technology|parameter|certificate] \
+    [--search TEXT] [--limit N]
+drift assets remove <assetId>
+
+drift knowledge list [--project ID] [--task ID] [--category finding|target|technology|endpoint|behavior|dead_end|note|credential_hint|auth|role] \
+    [--search TEXT] [--limit N]
+drift knowledge add --project ID --title "…" --content "…" [--category note] [--key KEY] \
+    [--confidence high|medium|low] [--tags a,b]
+drift knowledge update <id> [--category …] [--title "…"] [--content "…"] [--tags a,b] [--confidence …]
+drift knowledge delete <id>
+```
+
+Knowledge entries with the same non-empty `key` within a project/category update in place (upsert). Agents use `drift_memory` for search/list/get/remember.
+
+## Agents, tools, skills, integrations & health (v2)
+
+```bash
+drift agents [--json]                  # lead/verifier/retest models from settings + 6 specialists
+drift tools [--json]                   # 18 gateway tools, role access, risk class, optional binaries
+drift skills [--json]                  # 8 playbook summaries
+drift skills show <name> [--json]      # full playbook markdown/JSON (e.g. authz-testing)
+
+drift integrations list
 drift integrations add --name "SOC alerts" --endpoint https://hooks.example.com/x \
-  --events task.completed,finding.verified --secret "$SIGNING_SECRET"
-drift integrations test <whk_id>
-drift integrations disable <whk_id>
-drift integrations update <whk_id> --name "Renamed" --events webhook.test
-drift integrations remove <whk_id>
+    [--events task.completed,finding.verified] [--secret "…"] [--disabled]
+drift integrations update <id> [--name …] [--endpoint URL] [--events a,b] [--secret …] [--clear-secret]
+drift integrations test <id>           # sends webhook.test; exits 1 on non-2xx/network failure
+drift integrations enable <id>
+drift integrations disable <id>
+drift integrations remove <id>
+
+drift system health [--json]           # DB integrity, harness, extension, providers, browser, webhooks, storage, errors
 ```
 
-Events: `task.completed`, `task.failed`, `approval.requested`, `finding.verified`, `retest.completed`, `webhook.test`. Empty events = all. Payload is `{event, timestamp, data}` JSON; when a secret is configured, `X-DRIFT-Signature-256: sha256=<HMAC-SHA256(secret, rawBody)>` is sent. Secrets are AES-256-GCM encrypted at rest, never returned by APIs or displayed in the DOM. Each card shows enabled state, subscribed events, last delivery status/message/time; **Send test event** attempts delivery even when disabled. Delivery uses an 8 s timeout and never blocks tasks.
+Webhook events: `task.completed`, `task.failed`, `approval.requested`, `finding.verified`, `retest.completed`, `webhook.test`. Leaving events empty subscribes to all. Secrets are encrypted at rest and never printed. **Use `--endpoint` for the webhook URL** because `--url` is the global DRIFT server address.
 
-## 10. Dashboard navigation & command palette
+## Settings & audit
 
-- **Sidebar groups:** Operations (Overview, Projects, Tasks, Findings, Reports, Approvals), Intelligence (Attack surface, Memory & knowledge, Agents), Platform (Tools & skills, Integrations, Providers, System health, Settings, Audit log).
-- **Command palette:** press `⌘K` (`Ctrl+K` on Linux/Windows) or click **Search or jump to…** / **Jump anywhere**. Type to search pages, actions, projects, tasks and findings; navigate with ↑/↓, open with Enter, close with Esc or backdrop click. Results show IDs/status hints.
-- **Live indicator:** green **LIVE** pill means SSE is connected; pages refresh as tasks, findings, plans, assets, memory, integrations and approvals change. Offline shows red **Offline** while reconnecting.
-- **Task detail:** Activity, Plan, Findings, Traffic, Artifacts, Details & checkpoints, Reports (and Retest result for retests). Traffic rows open a request/response drawer. Artifacts open a preview modal.
-- **Finding detail:** evidence cards with HTTP viewer/screenshots, integrity verification, independent verification verdict box/history, retest controls/timeline, affected asset, triage, duplicate linking, manual override, terminal shortcuts.
-- **System health:** overall status, 7 diagnostics checks (database/harness/extension/providers/browser/webhooks/storage), runtime counts, storage meter, process memory, detected optional binaries, recent error events with links, **Run checks**.
-- **Responsive:** at ≤ 980 px the sidebar becomes a slide-over via the menu button; cards/tables reflow into single columns at ≤ 660 px. Keyboard focus outlines are visible; reduced-motion is respected.
+```bash
+drift settings show
+drift settings set [--max-turns N] [--timeout SECONDS] [--default-profile PROFILE] \
+    [--auto-verify on|off] [--auto-report on|off] [--require-approval on|off] \
+    [--default-allow-state-changes on|off] [--browser on|off] \
+    [--approval-timeout SECONDS] [--stop-grace SECONDS] \
+    [--assessment-provider ID|default] [--assessment-model MODEL|default] \
+    [--verifier-provider ID|default] [--verifier-model MODEL|default] \
+    [--retest-provider ID|default] [--retest-model MODEL|default] \
+    [--thinking LEVEL] [--verifier-thinking LEVEL] [--retest-thinking LEVEL]
 
-## 11. Recovery & maintenance
+drift audit [--limit N] [--project ID]
+```
 
-- Server restart/shutdown pauses active tasks with checkpoints; resume from dashboard/CLI. Startup revokes stale agent sessions and denies stale approvals.
-- Back up the data directory including `master.key` (without it provider keys cannot be decrypted) and `drift.db`. Reports/evidence are stored there too.
-- Run `drift doctor` and **System health** after upgrades. Disk usage warning/fail checks alert when evidence/report storage is running low.
-- Common issues:
-  - **Provider start failure** — key missing/invalid, model not selected, or base URL missing `/v1`. Test provider and refresh models.
-  - **`drift: command not found`** — use `node bin/drift.js ...` or run `npm link`.
-  - **Browser tools unavailable** — install Chromium/Chrome/Edge or set `DRIFT_BROWSER_PATH`; browser can be disabled in Settings.
-  - **Webhook test fails** — endpoint must be reachable HTTP(S) without embedded credentials; check `lastMessage`; use **Send test event** and inspect receiver logs.
-  - **Evidence integrity mismatch** — investigate DB/file modification or corruption; expected/actual hash and item details are shown and audited.
-  - **Disk full** — System health flags storage ≥95% as fail; free space or move data directory before launching large assessments.
+## Interactive REPL
+
+```bash
+drift repl
+```
+
+Prompts with `drift> `. Context shortcuts: `use task <id>`, `use finding <id>`, `use clear`, `context`. With a task selected: `show`, `watch`, `logs [-f]`, `pause`, `resume`, `stop`, `cancel`, `restart`, `findings [filters]`, `report [--format all]`. With a finding selected: `finding [<id>]`, `retest [<id>] [--notes "…"]`. `approve <id>` / `deny <id> [--note "…"]`. Any other CLI command can be typed without the `drift` prefix (e.g. `plan show tsk_…`, `knowledge list`). `help` shows built-in summary; `exit`/`quit` leaves.
+
+## Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `DRIFT_HOME` | Data directory |
+| `DRIFT_URL` | Server URL |
+| `DRIFT_API_TOKEN` | Bearer token override (otherwise read from data dir) |
+| `DRIFT_PORT` | Default port |
+| `DRIFT_NO_AUTOSTART=1` | Never auto-start a daemon |
+| `DRIFT_BROWSER_PATH` | Chromium/Chrome/Edge executable |
+| `DRIFT_BROWSER_HEADED=1` | Launch browser headed (default headless) |
+| `DRIFT_DEBUG_RPC=1` | Log raw Pi RPC events to stderr for debugging (never logs API keys) |
+| `TOKENROUTER_API_KEY` | Optional live TokenRouter test only (not used by the app at runtime) |
+
+
+## v3 command groups
+
+### Evidence manifests
+
+```bash
+drift evidence list <task>
+drift evidence create <task>                 # signed hash-chained snapshot
+drift evidence show <manifest>               # metadata + payload summary
+drift evidence verify <manifest> [--live]    # signature/digest/chain (+ live evidence re-hash); exits 1 on failure
+```
+
+### Adapters
+
+```bash
+drift adapters list [--probe]                # 9 adapters, availability, versions, proxy routing
+drift adapters run <task> <tool> [--args '<json>']   # operator-initiated confined external tool run
+```
+
+### Assets edges & settings limits
+
+```bash
+drift assets edges [--project ID] [--relation loads-script] [--limit N]
+
+drift settings set   --max-requests-per-task 1500 --max-requests-per-host 1000   --max-concurrent-per-host 6 --requests-per-second 100 --burst-requests 50   --max-response-bytes 3145728 --max-decompressed-bytes 5242880   --max-tool-calls 500 --max-external-tool-runs 25   --external-tool-timeout-seconds 120
+```
+
+`drift settings show` displays resource limits. `tasks runs` and `tasks tools` show token/cost/tool execution provenance. The REPL `findings` shortcut now preserves explicit subcommands (`findings list`, `findings show <id>`, `findings retest <id>`, ...) while still scoping bare `findings [filters]` to the selected task.
+
+
+---
+
+# v3 Deep Security Engine — operator walkthrough
+
+## 1. Connect and probe a provider
+
+1. Add TokenRouter or an OpenAI-compatible provider under **Providers** (or `drift providers add`).
+2. Click **Test & refresh models** (`drift providers test <id>`) to validate `/models` and load live pricing/free metadata.
+3. Click **Probe model** (`drift providers probe <id> [--model ID] [--thinking low]`) to run live chat/streaming, tool-calling, structured JSON and reasoning-parameter checks with usage/latency diagnostics. Failures and retries are shown per step; the key is redacted.
+4. Use `settings set --assessment-provider ... --verifier-provider ...` to keep verifier/retest models independent where available.
+
+## 2. Configure resource limits & approvals
+
+Settings → **Resource limits & blast-radius controls** (or `drift settings set --max-requests-per-task ...`) configure per-task request/host/concurrency/rate/burst, raw/decompressed response bytes, tool calls, external adapter runs and timeout. State-changing actions still pause for approval with a deterministic risk badge; approve/deny from the task view, Approvals page, or `drift approvals approve|deny <id>`.
+
+## 3. Run a v3 assessment
+
+- The lead and specialists can call `drift_test` (controlled baseline/attack tests), `drift_recon` (parser crawl, AST JS/source maps, parameters, auth surface, API inventory) and `drift_tool` (confined external adapters) alongside HTTP/browser tools.
+- Controlled test observations and findings populate **Coverage** (endpoint/method/class/identity/status/evidence + gaps). `drift_finish` requires non-empty coverage; open plan items need explicit unresolved notes.
+- Operators can also run controlled tests/adapters from the terminal:
+  `drift tasks test <task> --action xss_scan --target-url http://127.0.0.1:3000/search --parameter q`
+  `drift adapters run <task> httpx --args '{"url":"http://127.0.0.1:3000/"}'`
+- External tool availability is configured with `DRIFT_TOOL_<NAME>_PATH` or `DRIFT_TOOLS_DIR`; `drift adapters list --probe` shows installed versions. Scanner matches are leads and must be validated by the independent verifier.
+
+## 4. Evidence, verification & manifests
+
+- Save findings only with validated categories and at least one machine-verifiable evidence item (traffic or artifact); note-only candidates are rejected.
+- The verifier is bound to one finding, runs in a fresh session/browser profile, re-tests independently, and must record a negative control/impact/reproduction fields for `confirmed`. Non-inconclusive verdicts require fresh evidence from its own session; verdicts are single-shot.
+- Inspect provenance (role/agent/session/run/tool) on Traffic and Artifacts; task detail has **Coverage** and **Runs & tools** tabs showing run ledger (models/tokens/cost), adapter executions and signed evidence manifests.
+- Create a manifest from the task tab, `POST /api/tasks/:id/evidence-manifest` or `drift evidence create <task>`. Verify chain/signature and live evidence hashes with `drift evidence verify <manifest> --live`. Print/publish the digest externally if you need tamper-evidence beyond this host.
+
+## 5. Retests and reports
+
+Retests use fresh evidence and require comparison notes; they never auto-confirm. Reports (Markdown/HTML/JSON/SARIF) now include deeper redaction and v3 provenance; SARIF still excludes falsified findings.
+
+## 6. Reproducible benchmark
+
+Build and run the local benchmark lab suite:
+
+```bash
+npm run build:server
+node scripts/benchmark-v3.mjs --repeats 3 --out docs/BENCHMARK_V3.json
+```
+
+See [BENCHMARK_V3.md](BENCHMARK_V3.md) for measured discovery/verification/duplicate/evidence/coverage/time/stability/recovery metrics and methodology, and [AUDIT_V3.md](AUDIT_V3.md) / [V3_RESEARCH_MATRIX.md](V3_RESEARCH_MATRIX.md) for security changes and research provenance.

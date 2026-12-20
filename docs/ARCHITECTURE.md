@@ -1,4 +1,4 @@
-# DRIFT v2 — Architecture
+# DRIFT v3 — Architecture
 
 ## 1. Overview
 
@@ -186,3 +186,45 @@ Files: `drift.db(-wal,-shm)`, `master.key`, `api-token`, `evidence/`, `reports/`
 - **Add a specialist:** add entry to `SPECIALISTS` in `catalog.ts` (id, title, focus, default turns, skills); prompts and delegation pick it up.
 - **Add a report format:** extend `ReportService.generate`, format union in shared types/API parser/content type/CLI/UI.
 - **Add a notification event:** emit via bus; map in `NotificationService.attach`; add to `WEBHOOK_EVENTS`; UI event list auto-reads catalog.
+
+
+---
+
+# v3 architecture additions
+
+## Composition & new modules
+
+- `src/server/security/network.ts` — IPv4/IPv6 private/reserved classification (mapped/NAT64 included), CIDR helpers, `pinnedLookup` used by every outbound connection.
+- `src/server/scope.ts` — TTL-cached DNS resolution via injectable resolver, private-address blocking, explicit IP/CIDR reachability policy, `pinnedAddress` returned by `checkUrl`/`checkHostPort`.
+- `src/server/services/governor.ts` — per-task request quotas, per-host concurrency queues with abort, token-bucket rate limiter, tool-call/external-run budgets, stats.
+- `src/server/services/evidence.ts` — signed hash-chained evidence manifests derived from master key; live verification recomputes evidence/traffic/artifact digests and chain.
+- `src/server/hunting/engine.ts` — controlled differential test engine (17 actions) returning observations, negative controls, evidence traffic IDs and coverage cells.
+- `src/server/tools/recon-intel.ts` — `node-html-parser` DOM parsing, `acorn`/`acorn-walk` AST analysis, source-map analyzer, secret extraction/redaction.
+- `src/server/tools/browser-proxy.ts` — per-browser-context local HTTP/CONNECT/upgrade egress proxy enforcing scope/pinning/governor with provenance traffic and service-worker script blocking.
+- `src/server/tools/adapters/{types,registry,service}.ts` — 9 confined external tool adapters with fixed argv, no shell, input allowlists, scope pre/post-filtering, workspace/env isolation, timeout/cancel process-tree kill, raw artifact, ledger, asset/coverage ingestion.
+- Repositories: `runs.ts` (`task_runs`), `coverage.ts` (`test_coverage`), `tool-executions.ts` (`tool_executions`), plus `asset_edges` in `assets.ts`/DB, provenance columns on traffic/artifacts/evidence, token/cost columns on tasks, schema version 3.
+- Provider service: pricing/free/endpoint parsing, `piModelsConfig` real costs, atomic role resolution, `providers probe` live capability probe (streaming/tool/JSON/reasoning/usage/retry/timeout) with secret redaction.
+- Gateway/orchestrator: `drift_test`, `drift_coverage`, `drift_tool`, operator execution method, strict verifier/retest evidence/session/assignment/single-shot rules, coverage finish gate, risk-scored atomic approvals with abort, run ledger finalization/interruption, paused-time exclusion, agent-message redaction.
+- API/CLI/UI: v3 routes/commands (see API.md/CLI.md), task Coverage and Runs & tools tabs, provider Probe model, settings resource limits card, approval risk badges, asset edges CLI/API.
+
+## Schema v3 additions
+
+- `task_runs` — per-role execution ledger (`role`, `agent_name`, `specialist_type`, `finding_id`, provider/model, status, timestamps, turns, tokens in/out/cache, cost, cost_basis, error, metadata).
+- `test_coverage` — unique `(task_id, endpoint, method, vuln_class, identity)` with status/result/notes/evidence traffic IDs.
+- `tool_executions` — external adapter runs (`tool_name`, `action`, `command_json`, status, exit_code, duration_ms, error, `output_json`, artifact, role/agent/run).
+- `evidence_manifests` — task/project, seq, digest, previous_digest, algorithm, signature, created_by/at, payload_json.
+- `asset_edges` — project-scoped directed asset relationships with relation/metadata/task.
+- Provenance columns: `http_traffic`/`task_artifacts` (`agent_name`, `session_id`, `run_id`, `tool_name` where applicable), `finding_evidence.provenance_json`, `agent_sessions.run_id`/`finding_id`, task token/cache/cost/cost_basis fields.
+
+## Request path (v3)
+
+```
+Pi/CLI/dashboard
+  → ToolGateway (role allowlist, lock, strict evidence/verdict checks, approvals with risk/abort)
+  → governor.acquireRequest → ScopeEngine.checkUrl/checkHostPort (DNS cache + pinned IP)
+  → HTTP client (pinned lookup, size/decompression cap, wall-clock deadline, origin-scoped cookies, redirect policy)
+  → traffic (redacted, provenance) · coverage · assets/edges · evidence hashes
+Browser → BrowserManager (per-role profile) → BrowserEgressProxy (scope/pin/CONNECT/WS/SW deny) → target
+External tool → AdapterService (argv allowlist, no shell, workspace/env, pre/post scope filter, artifact/ledger)
+Volumes: task_runs/cost · test_coverage · evidence_manifests · SSE events
+```

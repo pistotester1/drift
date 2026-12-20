@@ -1,4 +1,4 @@
-# DRIFT v2 — Windows Compatibility & Validation
+# DRIFT v3 — Windows Compatibility & Validation
 
 DRIFT targets Windows, Linux and macOS from the same Node.js codebase. This page records what is implemented, what was validated with real win32 Node under Wine, how to reproduce it, and what remains untested on native Windows.
 
@@ -44,7 +44,7 @@ WINEPREFIX=/var/tmp/win/prefix /usr/lib/wine/wine64 \
 5. `tasks create ... --start` + `tasks watch --json` → real Windows Node spawns Pi child processes; assessment through gateway; independent verifier confirms 2 findings with fresh verifier traffic; auto-generated reports in **Markdown, HTML, JSON and SARIF**.
 6. `reports download --out Z:\...` writes Markdown on Windows layout; content includes the XSS finding.
 7. Lab fix toggled; `findings retest` + `tasks watch --json` → retest submits `fixed` with fresh evidence; retest record completed.
-8. **v2 CLI parity on win32:** `agents` (6 specialists), `tools` (includes `drift_delegate`), `skills show authz-testing` (playbook content), `assets summary/list` (auto-ingested endpoints), `knowledge add/update/delete`, `plan add/update/delete`, `findings integrity` (hashes verified), `reports create --format sarif` + `reports show` + `reports download` (SARIF 2.1.0 parsed).
+8. **v2/v3 CLI parity on win32:** `agents` (8 specialists), `tools` (includes `drift_delegate`, `drift_test`, `drift_tool`), `skills show authz-testing`, `assets summary/list`, `knowledge add/update/delete`, `plan add/update/delete`, `findings integrity`, `reports create --format sarif` + show/download; v3: `settings set --max-requests-per-task/--max-tool-calls`, `tasks runs/traffic/coverage`, `evidence create/list/verify --live`, `adapters list`, `assets edges`, `system health` governor/adapters/version 3.0.0.
 9. Pause/resume on Windows with slow mock → `paused`, `resume`, `watch` → completes with 2 confirmed findings.
 10. `stop`, `start` again → completed task history and encrypted provider key persist across daemon restart; `stop` again → health unreachable.
 
@@ -60,18 +60,18 @@ npm run test:wine
 
 Optional env: `DRIFT_WINE_BIN` (default `/usr/lib/wine/wine64`), `DRIFT_WIN_NODE_VERSION` (default `v22.23.3`), `DRIFT_WINE_KEEP=1` to preserve temp dirs for inspection.
 
-**Latest result (2026-12-20):** **1 passed, 0 failed, 0 skipped** on win32 Node v22.23.3 / Wine 10.0 (`33.4 s`), covering the full flow above including v2 CLI parity and SARIF. See [TEST_REPORT.md](TEST_REPORT.md).
+**Latest result (2026-12-20, v3):** **1 passed, 0 failed, 0 skipped** on win32 Node v22.23.3 / Wine 10.0, covering the full flow above including v2/v3 CLI parity, evidence manifests, coverage/runs/traffic ledgers, limits, adapters catalogue, health and SARIF. See [TEST_REPORT.md](TEST_REPORT.md).
 
 ## Windows browser validation status
 
 - Browser discovery/path logic for Chrome/Edge/Chromium on Windows is unit-tested (`browserCandidates(..., 'win32')`).
 - Actual headless Chromium browser-tool execution and the dashboard Playwright E2E (including all v2 pages, command palette and responsive checks) were validated on **Linux** with `/usr/bin/chromium` only. No Windows Chrome/Edge executable was installed inside the Wine prefix, so browser tools reported unavailable in the Windows runtime (`doctor` optional check false) and were not exercised under win32.
-- The dashboard itself was manually loaded against the Windows Node daemon in earlier validation (overview live SSE, Windows-created task/finding, zero console/page/HTTP errors). The final v2 UI E2E (23 screenshots) ran on Linux only.
+- The dashboard itself was manually loaded against the Windows Node daemon in earlier validation (overview live SSE, Windows-created task/finding, zero console/page/HTTP errors). The final v3 UI E2E (24 screenshots) ran on Linux only.
 
 ## Not tested on native Windows
 
 - Native Windows 10/11 OS behavior (Wine is a compatibility layer, not a Windows kernel).
-- Native `windows-latest` GitHub Actions run: workflow example is provided at [docs/ci-example.yml](ci-example.yml). Copy it to `.github/workflows/ci.yml` to enable it; it was not executed for this delivery (no hosted CI run available, and the OAuth token used for the initial push lacked `workflow` scope to upload workflow files).
+- Native `windows-latest` GitHub Actions run: workflow is provided at `docs/ci-example.yml` (identical local file at `.github/workflows/ci.yml`) including Ubuntu + Windows matrix, typecheck, full tests, benchmark and doctor. It was not executed/uploaded in this environment: no hosted run, and pushing `workflow` files requires a GitHub token with `workflow` scope (current OAuth scopes: `gist, read:org, repo`; run `gh auth refresh -h github.com -s workflow` then commit/push the file).
 - NTFS ACL hardening of data directory/master key (default user-profile permissions apply), Defender/firewall interactions, native ConPTY hidden prompt behavior, process-tree termination semantics beyond Node `child.kill` under Wine.
 - Windows GUI desktop browser tests (see above).
 

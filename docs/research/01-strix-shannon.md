@@ -224,7 +224,7 @@ Base toolset assembled in `agents/factory.py` (`_BASE_TOOLS`, `_PROXY_TOOLS`, `_
 
 ## 3. Comparative table: ideas worth adopting vs. pitfalls to avoid
 
-| Dimension | Strix (Apache-2.0) | Shannon (AGPL-3.0-only) | Adopt / Avoid for ProofHound |
+| Dimension | Strix (Apache-2.0) | Shannon (AGPL-3.0-only) | Adopt / Avoid for DRIFT |
 |---|---|---|---|
 | License posture | Permissive; reusable with attribution; hosted cloud proprietary; telemetry opt-out | Strong copyleft incl. network use; Mantis prompts Apache-2.0 + Pi MIT carve-outs; commercial features withheld | **Adopt**: permissive clean-room stack, telemetry off by default, clear third-party notices. **Avoid**: copying AGPL worker/prompt/reconciliation code. |
 | Orchestration | In-process `AgentCoordinator` graph, root delegates, wait/resume, budget pause, provider-quota pause | Temporal deterministic workflow, retries/heartbeats/cancel, git-checkpointed resume, fixed phases + parallel lanes | **Adopt**: durable workflow + resumable state; dynamic delegation for exploration; budget/provider pause. **Avoid**: process-only orchestration with no durable step log; also avoid rigid single-lane prompt pipeline. |
@@ -241,10 +241,10 @@ Base toolset assembled in `agents/factory.py` (`_BASE_TOOLS`, `_PROXY_TOOLS`, `_
 
 ---
 
-## 4. Cross-cutting takeaways for ProofHound
+## 4. Cross-cutting takeaways for DRIFT
 
 - **Pick one durable core, not two half-cores**: Shannon's Temporal workflow + git checkpoints solve crash/resume/concurrency honestly; Strix's `AgentCoordinator` graph solves flexible delegation and interactive steering. Combine a deterministic workflow spine with an interactive per-task agent graph layer, or accept one trade-off explicitly.
-- **Evidence must outlive the model**: neither project programmatically replays PoCs; both trust structured/typed claims. ProofHound's differentiator can be an append-only evidence store (tool-call IDs, request/response hashes, sandbox replay) with findings referencing evidence records and reports deterministically rendered only from verified records.
+- **Evidence must outlive the model**: neither project programmatically replays PoCs; both trust structured/typed claims. DRIFT's differentiator can be an append-only evidence store (tool-call IDs, request/response hashes, sandbox replay) with findings referencing evidence records and reports deterministically rendered only from verified records.
 - **Make "clean" auditable**: copy Strix's `coverage.json` provenance split (`agent_reported` vs `machine_observed`, `skill_coverage_gaps`) and Shannon's `partialReasons`/`not_assessed` reporting so failed or skipped classes can never appear as absences of vulnerabilities.
 - **Structured submit tools work**: both codebases converged on strict tool-call capture with one-shot acceptance (`submit_exploitation_queue`, `add_finding`, `submit_result`) and deterministic renderers; this is portable and easy to test without an LLM.
 - **Treat prompts and config as untrusted input**: Shannon's closed Ajv schema + interpolation pattern checks and Strix's header/CSV/output guards are good baselines; Strix's "scope is a starting point"/"never refuse" text and optional Shannon `code_path` enforcement are pitfalls to avoid.

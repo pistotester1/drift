@@ -1,193 +1,188 @@
-# ProofHound Architecture
+# DRIFT v2 — Architecture
 
 ## 1. Overview
 
-ProofHound is a single-node TypeScript application composed of one HTTP server process, a built-in SQLite database, a React dashboard bundle served by that server, and a terminal CLI that talks to the same HTTP API (auto-starting the server daemon when needed).
+DRIFT is a single-node TypeScript application (Node ≥ 22.19, ESM). One HTTP server process combines the REST/SSE API, the internal agent gateway, static hosting for the React dashboard, the task orchestrator, and a built-in SQLite database (`node:sqlite`). The CLI/REPL is a separate thin client that talks to the same API and auto-starts the daemon locally.
 
 ```
-┌─────────────────────┐        REST + SSE         ┌──────────────────────────────────────────┐
-│ proofhound CLI/REPL │ ────────────────────────► │  HTTP Server (src/server/api/server.ts)  │
-└─────────────────────┘                            │  /api/* authenticated + CSRF + Host check│
-┌─────────────────────┐        REST + SSE         │  /internal/agent/* agent-token gateway   │
-│ React dashboard     │ ────────────────────────► │  static web/dist (CSP)                   │
-└─────────────────────┘                            └───────────────┬──────────────────────────┘
-                                                                   │
-                        ┌──────────────────────────────────────────┼───────────────────────────┐
-                        ▼                                          ▼                           ▼
-             Repositories (SQLite)                       Orchestrator                  ProviderService / Reports
-      providers, projects, tasks, events,        task lifecycle, Pi RPC runs,       encrypted keys, connection tests,
-      traffic, findings, evidence, retests,      approvals, verification loop,      models.json generation, report
-      approvals, reports, audit                  retest flow, recovery, shutdown    rendering & storage
-                                                                   │
-                                                ┌──────────────────┴──────────────────┐
-                                                ▼                                     ▼
-                                   Pi RPC child process (per role)          ToolGateway (internal)
-                                   node pi/dist/bundle/cli.js --mode rpc    scope engine, approvals, HTTP,
-                                   -e src/agent/extension.mjs               recon, browser, findings, verdicts
+┌──────────────────────┐   REST + SSE   ┌────────────────────────────────────────────┐
+│ drift CLI / REPL     │───────────────►│ HTTP Server (src/server/api/server.ts)     │
+└──────────────────────┘                │  /api/*  operator auth + CSRF + Host check │
+┌──────────────────────┐   REST + SSE   │  /internal/agent/tools/* agent-token only  │
+│ React dashboard      │───────────────►│  / (web/dist, CSP, local fonts)            │
+└──────────────────────┘                └───────────────┬────────────────────────────┘
+                                                        │
+        ┌───────────────────────┬───────────────────────┼───────────────────────┐
+        ▼                       ▼                       ▼                       ▼
+  Repositories           Orchestrator           ProviderService         ReportService
+  SQLite CRUD            task lifecycle         encrypted keys          model/redaction
+  knowledge/assets       lead + specialists     model refresh           MD / HTML / JSON
+  plans/webhooks         + verifier + retest    per-role resolution     / SARIF 2.1.0
+        │                       │
+        │                       ▼
+        │            Pi RPC child process per run (lead / specialist-<id>-<run> / verifier-<run> / retest)
+        │            --no-builtin-tools --no-extensions ... -e src/agent/extension.mjs
+        │                       │  HTTP + x-agent-token
+        │                       ▼
+        └──────────► ToolGateway ◄── scope engine · approval queue · per-task lock
+                     HTTP · browser · recon/v2 · memory · plan · assets · skills · delegate
+                     findings · verdicts · traffic capture · asset ingestion
 ```
 
-Key source paths:
+### Composition root and key source paths
 
 | Path | Responsibility |
 | --- | --- |
-| `src/server/platform.ts` | Composition root; opens DB, creates services, seeds TokenRouter, wires orchestrator |
-| `src/server/db.ts` | SQLite schema/migrations via `node:sqlite` (`DatabaseSync`), WAL, foreign keys |
-| `src/server/config.ts` | Platform data dirs, package/Pi/extension paths, runtime path map |
-| `src/server/crypto.ts` | AES-256-GCM `SecretBox`, SHA-256, tokens, ID generation, header/URL/text redaction, endpoint fingerprinting |
-| `src/server/scope.ts` | Scope parsing and matching (domain/URL/IP/CIDR, subdomains, ports, DNS resolution, CIDR v4/v6) |
-| `src/server/repositories/*` | Typed data access; row ↔ API mapping (never exposes `api_key_encrypted`) |
-| `src/server/providers/service.ts` | Provider CRUD, key encryption, `/models` connectivity test, model refresh, per-role model resolution, Pi `models.json` generation |
-| `src/server/agent/rpc-client.ts` | Strict LF-framed JSONL RPC client for Pi with command correlation, stderr logging, abort/close/kill |
-| `src/server/agent/prompts.ts` | Role markers, system prompts (assessment/verifier/retest), user/resume prompts, methodology guidance |
-| `src/server/agent/orchestrator.ts` | Task lifecycle, Pi launch/resume, pause/stop/cancel, verification/retest loops, finalization, crash recovery |
-| `src/server/tools/http.ts` | Native `http`/`https` request engine with redirect control, TLS override, cookie jars, redacted traffic capture |
-| `src/server/tools/browser.ts` | Playwright-core persistent contexts per task/role, route-level scope filtering, snapshots, screenshots/artifacts |
-| `src/server/tools/recon.ts` | DNS, TLS, scope-filtered TCP scan, subdomain enum, fingerprint, robots/sitemap, CORS, methods, sensitive paths, playbooks |
-| `src/server/tools/gateway.ts` | Role permissions, per-task lock, approval gating, scope violations, finding validation/dedupe, verdict submission |
-| `src/server/reports/service.ts` | Report model building, secret redaction, HTML escaping, Markdown/HTML/JSON rendering, file storage |
-| `src/server/api/server.ts` | HTTP routing, auth/CSRF/Host checks, SSE, internal agent endpoint, static dashboard, report/evidence download |
-| `src/agent/extension.mjs` | Pi extension registering `proofhound_*` tools that proxy to the internal gateway; blocks non-`proofhound_*` tools |
-| `src/cli/*` | Commander CLI, API client + auto-start daemon, renderers, REPL, commands |
-| `web/src/*` | React 19 dashboard (hash router, SSE live provider, pages for all operational functions) |
-| `src/shared/types.ts` | Shared domain constants/types used by server, CLI and dashboard |
+| `src/server/platform.ts` | Opens DB/paths/config, constructs services/repos, seeds TokenRouter, wires gateway delegate hook, notifications attach/stop and orchestrator |
+| `src/server/db.ts` | SQLite schema v2 via `DatabaseSync`, WAL, foreign keys, additive schema migrations |
+| `src/server/config.ts` | Runtime paths, package/Pi/extension/web/skills paths, defaults, env handling |
+| `src/server/crypto.ts` | AES-256-GCM secret box, SHA-256, random tokens/IDs, header/URL/text redaction, fingerprinting |
+| `src/server/scope.ts` | Scope parsing/matching for domain/url/ip/cidr, ports, DNS resolution, subdomains, path boundaries |
+| `src/server/catalog.ts` | Tool catalog (label/category/risk/roles), specialist presets, skill metadata and markdown loader, external binary detection with cache |
+| `src/server/repositories/*` | `tasks`, `findings`, `traffic`, `approvals`, `projects`, `providers`, `settings`, `reports`, `audit`, `knowledge`, `assets`, `plans`, `webhooks` |
+| `src/server/services/notifications.ts` | Event bus → webhook delivery mapper, HMAC signing, 8 s timeout, delivery recording |
+| `src/server/agent/rpc-client.ts` | Strict LF-only JSONL RPC client for Pi (`get_state`, `prompt`, `abort`, `steer`, close/kill) |
+| `src/server/agent/prompts.ts` | Role markers and prompts for assessment, specialist, verifier, retest; memory/plan/skills/assignment injection |
+| `src/server/agent/orchestrator.ts` | Task lifecycle, Pi launch/resume, delegation (`delegate`), specialist aux runs, verification/retest loops, control locks, recovery, reports |
+| `src/server/tools/http.ts` | Native HTTP(S) engine: redirects, decompression, cookie jars, 512 KB cap, redacted stored traffic |
+| `src/server/tools/browser.ts` | Playwright-core contexts per task+role, route-level scope filtering, actions, screenshots/artifacts |
+| `src/server/tools/recon.ts` | DNS/TLS/ports/subdomains/fingerprint/robots/CORS/methods/sensitive_paths + v2 crawl/js_analysis/openapi/graphql/jwt_analyze/content_discovery |
+| `src/server/tools/gateway.ts` | Role tool allowlists, session-token verification, per-task lock, approvals, scope errors, asset ingestion, memory/plan/assets/skills/delegate dispatch, findings/verdicts |
+| `src/server/reports/service.ts` | Report model assembly, redaction, Markdown/HTML/JSON/SARIF rendering, storage, auto-report |
+| `src/server/api/server.ts` | Routing, authentication/CSRF/Host guard, SSE, internal agent endpoint, static hosting, reports/evidence |
+| `src/agent/extension.mjs` | Original Pi extension registering `drift_*` tools; proxies to internal gateway; blocks non-`drift_*` tools |
+| `src/cli/*` | Commander CLI, API client + daemon auto-start, renderers, REPL, commands (`ops.ts` for v2) |
+| `web/src/*` | React 19 + Vite SPA, hash router, SSE live provider, Carbon & Signal CSS, 19 routes |
+| `skills/*.md` | Eight original built-in security playbooks |
+| `tests/*` | Unit, integration, E2E, browser, dashboard, CLI, v2, optional live/Wine tests |
 
-## 2. Persistence model
+## 2. Persistence model (schema v2)
 
-SQLite tables (schema in `src/server/db.ts`):
+All data lives under the private data directory (`%LOCALAPPDATA%\DRIFT` on Windows, XDG data dir on Linux, `~/Library/Application Support/DRIFT` on macOS; override with `DRIFT_HOME`/`--data-dir`).
 
-- `providers` — endpoint, API type, AES-256-GCM encrypted key, key hint (last 4), cached models, default model, default flag, last test result.
-- `projects`, `scopes` — project metadata and reusable scope library entries.
-- `tasks` — assessment and retest tasks. Stores scope snapshot (JSON), authorization attestation/note, action policy, provider/model selections, status/phase/progress, run state (`run_state_json` stage/reminder flags), Pi session file, agent role/token hash (internal, never mapped to API), counters (turns/tokens/cost), pause/stop flags, timestamps.
-- `task_events` — append-only per-task event log (`tool_call`, `tool_result`, `agent_message`, `agent_note`, `finding_created`, `verification_result`, `approval_*`, lifecycle, warnings/errors) with structured `data_json`.
-- `task_checkpoints` — pause/resume/finish/verdict/complete/lifecycle snapshots.
-- `task_artifacts` — screenshots with owning task and role (`assessment`/`verifier`/`retest`), file path under `evidence/`, SHA-256 and size.
-- `http_traffic` — every gateway HTTP hop with redacted stored headers, bodies (≤512 KB), status, duration, error, role.
-- `findings` — candidate/vulnerability details, severity/confidence, `verification_status`, triage `status`, `retest_state`, reproduction steps, request/response snapshot, verification summary, fingerprint, `duplicate_of`.
-- `finding_evidence` — references traffic/artifacts/notes for a finding with hashes/sizes; traffic evidence is rendered from its traffic record.
-- `finding_verifications` — each verdict round (`initial`, `retest`, `manual`) with reasoning, evidence JSON and traffic IDs.
-- `retests` — attempts per finding, linked task ID, status, verdict, summary, reasoning, evidence, comparison JSON.
-- `approvals` — pending/decided approval requests with redacted detail JSON and decision notes.
-- `reports` — generated report metadata/file path/hash/format.
-- `audit_log` — operator/system actions without secret values.
+### Core tables (v1 baseline)
+- `providers` — endpoint/kind/API type, AES-256-GCM encrypted key, key hint, cached models, default model, default flag, last test.
+- `projects`, `scopes` — engagement metadata and reusable scope library.
+- `tasks` — assessment/retest tasks; scope snapshot, authorization attestation **stored internally** (`authorized`, `authorization_note`), policy (`allow_destructive`), provider/model selections, status/phase/progress, run state, session file, active agent auth hash+role, counters, timestamps, retest linkage.
+- `task_events` — append-only task event log with levels, source labels (`assessment`, `specialist:<name>`, `verifier`, `retest`, `delegation`, `operator`, `system`) and structured data.
+- `task_checkpoints` — pause/finish/verdict/lifecycle/delegation snapshots.
+- `task_artifacts` — browser screenshots with owning task and role, file path, SHA-256, size.
+- `http_traffic` — every gateway HTTP hop; redacted stored headers, bounded bodies, status, duration, error, role (`assessment`, `specialist:*`, `verifier`, `retest`).
+- `findings` — vulnerability details, severity/confidence, `verification_status`, triage `status`, `retest_state`, steps, request/response snapshot, fingerprint, `duplicate_of`, `source` (`assessment` or `specialist:<name>`).
+- `finding_evidence` — traffic/artifact/note references with SHA-256/size; traffic evidence rendered from its traffic record.
+- `finding_verifications` — verdict rounds (`initial`, `retest`, `manual`) with reasoning/evidence/traffic IDs.
+- `retests` — attempts per finding linked to retest tasks, verdict, summary, reasoning, evidence, comparison.
+- `approvals` — pending/decided state-changing action requests and notes.
+- `reports` — metadata, format, SHA-256, file path.
+- `audit_log` — operator/system actions (no secrets).
 
-Files under the data directory: `proofhound.db(-wal,-shm)`, `master.key`, `api-token`, `evidence/<artifact>.png`, `reports/<timestamp>_<slug>_<rand>.<ext>`, `tasks/<taskId>/pi/{agents,sessions}/`, `tasks/<taskId>/prompts/`, `workspaces/<taskId>/`, `browser-profiles/<taskId>/<role>/`, `logs/{server.log,pi-<taskId>-<role>.log}`.
+### v2 tables
+- **`agent_sessions`** — `id`, `task_id`, `role` (`specialist` or other), `name`, hashed `token_hash`, `created_at`, `revoked_at`. Created for specialist runs and tests; the lead/verifier/retest active auth remains on the task row. `verifyAgent` checks the session hash and role; cleanup revokes sessions. Primary task-level `setAgentAuth` is cleared when hashes match.
+- **`knowledge_entries`** — `id`, `project_id`, `task_id`, `category`, `key`, `title`, `content`, `tags_json`, `confidence`, `source`, timestamps. Upsert by `(project_id, category, key)` when key is non-empty; explicit `update` by ID for operator edits. Categories: finding, target, technology, endpoint, behavior, dead_end, note, credential_hint, auth, role.
+- **`assets`** — `id`, `project_id`, `type` (`domain|ip|endpoint|parameter|service|technology|certificate`), `value`, `normalized`, `name`, `source`, `metadata_json`, `first_seen`, `last_seen`. Unique `(project_id, type, normalized)` upsert; auto-ingested from task creation targets, HTTP/browser responses, findings and recon actions.
+- **`task_plan_items`** — `id`, `task_id`, `phase`, `title`, `status` (`pending|in_progress|done|skipped`), `priority` (1–3), `notes`, `position`, timestamps.
+- **`webhooks`** — `id`, `name`, `url`, `events_json` (empty = all), `enabled`, encrypted `secret_encrypted`, `secret_hint`, `last_status`, `last_message`, `last_triggered_at`, timestamps.
 
-Foreign keys enforce cascade for task-owned events/traffic/artifacts/findings/evidence/approvals; `reports.task_id` uses `ON DELETE SET NULL` so deleting a task keeps generated report files/metadata; project deletion is blocked while tasks exist; active retests block finding deletion.
+Files: `drift.db(-wal,-shm)`, `master.key`, `api-token`, `evidence/`, `reports/`, `tasks/<taskId>/pi/{agents,sessions}/`, `tasks/<taskId>/prompts/`, `workspaces/<taskId>/`, `browser-profiles/<taskId>/<role>/`, `logs/`.
 
-## 3. Task state machine
+## 3. Task orchestration & multi-agent delegation
 
-```
-            start                  pause                 resume
- queued ───────────► running ───────────► paused ─────────────► running
-   │                  │  ▲                    │                    │
-   │ cancel           │  │ approve/deny/timeout                   │ settle + finish
-   ▼                  ▼  │                    │ cancel             ▼
- canceled      waiting_approval ── cancel ──► canceled      verification (phase) ──► completed
-   │                  │                                            │
-   │                  │ stop                                       ├─ verifier errors → finding inconclusive
-   │                  ▼                                            └─ pause during verification → paused
-   │               stopping ── agent settles / grace timeout ──► stopped
-   │
-   └─ restart (new linked task with restart_of) / delete (queued or terminal)
-```
+### State machine
+`queued → running ⇄ paused`, `running → waiting_approval → running`, `running → stopping → stopped`, any non-terminal → `canceled`, assessment finish → verification phase → `completed`/`failed`. All transitions run inside per-task `withControl` locks.
 
-Allowed transitions are enforced inside per-task control locks (`Orchestrator.withControl`). Terminal statuses: `completed`, `failed`, `canceled`, `stopped`.
+- **Pause:** denies pending approvals, clears task agent auth, aborts/settles the active Pi run, aborts all specialist aux runs, waits for cleanup, closes browser roles (specialist/assessment/retest profiles preserved; verifier wiped), writes checkpoint/event. Resume relaunches Pi with the saved session for assessment/retest, fresh for verification.
+- **Stop:** aborts specialists, denials pending approvals, status `stopping`; assessment receives a `steer` message instructing `drift_finish`; grace timer then aborts. Verifier/retest are aborted promptly.
+- **Cancel:** immediate status cancel; background abort of primary + specialist runs; retest state restored; loops never overwrite canceled.
+- **Restart:** finished assessment creates a linked queued task with the same scope/config (`restart_of`), optionally auto-started.
+- **Delete:** queued/terminal only; blocked if any primary or specialist run is active.
 
-- **Phase:** `planning → recon → enumeration → testing → verification → reporting → complete` (agent updates via `proofhound_note`; orchestrator controls verification/reporting).
-- **Pause:** status → `paused`, pending approvals denied (“Task paused by operator”), agent token cleared, Pi `abort` sent, settle awaited (hard kill fallback), run cleanup awaited (Pi process fully exited/closed), browser context closed (profile retained for assessment/retest, wiped for verifier), checkpoint + event written. 
-- **Resume:** requires paused; validates provider/key; waits for any leftover run cleanup; clears pause flags; launches a new Pi process with `--session <saved session>` for assessment/retest (fresh session for verification stage). If the session file is missing, starts fresh and logs a warning.
-- **Stop (graceful):** only running/waiting-approval. Pending approvals denied, status `stopping`, Pi `steer` message instructs the assessment agent to stop testing and call `proofhound_finish` immediately; a grace timer (`stopGraceSeconds`, default 30) aborts if the agent does not finish. Verifier/retest roles have no finish tool, so they are aborted promptly. Result is `stopped`; no verification/report is forced.
-- **Cancel:** any non-terminal status. Status becomes `canceled` immediately, approvals denied, token cleared, Pi abort/kill in background; active retest recorded canceled and finding `retest_state` restored to the latest completed retest; loops never overwrite canceled.
-- **Restart:** finished assessment tasks clone scope/instructions/authorization/models into a new queued task linked via `restart_of`, optionally started immediately. Retest tasks are re-requested on the finding instead.
-- **Delete:** queued or terminal tasks only, blocked while a live run exists; removes DB rows (cascade) plus workspaces/Pi dirs/browser profiles/artifact files.
-- **Turn budget:** per-run turns tracked; assessment/retest limited by `maxTurns`; verifier limited to `min(max(12, floor(maxTurns/2)), 30)`. Exceeding aborts and fails safely. **Timeout:** wall-clock timeout timer aborts the agent and fails the task; stale runs are killed.
-- **Crash/restart recovery:** at startup `recoverAfterRestart()` marks `running/waiting_approval/stopping` tasks paused with reason, denies pending approvals, clears agent tokens, syncs retest record status, logs `task_recovered`, and lets the user resume. Graceful shutdown pauses active tasks similarly.
+### Multi-agent flow
+1. **Lead launch** (`role=assessment`): resolves assessment provider/model/thinking, builds system prompt with role rules, task scope, profile guidance, project memory digest, plan summary and available playbook names; injects engagement context. Creates task agent token (`setAgentAuth`) and updates `currentAgent/agentRole`.
+2. **Delegation**: lead calls `drift_delegate { specialist, assignment, max_turns? }`. The gateway bypasses its per-task tool lock specifically for this call to avoid deadlock, validates lead role/specialist/assignment length, and calls `orchestrator.delegate(task, session, args, signal)`.
+3. **Serialization**: `delegateLocks` within one task serializes delegations; one specialist aux run runs at a time. `delegate` launches a specialist Pi run with `auxiliary: { name, title, assignment, maxTurns }`.
+4. **Specialist run**: separate agent dir `pi/agents/specialist-<name>-<runId>`, session dir `pi/sessions/specialist`, fresh prompt with `[DRIFT ROLE: SPECIALIST]`, specialist identity/focus, assignment, memory digest, plan, existing finding summary. A new `agent_sessions` token is created with role `specialist`, name = specialist id. `subRuns` map tracks aux runs separately from primary `runs`. Wall-clock timeout is 300 s; turn limit from preset/args (3–25). Turn events do not increment task turns/metrics (specialist tokens/cost still counted on settle; task turns stay lead-owned).
+5. **Specialist tools**: scope, http, browser, recon, traffic, list/get findings, save/update candidate, note, memory, plan, assets, skill. No delegate, finish, verdict or retest verdict. Specialist saves set `source = specialist:<name>`.
+6. **Completion**: abort signal propagation from lead tool call cancels specialist; await settle; cleanup revokes session and removes aux run; computes findings saved during the run by `source` and timestamp; returns structured text + data (specialist, title, turns, partial/limits, findings list, summary) to the lead. Delegation start/completion events + checkpoint recorded; `delegation_failed` on errors.
+7. **Lead integration**: lead receives summary text, avoids duplicate findings, updates plan/memory, then calls `drift_finish`. Verification then processes all pending findings from any source.
 
-## 4. Pi integration
+### Verification and retest
+- **Verifier loop**: after lead finish, pending findings each launch a fresh verifier Pi run (`verifier-<runId>` agent dir, fresh browser profile). Verifier prompt marks candidate claims untrusted and injects memory excluding `finding` category. Confirmed verdicts require fresh verifier-role traffic or artifacts owned by that task/run; gateway validates ownership and reasoning. Timeout/turn exception marks finding inconclusive with system record. Progress 90–98 then complete 100.
+- **Retest loop**: retest tasks run fresh retest role; inherit original scope/authorization/policy and record inheritance; fresh evidence required for non-inconclusive verdicts; comparison built; original verification verdict preserved while retest state updates. One active retest per finding.
+- **Crash/restart recovery**: startup marks stale running/waiting/stopping tasks paused, denies approvals, clears task auth and revokes agent sessions, records recovery events. Graceful shutdown does the same.
 
-### Launch
+## 4. Pi integration and prompts
 
-For each agent run (`launchPiRun` in orchestrator):
+- Launch flags: `node pi/bundle/cli.js --mode rpc --no-builtin-tools --no-extensions --no-mcp --no-skills --no-prompt-templates --no-context-files --no-approve --offline -e src/agent/extension.mjs --system-prompt <file> --provider <ph-id> --model <model> --thinking <level> --agent-dir <dir> --session-dir <dir> --name <title>`; resume adds `--session <file>` for assessment/retest.
+- `models.json` uses `$DRIFT_LLM_KEY` interpolation; environment scrubbed to OS essentials + DRIFT variables and the key for the child lifetime. Stderr logs redact secrets.
+- RPC events: `agent_settled`, `turn_end`, text deltas (`agent.delta` SSE), `message_end` (tokens/cost + `agent_message`), retries/compaction/extension errors. Run cleanup happens strictly before pause returns/resume launches to avoid session races.
+- Prompts (`prompts.ts`): `PromptRole` = assessment | specialist | verifier | retest. `PromptExtras` injects `memoryDigest`, `planSummary`, `skillNames`, specialist name/title/assignment. Specialist user prompt includes scope, objective, assignment, existing findings, memory and plan. Verifier/retest memory digests exclude finding claims. All prompts emphasize scope, untrusted target output, evidence over claims, approval awareness and budget usage.
 
-1. Resolve provider/model/key/thinking for the role: task override → Settings role → default provider/model; fail with a clear provider error before starting/while queued.
-2. Create per-task directories: `tasks/<id>/pi/agents/<role|verifier-rand>/`, `.../sessions/<role>/`, `prompts/`, and `workspaces/<id>/`.
-3. Write `models.json` with one custom provider (`ph-<providerId>`) using `$PROOFHOUND_LLM_KEY` env interpolation (no key on disk) and the selected model metadata. Write `settings.json` (quiet startup, project trust never, thinking level, compaction/retry).
-4. Write the role system prompt file (includes `[PROOFHOUND ROLE: …]`, policy, tool guide, scope, profile methodology, or verification/retest rubric).
-5. Generate a random 48-hex agent token; store only its SHA-256 hash plus the active role in the task row. Add `--session <file>` when resuming assessment/retest.
-6. Spawn `process.execPath [piCliPath, '--mode','rpc','--no-builtin-tools','--no-extensions','--no-mcp','--no-skills','--no-prompt-templates','--no-context-files','--no-approve','--offline','-e',extensionPath,'--system-prompt',promptFile,'--provider',phProvider,'--model',model,'--thinking',level,'--agent-dir',agentDir,'--session-dir',sessionsDir,'--name',title]` in the task workspace with a **scrubbed environment** (only PATH/HOME/temp/OS essentials plus ProofHound variables and `PROOFHOUND_LLM_KEY`; unrelated host secrets are not inherited). `windowsHide: true`, stderr logs redact key/token.
-7. RPC handshake via `get_state` to capture the session file, start heartbeat and timeout timers, persist, send `prompt`, and wait for `agent_settled`.
+## 5. Extension, catalog and tool gateway
 
-### RPC event handling
+- `src/agent/extension.mjs` registers 18 `drift_*` tools via TypeBox: scope, http, browser, recon, traffic, list_findings, get_finding, save_finding, update_finding, note, finish, submit_verdict, submit_retest_verdict, delegate, memory, plan, assets, skill. It forwards to `/internal/agent/tools/:toolName` with `x-agent-token`; a `tool_call` hook blocks non-`drift_*` names.
+- `verifyAgent(taskId, role, token)` checks `agent_sessions` by SHA-256 hash, validates role match, and returns `{task, session: {id, role, name}}`. Tool calls are accepted only in running/waiting_approval/stopping (stopping allows only passive tools).
+- `ROLE_TOOLS` enforces server-side role allowlists: assessment has delegate, finish, save/update; specialist has memory/plan/assets/skill/save/update but not delegate/finish; verifier has submit_verdict + read/inspection + memory read/plan read; retest has submit_retest_verdict. Per-task async lock serializes calls except delegation; lock honors abort signals.
+- Gateway methods: `toolScope`, `toolHttp`, `toolBrowser`, `toolRecon`, `toolTraffic`, `toolListFindings`, `toolGetFinding`, `toolSaveFinding`, `toolUpdateFinding`, `toolNote`, `toolFinish`, `toolSubmitVerdict`, `toolSubmitRetestVerdict`, `toolMemory`, `toolPlan`, `toolAssets`, `toolSkill`, `toolDelegate`.
+- **Approval**: `maybeRequireApproval` checks state-changing methods/browser actions unless pre-approved; pending task status `waiting_approval`, approval record + events/audit, timeout denial. Out-of-scope HTTP fails immediately without approval.
+- **Asset ingestion**: target creation, HTTP requests/responses, findings and recon v2 actions call `assets.ingestFromUrl`/action-specific ingestion to populate domains/IPs/endpoints/parameters/services/technologies/certificates.
+- **Memory/plan permissions**: assessment/specialist can write memory/plan; verifier/retest can read but writes return errors. Gateway saving findings auto-upserts knowledge `finding:<id>` with candidate description and endpoint; verification/retest updates that memory entry and emits `finding.verified`.
 
-- Strict LF-only JSONL parsing with `StringDecoder` (does not split on U+2028/U+2029). Command responses correlated by ID with timeouts. Stderr is logged separately, never parsed as protocol.
-- Events handled: `agent_settled` (run settled/final), `turn_end` (turns + budget), `message_update/text_delta` (ephemeral SSE `agent.delta`), `message_end` (token/cost accumulation, `agent_message` DB event), `auto_retry_*`, `compaction_*`, `extension_error`, `tool_execution_start` (blocked non-gateway tool logging).
-- A settled run without `proofhound_finish` gets one reminder prompt; if still missing, assessment auto-finalizes with a warning and findings are still verified. Verifier/retest without a verdict get one reminder; after that findings become `inconclusive` (system verification record) or retest fails and restores previous retest state.
-- After settle: unsubscribe, close Pi stdin/process, clear timers, delete active run **after** process exit, clear agent auth if token hash matches, then continue lifecycle.
-- Pause/resume race protection: cleanup finishes (process closed, active run removed) before pause returns or resume launches the next process, because resuming a session while the old Pi process was still exiting caused the new process to abort immediately during development (covered by regression test).
+## 6. Recon toolkit v2
 
-### Extension and system prompts
+- Baseline: DNS records, TLS metadata/protocol, scope-filtered concurrent TCP probes, subdomain enumeration, technology fingerprint, robots/sitemap, security headers, CORS, methods, sensitive paths with soft-404 baseline, playbooks.
+- v2 actions:
+  - `crawl` — same-origin scoped link/form/script discovery with page/depth limits; returns pages, forms/inputs, scripts.
+  - `js_analysis` — fetch/scan in-scope JS (URL or discovered scripts), regex endpoint extraction, source map references, redacted hardcoded credential candidates.
+  - `openapi` — probe common spec URLs; parse JSON or YAML (`yaml` dependency) OpenAPI/Swagger 2/3; returns title, servers, endpoints/methods/parameters/security schemes.
+  - `graphql` — probe endpoint/introspection query; returns queries/mutations/args/types; falls back to a benign `__typename` probe.
+  - `jwt_analyze` — decode JWT header/payload locally, detect `alg:none`/missing signature, expired/long-lived tokens, privileged role claims; never sends the token to a third party.
+  - `content_discovery` — baseline 404/soft-404 calibration then concurrent wordlist probes with classifications (`found`, `interesting`, `not_found`).
+- All network actions pass through the scope engine; observations are leads, not confirmed findings.
 
-`src/agent/extension.mjs` imports `Type` from `typebox`, registers the 13 `proofhound_*` tools with JSON schemas and descriptions, and forwards `execute()` to `POST /internal/agent/tools/<name>` with `x-agent-token` and task/role headers. Abort signals propagate to `fetch`. A `tool_call` hook blocks any tool not named `proofhound_*`. It contains no scope/approval/secret logic.
+## 7. Findings, evidence integrity and reports
 
-Role prompts (`prompts.ts`) contain strong operational rules: scope compliance, no shell/env disclosure, untrusted target content (prompt injection), evidence over claims, approval awareness, budget/notes/finish workflow. Verifier prompts explicitly state the candidate is an untrusted claim and define confirmed/potential/inconclusive/falsified, requiring fresh evidence for confirmed. Retest prompts define still_present/fixed/partial/inconclusive and require fresh evidence for non-inconclusive verdicts.
+- Finding save validates evidence ownership (traffic/artifacts in same task), computes fingerprint over normalized category/method/endpoint/parameter, links exact duplicates, returns similar candidates. Evidence items receive SHA-256 hash at creation: traffic hashes rendered traffic evidence; artifacts hash file/inline content; notes hash text.
+- `GET /api/findings/:id/evidence-integrity` re-hashes traffic via `formatTrafficEvidence`, artifact files/inline content, and note text; returns per-item ok/detail/expected/actual, overall ok, noEvidence flag and digest; audits `finding.evidence_integrity_checked`.
+- Reports: shared model includes project, task, findings, verification, evidence, retests, tasks, checkpoints and platform metadata. Redaction applies to free text and task fields; HTML escapes all dynamic content, embeds screenshots ≤ 1.5 MB as data URIs, strict CSP when served. Markdown/HTML place falsified candidates in an appendix; JSON keeps structured detail; **SARIF 2.1.0** maps findings to `runs[0].results` with rules per category, `level` from severity, logical/physical locations, fingerprint partialFingerprints, verification/retest/CVSS props, and properties documenting excluded falsified candidates.
+- Auto-report on assessment completion generates all four formats (when enabled). Retests do not auto-generate separate reports but history appears on regeneration.
 
-### Tool gateway contract
+## 8. Notifications
 
-`ToolGateway.executeForAgent({taskId, role, token, toolName, args, signal})`:
+`NotificationService.attach()` subscribes to the event bus:
+- `approval.created` → `approval.requested`
+- `task.completed` / `task.failed` (stopped ignored) → same names with task counts/status
+- `finding.verified` → finding verdict payload
+- `retest.updated` (completed + verdict) → `retest.completed`
+- `webhooks.list().filter(enabled && (events empty || includes event))` → outbound POST JSON `{event, timestamp, data}` with `X-DRIFT-Event`, `X-DRIFT-Delivery`, optional `X-DRIFT-Signature-256: sha256=HMAC-SHA256(secret, rawBody)`, 8 s timeout; delivery result recorded; failures never affect orchestration. Explicit test endpoint sends even if disabled.
 
-1. Verify agent token hash and active role; reject missing/mismatched tokens. Task must be `running`, `waiting_approval`, or `stopping`; during `stopping` only passive completion/inspection tools are allowed.
-2. Enforce per-role allowlists: assessment (scope/http/browser/recon/traffic/list/get/save/update/note/finish); verifier (scope/http/browser/recon/traffic/list/get/note/submit_verdict); retest (same + submit_retest_verdict; no save/update/finish/get-list restrictions).
-3. Per-task async lock serializes tool calls so concurrent model tool calls cannot race approvals or DB invariants; abort signals are honored while queued.
-4. Risk check before execution: out-of-scope HTTP fails immediately (no approval); state-changing HTTP methods or browser click/press/evaluate_js create an approval unless task `allow_destructive` or global `requireApprovalForStateChanges` is false. Waiting sets task `waiting_approval`; decision resolves the waiter and logs events/audit.
-5. Dispatch and log `tool_call` / `tool_result` events with redacted arguments and truncated summaries. Errors return model-visible text; scope violations are logged specifically.
-6. On completion, gateway returns `{ok, text, data}`; the extension returns text content plus details to Pi.
+## 9. API server, SSE and auth
 
-### HTTP tool
+- Loopback bind default `127.0.0.1`; Host header must be loopback/configured host; security headers (`nosniff`, `no-referrer`, `DENY`); dashboard CSP allows self + local font files + data/blob images, no inline scripts.
+- Operator auth: bearer API token from data dir or loopback session cookie (`SameSite=Strict`, HttpOnly); cookie-auth mutations require `X-Requested-With: DRIFT`; Origin must match host. No CORS. Agent endpoint uses separate `x-agent-token` and rejects operator tokens.
+- SSE: `/api/events` global and `/api/tasks/:id/stream` filtered; events include v2 `knowledge.updated`, `asset.updated`, `plan.updated`, `integration.updated`, `finding.verified` plus task/agent/finding/approval/retest/report/provider/project/settings events. Client `LiveProvider` registers all listeners.
+- New v2 endpoints documented in [API.md](API.md); report content-type includes `application/sarif+json`; HTML report CSP strict.
 
-`executeHttpTool` uses `node:http`/`node:https` directly: header sanitization, `accept-encoding` + decompression, 512 KB cap, binary omission marker, `insecure_tls` per request, 1–120 s timeout. Redirects (301/302/303/307/308) are handled manually up to 5 hops; each hop is scope-checked before following; 303/POST 301/302 switch to GET. Out-of-scope redirects return an error with the captured redirect response. Optional named `session` cookie jars persist per task in memory across requests (merge explicit Cookie; Store Set-Cookie; not persisted across pause). Traffic rows always store redacted sensitive headers (authorization, cookie, set-cookie values, API keys, tokens, secrets); live tool output returns real response headers/body needed for testing.
+## 10. Dashboard (Carbon & Signal)
 
-### Browser tool
+- React 19 + Vite, no component framework bloat. Local fonts: Space Grotesk (UI) and JetBrains Mono (technical labels/numerics) served from `web/dist/fonts`.
+- Design tokens: graphite layers, signal-lime accent, low-radius squared geometry, tabular numerics, uppercase mono micro-labels, restrained motion and focus-visible outlines.
+- Routes: Overview, Projects/Project, Tasks/New/Task detail, Findings/Finding detail, Reports, Approvals, Attack surface, Memory & knowledge, Agents, Tools & skills, Integrations, Providers, System health, Settings, Audit, NotFound, Login.
+- Layout: grouped sidebar with live approval badge, topbar breadcrumb, command palette trigger, live SSE pill, New task action. Command palette (`⌘K`/`Ctrl+K`) searches static actions + fetched projects/tasks/findings with keyboard navigation and Escape/click-outside close.
+- Real-time hooks: pages subscribe to relevant SSE events with debounced refetch; Task detail also streams `agent.delta`; no fake data or inert controls.
+- Accessibility/responsiveness: semantic buttons, focus states, aria labels/roles for dialogs/switches/command listbox, skip navigation, mobile slide-over sidebar at ≤ 980 px, single-column layouts at ≤ 660 px, reduced-motion support.
 
-`BrowserManager` uses one persistent Chromium context per task+role under `browser-profiles/<taskId>/<role>` (assessment/retest keep profile across pause for session continuity; verifier ephemeral profile is wiped before/after every finding for independence). Executable discovery: `PROOFHOUND_BROWSER_PATH`, Playwright cache, platform-specific Chrome/Edge/Chromium paths. Context route handler checks every HTTP(S) subresource/request URL against the task scope and aborts/logs out-of-scope requests (`scope_violation` event). Actions: navigate (pre-checked + post-redirect check), snapshot (DOM summary with CSS selectors), click/fill/press, evaluate_js, screenshot (artifact), cookies (metadata only, no values), storage, set_headers, clear_cookies, back, reload, wait, close. `click`, `press`, `evaluate_js` are state-changing and approval-gated.
+## 11. CLI and daemon
 
-### Recon tools
+- `bin/drift.js` suppresses SQLite experimental warning and imports `dist/src/cli/index.js`. Commander command groups: server lifecycle, providers, projects/scope, tasks, findings, retests, approvals, reports, assets, knowledge, plan, agents, tools, skills, integrations, system, settings, audit, repl.
+- `ApiClient` resolves URL from `--url`/`DRIFT_URL`/`data/server.json`/default; token from `DRIFT_API_TOKEN` or data dir. `getClient()` auto-starts detached daemon when offline and not disabled (`DRIFT_NO_AUTOSTART`), preserving clean JSON stdout.
+- Note: because `--url` is a global server-URL option, webhook URL options use `--endpoint <url>` (`integrations add/update`).
+- REPL supports context shortcuts plus any command; watch streams JSONL; CLI exit code 1 on errors/failed checks (`system health` when a primary check fails).
 
-DNS records, TLS certificate metadata/protocol, scope-filtered concurrent TCP port probes (ports restricted per scope entry), DNS subdomain enumeration (scope-checked per candidate), HTTP fingerprint/technology guess/cookie flags/security header analysis, robots/sitemap URL discovery, CORS probe, OPTIONS methods, sensitive path checks with soft-404 baseline, and `web-recon`/`api-recon`/`tls-audit` playbooks. All HTTP actions go through the HTTP tool so they are captured.
+## 12. Cross-platform & extension points
 
-## 5. Findings and verification
-
-- `proofhound_save_finding` validates title/category/severity/description/endpoint/reproduction steps/evidence. Evidence entries can reference task traffic IDs, task artifact IDs, or notes; ownership is enforced. First traffic evidence auto-populates finding request/response snapshot. Fingerprint = SHA-256 of normalized category|method|endpoint(host:port/path with numeric/uuid/hash segments normalized)|parameter. Exact existing fingerprint (non-falsified, same project) sets `duplicate_of` and returns a warning; similar candidates are reported by `duplicateCandidates` (same category/endpoint/token overlap).
-- Verdict submissions: `proofhound_submit_verdict` (verifier only) validates verdict/confidence/reasoning ≥20 chars, finding belongs to task, and fresh evidence ownership (traffic/artifact role must equal verifier for confirmed; any cited IDs must belong to the task). `proofhound_submit_retest_verdict` (retest only) requires fresh evidence for non-inconclusive verdicts, updates retest record (verdict/summary/reasoning/evidence/comparison), finding retest state, creates a `retest` verification record, and emits events.
-- Verifier flow in orchestrator: after assessment finish (or resume with stage verification), update phase/progress, then loop pending findings. Each finding launches a fresh verifier Pi run (fresh agent dir + browser profile), waits settle, optionally one reminder, cleans up. If verdict submitted, continue; otherwise mark inconclusive with a `system` verification record and explanation. Progress is 90 + 8 × resolved/total (max 98), completion sets 100.
-- Retest flow: `requestRetest` checks no active retest for the finding, creates a retest task inheriting original scope/authorization/policy (noted as inherited) and retest attempt record (`retests`), emits events, optionally starts. Retest tasks run `afterRetestLaunch` using a fresh retest agent/session/browser; completion records comparison and updates `retest_state`; stop/cancel/failure restores previous retest state.
-- Manual operator override via `PATCH /api/findings/:id` with `verificationStatus` adds a `manual` verification record with note and audit entry; normal triage status is independent.
-
-## 6. Reports
-
-`ReportService` builds a `ReportModel` from project, optional task, findings (full hydrated), tasks, checkpoints; redacts free text (`redactText`: keys, bearer/basic tokens, cookies, password/token fields) and task fields; sanitizes endpoints; embeds screenshot evidence as data URIs for HTML if ≤1.5 MB. Markdown/HTML/JSON share the model. HTML escapes all dynamic content and uses a strict CSP when served; Markdown/HTML separate falsified candidates into an appendix; detailed findings include verification (preferring initial/manual over retest), fresh evidence IDs, and retest history with evidence IDs and comparisons. Auto-report runs after successful assessment completion (`autoReportOnComplete`) in all three formats; retests do not auto-generate separate reports but findings/reports reflect retest history when regenerated. Reports are never submitted anywhere.
-
-## 7. API server and authentication
-
-- Default bind `127.0.0.1`; Host header must be `127.0.0.1`, `localhost`, `[::1]` or configured loopback host (DNS-rebinding defense).
-- Auth: API token (32 random bytes) stored at `<dataDir>/api-token` (0600). CLI uses `Authorization: Bearer`. Dashboard: GET `/` from loopback sets an HttpOnly SameSite=Strict HMAC-derived session cookie; non-loopback binding serves a token login page (`POST /api/auth/login`). All `/api/*` except `/api/health` and `/api/auth/login` require auth.
-- CSRF: cookie-authenticated unsafe methods require `X-Requested-With: ProofHound` (dashboard adds it) and same-origin `Origin` when present. No CORS headers are emitted.
-- Internal agent endpoint uses `x-agent-token`, validates via gateway role/token, propagates client abort to target requests, and is not accessible with the dashboard/API token.
-- SSE: `/api/events` (global) and `/api/tasks/:id/stream` (task-filtered) stream named events with heartbeat comments every 15 s; CLI watch uses bearer auth, dashboard uses cookie. Server requestTimeout disabled for long approval waits.
-- Static serving resolves under `web/dist` only; path traversal returns 404; unknown paths return 404 (dashboard uses hash routing).
-- Evidence endpoints serve DB-backed evidence/artifact content with path containment checks under the evidence/data dirs; report content sets CSP for HTML (`default-src 'none'; style-src 'unsafe-inline'; img-src data:`) and attachment/inline disposition.
-
-## 8. Dashboard
-
-React 19 SPA built with Vite, plain CSS design system (`web/src/styles.css`), no external fonts/assets. Custom hash router (`web/src/router.tsx`), API wrapper (`web/src/api.ts`), live provider (`web/src/live.tsx`) managing one EventSource, toasts, and page-level debounce/refetch plus focused SSE updates. Pages: Overview, Projects + Project detail (scope library), Tasks + Task create + Task detail (live log, filters, approvals, findings, traffic drawer, artifacts, checkpoints, reports, retests), Findings + Finding detail (evidence HTTP viewer, verification panel, retest controls, triage, duplicates, manual override), Reports (generator modal, list, view/download/delete), Approvals, Providers (add/edit/test/refresh/default/delete), Settings, Audit, Login, NotFound. Responsive breakpoints at 1180/900/620 px with mobile sidebar.
-
-## 9. CLI and daemon
-
-`bin/proofhound.js` suppresses Node's SQLite ExperimentalWarning, dynamically imports `dist/src/cli/index.js`. Commander builds all commands; global options accepted before/after subcommands. `ApiClient` talks to `resolveUrl` (`--url`, env, `data/server.json`, default `http://127.0.0.1:4310`), token from `PROOFHOUND_API_TOKEN` or data dir. `getClient()` pings health; if offline and local, `startDaemon()` spawns `bin/proofhound.js serve --host --port --data-dir --quiet` detached with stdout/stderr to `logs/server.log`, `windowsHide`, env `PROOFHOUND_HOME`, then waits for readiness. `stop` calls `POST /api/system/shutdown` (works on Windows), polling offline. `serve` handles SIGINT/SIGTERM by interrupting/pausing tasks, closing browsers/server/DB. CLI `requests` use timeouts; SSE streaming splits events itself. REPL expands shortcuts (`use task`, `show`, `watch`, `logs`, `pause`, `resume`, `stop`, `cancel`, `restart`, `findings`, `finding`, `retest`, `report`, `approve/deny`) and otherwise executes any CLI command.
-
-## 10. Extending ProofHound
-
-- **New tool:** add method to `ToolGateway` + role allowlist + extension tool registration with Pi schema; optionally add to prompts.
-- **New provider/wire API:** extend `PROVIDER_KINDS`/`API_TYPES` defaults and `authHeadersFor`/`parseModelsPayload`; Pi `models.json` uses the configured `api` field.
-- **New report format:** extend `ReportService.generate` and API content-type mapping.
-- **New workflow profile:** extend `TASK_PROFILES`, profile guidance in `prompts.ts`, and UI/profile choices.
-- **External scanners:** implement as gateway tools enforcing scope and approval rather than giving agents a shell.
+- All paths use `node:path`; Windows daemon stop uses HTTP shutdown, detached child uses `windowsHide`; browser discovery checks Windows Chrome/Edge paths; path containment checks work across separators. Warm env (Wine/win32 Node) test covers daemon/providers/tasks/verification/retest/pause-resume/reports; see [WINDOWS_TESTING.md](WINDOWS_TESTING.md).
+- **Add a gateway tool:** implement in `ToolGateway`, add to `ROLE_TOOLS`, register in extension with TypeBox schema, add to `TOOL_CATALOG` and prompts if appropriate.
+- **Add a skill:** create `skills/<name>.md`, add metadata/roles in `catalog.ts` `SKILL_META`; exposed automatically in catalog/UI/CLI/prompt skill lists.
+- **Add a specialist:** add entry to `SPECIALISTS` in `catalog.ts` (id, title, focus, default turns, skills); prompts and delegation pick it up.
+- **Add a report format:** extend `ReportService.generate`, format union in shared types/API parser/content type/CLI/UI.
+- **Add a notification event:** emit via bus; map in `NotificationService.attach`; add to `WEBHOOK_EVENTS`; UI event list auto-reads catalog.

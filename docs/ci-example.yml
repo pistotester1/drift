@@ -30,8 +30,8 @@ jobs:
       - name: Run full test suite natively on ${{ matrix.os }}
         run: npm test
         env:
-          PROOFHOUND_BROWSER_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          DRIFT_BROWSER_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
       - name: Doctor
-        run: node bin/proofhound.js doctor --json
+        run: node bin/drift.js doctor --json
         env:
-          PROOFHOUND_BROWSER_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          DRIFT_BROWSER_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}

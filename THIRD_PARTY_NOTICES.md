@@ -1,45 +1,57 @@
 # Third-Party Notices
 
-ProofHound's original source code (everything in `src/`, `web/src/`, `tests/`, `bin/`, `scripts/`, docs) is licensed under Apache-2.0. It uses the following third-party packages as dependencies; they are not vendored into ProofHound source except as installed by npm.
+DRIFT's original source code (everything in `src/`, `web/src/`, `tests/`, `bin/`, `scripts/`, `skills/`, docs) is licensed under Apache-2.0. It uses the following third-party packages and assets; they are not vendored into DRIFT source except as installed by npm or explicitly noted below.
 
 ## Runtime dependencies
 
-| Package | Version | License | Use |
+| Package | Version (validated lock) | License | Use |
 | --- | --- | --- | --- |
-| `@earendil-works/pi-coding-agent` (and its workspace packages `pi-ai`, `pi-agent-core`, `pi-tui`, etc.) | 1.10.0 | MIT | Agent harness executed as a child process in RPC mode; includes Pi's bundled dependencies under their respective licenses |
-| `playwright-core` | 1.x (1.66.1 installed) | Apache-2.0 | Browser automation via system Chromium/Chrome/Edge (no bundled browser download) |
-| `commander` | 14.x | MIT | CLI argument parsing |
+| `@earendil-works/pi-coding-agent` (and workspace packages `pi-ai`, `pi-agent-core`, `pi-tui`, etc.) | 1.10.0 | MIT | Agent harness executed as child processes in RPC mode; includes Pi's bundled dependencies under their respective licenses |
+| `playwright-core` | 1.66.1 | Apache-2.0 | Browser automation via system Chromium/Chrome/Edge (no bundled browser download) |
+| `commander` | 14.0.3 | MIT | CLI argument parsing |
 | `picocolors` | 1.1.1 | ISC | Terminal colors |
-| `typebox` | 1.x | MIT | JSON schema definitions for Pi extension tool parameters |
+| `typebox` | 1.4.10 | MIT | JSON schema definitions for Pi extension tool parameters |
+| `yaml` | 2.9.0 | ISC | Parsing YAML OpenAPI/Swagger specifications in recon v2 (repo `src/server/tools/recon.ts`) |
 
 ## Development dependencies (not required at runtime unless running tests/build)
 
 | Package | License | Use |
 | --- | --- | --- |
 | `typescript` | Apache-2.0 | Compiler |
-| `vite`, `@vitejs/plugin-react` | MIT | Dashboard build |
+| `vite`, `@vitejs/plugin-react` | MIT | Dashboard build/dev server |
 | `react`, `react-dom` | MIT | Dashboard UI (bundled into `web/dist`) |
 | `tsx` | MIT | Optional development runner |
 | `@types/node`, `@types/react`, `@types/react-dom` | MIT | Type definitions |
 
-Pi's MIT license text is distributed in `node_modules/@earendil-works/pi-coding-agent/LICENSE` and upstream at https://github.com/badlogic/pi-mono. Playwright's Apache-2.0 license is in its package; React/Vite/TypeScript licenses are in their respective npm packages.
+Pi's MIT license text is distributed in `node_modules/@earendil-works/pi-coding-agent/LICENSE` and upstream at https://github.com/badlogic/pi-mono. Playwright's Apache-2.0 license is in its package; React/Vite/TypeScript/Commander/YAML licenses are in their respective npm packages.
+
+## Bundled fonts (SIL Open Font License 1.1)
+
+The dashboard ships two locally bundled variable fonts under `web/public/fonts/` (copied to `web/dist/fonts/` at build time). They are served from the DRIFT server only — the dashboard makes no external font requests.
+
+| Font | Files | Copyright / source | License |
+| --- | --- | --- | --- |
+| **Space Grotesk** | `web/public/fonts/space-grotesk-latin-wght-normal.woff2` (22,288 bytes, variable weight 300–700) | Copyright 2018 The Space Grotesk Project Authors (Florian Karsten / https://github.com/floriankarsten/space-grotesk); obtained via Fontsource CDN | SIL Open Font License 1.1 |
+| **JetBrains Mono** | `web/public/fonts/jetbrains-mono-latin-wght-normal.woff2` (40,404 bytes, variable weight 100–800) | Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono); obtained via Fontsource CDN | SIL Open Font License 1.1 |
+
+The full SIL Open Font License 1.1 text is included at [docs/OFL-1.1.txt](docs/OFL-1.1.txt) and is also available at https://openfontlicense.org. The fonts are licensed free of charge for personal and commercial use, may be bundled/redistributed with software, and may not be sold by themselves; reserved font names (if any) apply to modified versions. DRIFT does not modify the font files.
 
 ## Research references — no code reused
 
-ProofHound was designed after source-level study of these open-source projects. **No source code from these repositories was copied, adapted, or vendored into ProofHound.** Only architectural ideas and lessons informed the original design.
+DRIFT was designed after source-level study of these open-source projects. **No source code from these repositories was copied, adapted, or vendored into DRIFT.** Only architectural ideas and lessons informed the original TypeScript implementation. Comparison details are in [docs/FEATURE_MATRIX.md](docs/FEATURE_MATRIX.md) and [docs/RESEARCH_SUMMARY.md](docs/RESEARCH_SUMMARY.md).
 
 | Project | License observed | Reuse decision |
 | --- | --- | --- |
-| ARTEX (`BaaRai/ARTEX`) | AGPL-3.0 (note: `web/LICENSE` carries MIT while the root is AGPL; README has extra terms) | Ideas only; no code reused due to copyleft/ambiguity. Adopted concepts: evidence-bound findings, scope/approval gates, retests, budget controls, auditability. |
-| Strix (`usestrix/strix`) | Apache-2.0 | Ideas only; no code reused. Studied multi-agent graph, coverage ledger, skills, reporting/dedupe, test suite. |
-| Shannon (`KeygraphHQ/shannon`) | AGPL-3.0-only (with third-party notices) | Ideas only; no code reused. Studied durable orchestration, SAST/DAST pipeline, deterministic report finalization, “no exploit, no report”. |
-| PentAGI (`pentagi-oss/pentagi`) | MIT for core (Cloud SDK AGPL exception noted; EULA separate) | Ideas only; no code reused. Studied specialist agents, tool execution, prompt/templates, monitoring, multi-provider setup. |
-| CAI (`aliasrobotics/cai`) | Split: MIT components + proprietary “research-only” additions; archived | Ideas only; no code reused due to non-commercial research-only license on additions. Studied agent patterns, tool taxonomy, guardrails/refusal testing. |
-| Pi (`badlogic/pi-mono`) | MIT | **Used as a runtime dependency** in unmodified form. Studied harness architecture, RPC, extensions, sessions, models/auth; built original ProofHound gateway extension and orchestration around it. |
+| ARTEX (`BaaRai/ARTEX`) | AGPL-3.0 root (note: `web/LICENSE` carries MIT while root is AGPL; README adds terms) | Ideas only; no code reused due to copyleft/ambiguity. Adopted concepts: evidence-bound findings, hashed evidence integrity, scope/approval gates, retests, budgets, auditability. |
+| Strix (`usestrix/strix`) | Apache-2.0 | Ideas only; no code reused. Studied multi-agent graph, coverage/plan, skills, reporting/dedupe/SARIF, test discipline. |
+| Shannon (`KeygraphHQ/shannon`) | AGPL-3.0-only (with third-party notices) | Ideas only; no code reused. Studied deterministic report finalization, “no exploit, no report” verdict discipline, CLI/launcher UX. |
+| PentAGI (`pentagi-oss/pentagi`) | MIT core (Cloud SDK AGPL exception noted; EULA separate) | Ideas only; no code reused. Studied specialist teams, tool taxonomy, memory, monitoring, multi-provider setup. |
+| CAI (`aliasrobotics/cai`) | Split: MIT components + proprietary research-only additions; archived | Ideas only; no code reused due to non-commercial research-only additions. Studied agent/tool config, guardrail testing, SSRF-aware patterns. |
+| Pi (`badlogic/pi-mono`) | MIT | **Used as runtime dependency** in unmodified form (`@earendil-works/pi-coding-agent` 1.10.0). Studied harness/RPC/extension/session/model architecture; DRIFT's extension, orchestrator, gateway and all other code are original. |
 
-License texts of the reference clones were inspected directly during research; summaries and file references are in [docs/research/](research) and [RESEARCH_SUMMARY.md](RESEARCH_SUMMARY.md).
+License texts of reference clones were inspected directly during research; summaries and file references are in [docs/research/](docs/research/) and [docs/RESEARCH_SUMMARY.md](docs/RESEARCH_SUMMARY.md).
 
 ## Research publications / specifications
 
-- TokenRouter public documentation (base URL `https://api.tokenrouter.com/v1`, OpenAI/Anthropic/Responses compatibility, setup guides, model-id examples). Seed model IDs in ProofHound are examples taken from TokenRouter's public setup docs; live catalogue is refreshed with the user's key.
-- OWASP-style vulnerability classes and CVSS conventions are used conceptually; no OWASP assets are bundled.
+- TokenRouter public documentation (base URL `https://api.tokenrouter.com/v1`, OpenAI/Anthropic/Responses compatibility, setup guides, example model IDs). Seed model IDs in DRIFT are examples from TokenRouter public docs; live catalogue is refreshed with the user's key.
+- OWASP-style vulnerability classes, CVSS conventions, SARIF 2.1.0 specification (`https://json.schemastore.org/sarif-2.1.0.json`), and GraphQL/OpenAPI/JWT specifications are used conceptually; no OWASP assets are bundled.

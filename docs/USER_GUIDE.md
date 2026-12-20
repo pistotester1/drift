@@ -1,183 +1,220 @@
-# ProofHound User Guide
+# DRIFT v2 — User Guide
 
-This guide walks through a complete engagement from an empty install to a verified report, using both the terminal and the dashboard.
+This guide walks through a complete engagement from install to verified, signed-off report, using the terminal and the dashboard interchangeably.
 
 ## 1. Install and start
 
-1. Install Node.js 22.19+ (22.23 recommended) and npm.
-2. From the ProofHound directory run `npm install && npm run build` (optionally `npm link` to get `proofhound` on PATH).
-3. Start: `proofhound start` (background) or `proofhound serve` (foreground). Open `http://127.0.0.1:4310`. On loopback the dashboard authenticates automatically via an HttpOnly cookie set when `/` loads.
-4. Verify with `proofhound doctor`. Core checks: Node version, writable data directory, Pi bundle, gateway extension, dashboard build. Optional: Chromium/Chrome/Edge, server reachable, API token.
+1. Install **Node.js 22.19+** (22.23 recommended) and npm.
+2. From the DRIFT directory: `npm install && npm run build` (optionally `npm link` for a global `drift` command).
+3. Start with `drift start` (background daemon) or `drift serve` (foreground). Open **http://127.0.0.1:4310**. On loopback the dashboard signs in automatically with an HttpOnly session cookie.
+4. Run `drift doctor` — checks Node, writable data dir, Pi bundle, gateway extension, dashboard build, optional browser, server and API token. `drift system health` (or **System health** in the dashboard) gives deeper diagnostics: SQLite integrity, storage, memory, webhook failures and recent errors.
 
-First run creates the data directory, `master.key`, `api-token`, SQLite DB and seeds a **TokenRouter** provider at `https://api.tokenrouter.com/v1` with four example model IDs. Those seed IDs come from TokenRouter's public setup docs; click **Test & refresh models** with your key to load your live catalogue.
+First run creates the data directory, `master.key`, `api-token`, SQLite DB, and seeds **TokenRouter** at `https://api.tokenrouter.com/v1` with example model IDs. Seed models are examples; **Test & refresh models** loads your live catalogue.
 
 ## 2. Configure an AI provider
 
-### TokenRouter
+### TokenRouter (preferred)
 
-1. Create an API key at https://www.tokenrouter.com (API Keys page).
-2. Terminal: `proofhound providers set-key <tokenrouter-id>` (hidden prompt), or `printf '%s' "$KEY" | proofhound providers set-key <id> --key-stdin`.
+1. Create an API key at https://www.tokenrouter.com.
+2. CLI: `drift providers set-key <tokenrouter-id>` (hidden prompt) or `printf '%s' "$KEY" | drift providers set-key <id> --key-stdin`.
    Dashboard: **Providers → TokenRouter → Edit / key** → paste key → Save.
-3. Terminal: `proofhound providers test <id>` or Dashboard **Test & refresh models**.
-   This calls `GET https://api.tokenrouter.com/v1/models` with `Authorization: Bearer <key>`. Success shows the model count and replaces the cached catalogue with the live list. 401/403 means authentication failed; 404 means check the base URL (`/v1` is required).
-4. Select a default model (`proofhound providers update <id> --default-model anthropic/claude-sonnet-4.6`) and optionally assign different models per agent role under **Settings** or `proofhound settings set`.
+3. CLI: `drift providers test <id>`. Dashboard: **Test & refresh models**. This calls `GET {baseUrl}/models` with `Authorization: Bearer <key>`; success shows model count and refreshes the catalogue. 401/403 = auth failure; 404 = check base URL (`/v1` required).
+4. Pick a default model and optionally assign different models/thinking levels per role under **Settings → Default agent models** or `drift settings set`:
+   ```bash
+   drift settings set --assessment-provider <prv> --assessment-model <model> \
+     --verifier-provider <prv2> --verifier-model <strong-model> --verifier-thinking high \
+     --retest-provider <prv> --retest-model <model>
+   ```
+5. Per-task overrides exist in the task creation form (`providerId`, `model`, `verifierProviderId`, `verifierModel`).
 
-The key is encrypted with AES-256-GCM using `master.key`, shown only as `••••last4`, and passed to Pi only via a per-run environment variable (`PROOFHOUND_LLM_KEY`).
+Keys are encrypted with AES-256-GCM using `master.key`, shown only as last-4 hint, passed to Pi only via a per-run environment variable (`DRIFT_LLM_KEY`), and never exposed to the dashboard DOM, API, logs or reports.
 
-### Local / other providers
+### Other providers
 
-Add any OpenAI-compatible endpoint (including local vLLM/Ollama gateways that expose `/models`), OpenAI, Anthropic, Google Gemini or OpenRouter:
+Add any OpenAI-compatible endpoint (including local gateways exposing `/models`), OpenAI, Anthropic, Google Gemini or OpenRouter:
 
 ```bash
-proofhound providers add --kind openai-compatible --name "Local lab gateway" \
+drift providers add --kind openai-compatible --name "Local lab gateway" \
   --base-url http://127.0.0.1:8000/v1 --key-stdin --default-model my-model
-proofhound providers test <id>
+drift providers test <id>
 ```
-
-### Per-role models (independence)
-
-Settings → Default agent models, or:
-
-```bash
-proofhound settings set --assessment-provider <prv> --assessment-model <model> \
-  --verifier-provider <prv2> --verifier-model <strong-model> --verifier-thinking high \
-  --retest-provider <prv> --retest-model <model>
-```
-
-The verifier always runs in a fresh session regardless of model; using a different model/provider further improves independence. Per-task overrides are available in the task creation form (API fields `providerId`, `model`, `verifierProviderId`, `verifierModel`).
 
 ## 3. Create a project and authorized scope
 
-Dashboard **Projects → New project**, or:
+**Projects → New project**, or:
 
 ```bash
-proofhound projects create "Acme Customer Portal" --client "Acme" --description "Q1 web/API assessment"
+drift projects create "Acme Customer Portal" --client "Acme" --description "Q1 web/API assessment"
+drift projects scope add prj_… --type url --value https://portal.acme.example
+drift projects scope add prj_… --type domain --value acme.example --subdomains --ports 443
 ```
 
-Optionally add reusable scope entries (Project detail → Authorized scope library, or `proofhound projects scope add`). Tasks without explicit targets inherit this library. Individual tasks can always define their own targets.
-
-**Authorization is mandatory.** A task cannot be created without `authorized: true` and a non-empty authorization note. Only test assets you own or have written permission to test.
+Projects group tasks, findings, reports, assets and knowledge. Project scope entries can be inherited by tasks without explicit targets. **Authorization is mandatory** — a task cannot be created without `authorized: true` and a non-empty authorization note. Only test systems you own or have written permission to test.
 
 ## 4. Launch a task
 
-Dashboard **New task** or CLI:
+Dashboard **New task** or:
 
 ```bash
-proofhound tasks create \
+drift tasks create \
   --project prj_… --title "Customer portal — web & API" \
   --target https://portal.acme.example \
   --target "domain api.acme.example subdomains ports 443" \
   --authorized --authorization-note "SOW #2026-14, signed 2026-11-02" \
   --profile full \
-  --goal "Prioritise access control, authentication flows and injection flaws in the portal and API" \
+  --goal "Prioritise access control, auth flows and injection flaws in portal and API" \
   --instructions "Test accounts: user-a@example.test / ..., user-b@example.test / ... . Do not test billing providers." \
   --max-turns 60 --timeout 3600 --start
 ```
 
 Key fields:
 
-- **Targets / scope:** one per line or `--target`. Formats: `https://host[:port][/path]`, `domain example.com`, `*.example.com` or `domain example.com subdomains`, `domain example.com ports 80,443`, IP, CIDR. Scope is snapshotted on the task; every network action is checked against it.
+- **Targets / scope:** URLs, domains (`*.example.com` or `domain x subdomains`), optional port restrictions, IPs, CIDRs — one per line/flag. Scope is snapshotted on the task and checked on every agent action.
 - **Profile:** `full` (default), `web`, `api`, `recon`, `custom`.
-- **State-changing actions:** unchecked by default → POST/PUT/PATCH/DELETE and browser click/press/JS pause the task and request approval. Checking **Pre-approve state-changing actions** (CLI `--allow-state-changes`) lets the agent perform them without per-action prompts. Recommended: leave unchecked for production-like targets.
-- **Operator instructions:** methodology focus, test accounts, bug bounty required headers (also configurable with `browser set_headers` inside instructions), out-of-bounds areas, rate limits. Never include unrelated third-party secrets.
+- **State-changing actions:** unchecked by default → POST/PUT/PATCH/DELETE and browser click/press/evaluate_js pause for approval. Checking **Pre-approve state-changing actions** (`--allow-state-changes`) skips per-action prompts; use only where writes are explicitly permitted.
+- **Operator instructions:** methodology focus, test accounts, bug-bounty headers, out-of-bounds areas, rate limits. Never include unrelated secrets.
 
-The task launches a Pi assessment agent. Expected token spend/cost is not estimated upfront; use turn budget and timeout.
+## 5. Multi-agent execution: lead, specialists, plan and memory
 
-## 5. Control and monitor a task
+### How the lead delegates
 
-From either interface:
+The **Assessment Lead** is a Pi RPC session. It can call `drift_delegate` to run a focused specialist Pi subprocess in the same task scope. Specialists are listed on the **Agents** page: Recon, Web Application, API, Access Control (IDOR/BOLA/BFLA), Injection and Business Logic. Delegation calls are serialized per task. Each specialist:
+
+- gets its own agent directory, session token (hashed in `agent_sessions`), prompt with `[DRIFT ROLE: SPECIALIST]`, focus, assignment, memory digest, plan and existing findings;
+- has a 300 s wall-clock limit and preset/assigned turn budget (3–25 turns);
+- can use scope/http/browser/recon/memory/plan/assets/skill tools and save candidate findings tagged `specialist:<name>`;
+- **cannot** delegate further, call `drift_finish`, or submit any verification/retest verdict (gateway-enforced even if prompted);
+- returns a structured summary + list of findings to the lead; its session token is revoked on exit.
+
+Delegation events (`delegation_started`, `delegation_completed`, `specialist_started`) appear in the live Activity feed. Pause/stop/cancel also abort specialist runs. Test the behavior in the E2E suite (`tests/e2e-agents.test.ts`).
+
+### Engagement plan
+
+The lead/specialists maintain a checklist with `drift_plan` (`add`, `update`, `list`): phases planning/recon/enumeration/testing/verification/reporting, priority 1–3, statuses pending/in_progress/done/skipped. Operators curate the same plan in **Task → Plan tab** or:
+
+```bash
+drift plan show <task>
+drift plan add <task> "Verify IDOR on /api/orders/:id" --phase testing --priority 1
+drift plan update <task> <itemId> --status done
+drift plan delete <task> <itemId>
+```
+
+### Project memory & knowledge
+
+Agents share durable facts across tasks with `drift_memory` (`search`, `list`, `get`, `remember`). Categories include technology, endpoint, auth, behavior, dead_end and note; a non-empty `key` upserts in place. Assessment/specialists can write; verifier/retest can read but not write. Verifier/retest prompt digests exclude finding claims to avoid anchoring. Operators curate memory on **Memory & knowledge** or:
+
+```bash
+drift knowledge list --project <prj>
+drift knowledge add --project <prj> --category auth --title "Admin API uses bearer tokens" --content "..." --confidence high --tags auth,admin
+drift knowledge update <knw_id> --content "Updated observation" --confidence high
+drift knowledge delete <knw_id>
+```
+
+Saving a finding auto-upserts memory `key="finding:<id>"`; verification/retest append their verdict and reasoning. Verified findings stay searchable for later tasks.
+
+### Attack-surface assets
+
+**Attack surface** (or `drift assets summary/list`) shows the graph built automatically from targets, HTTP requests, recon v2, findings and parameters. Filter by project/type/search, inspect source/metadata, or remove stale entries. Agents query it with `drift_assets`.
+
+### Playbooks / skills
+
+Eight original playbooks (recon, web, API, authz, injection, business logic, browser, verification) live in `skills/`. Agents load them with `drift_skill`; operators read them on **Tools & skills → Playbooks**, `drift skills show authz-testing`, or by viewing the file. The same page lists all 18 gateway tools with roles/risk classes and probes optional host binaries (detected only — never invoked by agents).
+
+## 6. Control and monitor a task
 
 | Action | Dashboard | CLI |
 | --- | --- | --- |
-| Start queued | Task → Start | `proofhound tasks start <id>` |
-| Pause (checkpoint) | Task → Pause | `proofhound tasks pause <id>` |
-| Resume | Task → Resume | `proofhound tasks resume <id>` |
-| Graceful stop | Task → Stop → confirm | `proofhound tasks stop <id>` |
-| Cancel immediately | Task → Cancel → confirm | `proofhound tasks cancel <id>` |
-| Restart as new linked task | Task → Restart (finished task) | `proofhound tasks restart <id>` |
-| Delete (queued/finished) | Task → Delete | `proofhound tasks delete <id> --yes` |
-| Live monitor | Task Activity tab | `proofhound tasks watch <id>` |
-| Logs | Task Activity tab | `proofhound tasks logs <id> [-f]` |
-| Approvals | banner/cards + Approvals page | `proofhound approvals list/approve/deny` |
+| Start queued | Task → Start | `drift tasks start <id>` |
+| Pause (checkpoint) | Task → Pause | `drift tasks pause <id>` |
+| Resume | Task → Resume | `drift tasks resume <id>` |
+| Graceful stop | Task → Stop | `drift tasks stop <id>` |
+| Cancel immediately | Task → Cancel | `drift tasks cancel <id>` |
+| Restart as linked new task | Task → Restart (terminal assessment) | `drift tasks restart <id>` |
+| Delete (queued/finished) | Task → Delete | `drift tasks delete <id> --yes` |
+| Live monitor | Activity tab + SSE | `drift tasks watch <id>` |
+| Logs | Activity filters (all/agent/tools/verification/warnings) | `drift tasks logs <id> [-f]` |
+| Plan | Plan tab: add/check/status/delete | `drift plan ...` |
+| Approvals | Task cards + Approvals page | `drift approvals list/approve/deny` |
 
-Pause aborts the current agent turn, closes the Pi process and stores a checkpoint/session file; approvals pending at pause are denied. Resume relaunches Pi with the saved session (cookie jars reset; assessment browser profile persists). Stop sends a steer message asking the agent to call `proofhound_finish`; if it does not finish within `stopGraceSeconds` (default 30) it is aborted and marked stopped. Cancel marks the task canceled immediately and kills the agent; partial events, traffic and saved findings remain.
+**Pause** denies pending approvals, aborts/settles the lead Pi process and any specialist runs, closes browser roles (preserving assessment/specialist profiles, wiping verifier), writes a checkpoint/session file. **Resume** relaunches Pi with the saved session for assessment/retest (fresh for verification); cookie jars reset. **Stop** aborts specialists and steers the lead to call `drift_finish`; after `stopGraceSeconds` it aborts. **Cancel** stops immediately and preserves partial events/traffic/findings. Server restart/crash recovery marks stale running tasks paused so you can resume them.
 
 ### Approvals
 
-When an agent tries a state-changing action without pre-approval:
+State-changing requests without pre-approval set the task to `waiting_approval`. Approve or deny with an optional note from the task page, **Approvals** page (sidebar badge), or CLI. Unanswered requests are denied after `approvalTimeoutSeconds` (default 900 s). Out-of-scope requests fail immediately and never ask for approval.
 
-1. Task status becomes `waiting_approval`; the agent's tool call waits.
-2. Dashboard shows a purple approval card in the task page and in **Approvals** (sidebar badge). CLI: `proofhound approvals list`.
-3. Approve or deny with an optional note, from either interface. Approve executes the single action and the task resumes; deny returns “ACTION NOT EXECUTED” to the model. Unanswered requests are denied after `approvalTimeoutSeconds` (default 900). Out-of-scope requests never ask for approval.
+## 7. Findings, evidence integrity and independent verification
 
-## 6. Findings and independent verification
+The assessment lead/specialists save **candidate** findings with `drift_save_finding`: title, category, severity, confidence, description, impact/remediation, endpoint/method/parameter, reproduction steps, and evidence (traffic IDs / artifact IDs / notes). Evidence ownership is validated; the first traffic item snapshots request/response; fingerprints link exact duplicates and surface similar candidates. Findings start **Pending verification**.
 
-When the assessment agent saves a candidate (`proofhound_save_finding`), it must cite captured evidence (Traffic-IDs/Artifact-IDs/notes), endpoint, reproduction steps, severity and confidence. Findings start as **Pending verification**.
+After `drift_finish` (or one auto-reminder and auto-finalize), DRIFT verifies every pending finding:
 
-After the agent calls `proofhound_finish` (or is auto-finalized after one reminder), ProofHound automatically verifies every pending finding:
+1. A fresh verifier Pi process is launched with a fresh agent dir and wiped browser profile.
+2. It receives the candidate claim as untrusted input (memory digest excludes finding claims) and must reproduce the issue through the same scope-enforced gateway.
+3. `drift_submit_verdict` accepts `confirmed`, `potential`, `inconclusive` or `falsified`. **Confirmed requires fresh verifier-owned evidence** (traffic or artifact captured by the verifier role); citing original assessment evidence or cross-task IDs is rejected by the gateway.
+4. Missing verdict/turn exhaustion yields `inconclusive` with a system record.
 
-1. A fresh verifier Pi process receives the candidate claim and original evidence only as untrusted input.
-2. It independently requests/tests the target through the same scope-enforced gateway (its traffic is tagged `verifier`).
-3. It submits exactly one verdict:
-   - **Confirmed** — reproduced with fresh verifier-owned evidence (required).
-   - **Potential** — plausible but impact not fully proven.
-   - **Inconclusive** — could not meaningfully test (missing auth/state/unreachable).
-   - **Falsified** — tested and not reproducible / expected behaviour / no security impact.
-4. If the verifier ends without a verdict, ProofHound reminds it once; otherwise the finding is marked **Inconclusive** by the system with an explanation.
+Verdicts and triage are separate. Operators can triage (`new → triaged → accepted → fixed/duplicate/false_positive/wontfix`), link/unlink duplicates, or record a **manual verification override** (`kind=manual`, note required in audit/verification history). Falsified candidates remain visible in the finding list and report appendix.
 
-When all findings are processed the task completes, progress reaches 100%, and Markdown + HTML + JSON reports are auto-generated (if enabled).
+### Evidence integrity
 
-In **Findings** (dashboard) or `proofhound findings list/show`:
+On **Finding detail → Evidence**, click **Verify integrity** (or `drift findings integrity <id>`, or `GET /api/findings/:id/evidence-integrity`). DRIFT re-hashes each traffic capture, artifact/screenshot file or inline content, and note text against the recorded SHA-256 and shows per-item match/mismatch, expected/actual hashes, overall digest and timestamp. Any mismatch flags the finding; the check is audited. This detects database/file tampering or corruption.
 
-- Filter/search by project, verification, triage status, severity, retest state.
-- Open a finding to inspect description, impact, remediation, reproduction steps, original HTTP request/response evidence, screenshots, verifier reasoning and fresh evidence IDs, retest history, and potential duplicates.
-- **Triage:** update workflow status (`new`, `triaged`, `accepted`, `fixed`, `duplicate`, `false_positive`, `wontfix`); link/unlink duplicates. Triage never overwrites verifier evidence.
-- **Manual verification override:** operators can change verification verdict/confidence with a required reason; it is recorded as `kind=manual` in verification history + audit log. Prefer automatic verification; use overrides for genuine triage decisions.
-- **Falsified** findings remain accessible for transparency and are listed in a separate report appendix.
+### Retests
 
-Duplicate detection: a canonical fingerprint (category + method + normalized endpoint + parameter) auto-links new candidates as `duplicate_of` an existing finding in the project; similar candidates are shown in the finding side panel for manual linking.
-
-## 7. Retesting a finding
-
-1. Open the finding → **Retest finding** (dashboard) or `proofhound findings retest <id> --notes "What changed"`.
-2. Optionally add notes, choose a specific retest provider/model, and decide whether to start immediately (default yes).
-3. A retest task is created (`kind: retest`, visible in Tasks), inheriting the original task's scope, authorization and action policy. A retest record attempt is created; the finding shows `Retest running`.
-4. A separate retest agent with fresh session/browser **and the original retest role** independently re-executes the reproduction and may try minimal equivalent variants. It must submit one verdict with fresh evidence:
-   - `still_present` — reproduces; finding retest state becomes **still_present** (verification status upgraded to confirmed if it was not).
-   - `fixed` — original exploit no longer reproduces and mitigation is demonstrated; retest state **fixed**.
-   - `partial` — some residual/bypass remains.
-   - `inconclusive` — could not test; never treated as fixed.
-5. The finding page shows the retest progress with Pause / Resume / Stop / Cancel controls and links to the retest task; the same controls exist in CLI (`retests pause|resume|stop|cancel <retestId>` or `tasks … <taskId>`). Only one active retest per finding is allowed. Canceling/failing a retest restores the previous retest state from history.
-6. Each retest stores verdict, summary, reasoning, fresh evidence IDs/notes, and a comparison snapshot (original verification/severity/task vs retest verdict/summary/attempt). Reports include full retest history.
+Click **Retest finding** (or `drift findings retest <id> --notes "..."`). A retest task inherits original scope/authorization/policy (recorded as inherited), launches a **fresh** retest Pi session/profile, and must submit fresh retest-role evidence for `fixed`, `still_present` or `partial` (or an explanation for `inconclusive`). Only one active retest per finding. Control it from the finding page or task commands; results update `retestState`, add a retest verification record, preserve the original verification verdict, and show original-vs-retest comparison, evidence IDs and attempt history. The dashboard shows retest comparison; reports include retest history when regenerated.
 
 ## 8. Reports
 
-- Auto-generated at assessment completion (Settings → Auto-generate reports on completion, default on): Markdown, standalone HTML, JSON.
-- On demand: task page **Reports** tab → *Generate report*, Reports page → *Generate report* (project-wide or specific task, choose formats, optional title), or:
+Generate from the task Reports tab, the **Reports** page modal, or:
 
 ```bash
-proofhound reports create --task tsk_… --format all --title "Acme portal — verified findings"
-proofhound reports download <rpt_id> --out ./acme-report.html
+drift reports create --task <tsk_id> --format all
+# formats: markdown (md), html, json, sarif, or comma-separated subset
+drift reports download <reportId> --out report.sarif
+drift reports show <reportId> --json
 ```
 
-Reports include executive summary counts, scope/authorization, methodology/coverage/limitations, findings table, detailed findings with evidence (HTML embeds screenshots), independent verification and retest history, and a falsified-candidates appendix. Sensitive headers are already redacted in stored captures; free-text fields are passed through best-effort secret redaction; HTML escapes all content. Reports are stored locally and never submitted to any external platform. Review before sharing because redaction of free-text target output is best-effort.
+- **Markdown** — readable engagement report with verification reasoning, evidence IDs and retest history.
+- **HTML** — standalone editorial DRIFT report (light, print-friendly) with embedded screenshots ≤ 1.5 MB, escaped content, strict CSP and print CSS.
+- **JSON** — structured model for tooling/integration.
+- **SARIF 2.1.0** — one result per non-falsified finding with category rule, severity level, URI/logical location, fingerprint, verification/retest/CVSS properties; falsified candidates are documented as excluded in top-level properties.
 
-## 9. Restart, recovery and backup
+Reports redact sensitive headers and best-effort free text, are stored locally, and are never submitted externally. Auto-report on completion can be toggled in Settings.
 
-- Graceful stop (`proofhound stop` or Ctrl+C on `serve`) pauses active tasks, checkpoints them, closes browsers and stops the server. On next start tasks are paused; **Resume** continues with the saved Pi session (session missing → warning + fresh session for that stage; verification stage simply re-checks pending findings).
-- Hard crash/kill: on next start `recoverAfterRestart` marks active tasks paused with reason “Server restarted while the task was active”.
-- Everything lives under the data directory; back it up while the server is stopped (DB + WAL files, master.key, api-token, evidence, reports, tasks). Losing `master.key` makes stored provider keys undecryptable (re-enter them).
+## 9. Integrations (webhooks)
 
-## 10. Troubleshooting
+**Integrations** page or CLI:
 
-| Symptom | Fix |
-| --- | --- |
-| Task fails immediately with provider error | Provider key missing/invalid or model unknown. `proofhound providers test <id>`, refresh models, check Settings role provider/model. |
-| `Cannot start: Provider … has no API key configured` | Set key (Providers / `set-key`). The queued task stays queued; start it again after fixing. |
-| Task waits in `waiting_approval` | Approve/deny in dashboard or `proofhound approvals list`; it times out after 900s by default. |
-| Resume fails / provider error | Provider was deleted or key cleared while paused; fix provider settings (role resolution) and resume. |
-| Browser tools error “No Chromium/Chrome/Edge browser found” | Install one or set `PROOFHOUND_BROWSER_PATH`; `proofhound doctor` shows detection. |
-| Scope violation blocking expected target | Add exact URL/domain/port to targets; URL scopes include scheme/port/path prefix; `domain … subdomains` needed for subdomains. |
-| Dashboard shows login page | Server bound to non-loopback or cookies blocked. Enter API token from `<dataDir>/api-token`. |
-| Port 4310 already in use | `--port <other>` with `start`/`serve` and all commands (or `PROOFHOUND_PORT`). |
-| TokenRouter test 401 | Wrong/expired key; regenerate on tokenrouter.com and set-key again. 404 → base URL must end with `/v1`. |
+```bash
+drift integrations add --name "SOC alerts" --endpoint https://hooks.example.com/x \
+  --events task.completed,finding.verified --secret "$SIGNING_SECRET"
+drift integrations test <whk_id>
+drift integrations disable <whk_id>
+drift integrations update <whk_id> --name "Renamed" --events webhook.test
+drift integrations remove <whk_id>
+```
+
+Events: `task.completed`, `task.failed`, `approval.requested`, `finding.verified`, `retest.completed`, `webhook.test`. Empty events = all. Payload is `{event, timestamp, data}` JSON; when a secret is configured, `X-DRIFT-Signature-256: sha256=<HMAC-SHA256(secret, rawBody)>` is sent. Secrets are AES-256-GCM encrypted at rest, never returned by APIs or displayed in the DOM. Each card shows enabled state, subscribed events, last delivery status/message/time; **Send test event** attempts delivery even when disabled. Delivery uses an 8 s timeout and never blocks tasks.
+
+## 10. Dashboard navigation & command palette
+
+- **Sidebar groups:** Operations (Overview, Projects, Tasks, Findings, Reports, Approvals), Intelligence (Attack surface, Memory & knowledge, Agents), Platform (Tools & skills, Integrations, Providers, System health, Settings, Audit log).
+- **Command palette:** press `⌘K` (`Ctrl+K` on Linux/Windows) or click **Search or jump to…** / **Jump anywhere**. Type to search pages, actions, projects, tasks and findings; navigate with ↑/↓, open with Enter, close with Esc or backdrop click. Results show IDs/status hints.
+- **Live indicator:** green **LIVE** pill means SSE is connected; pages refresh as tasks, findings, plans, assets, memory, integrations and approvals change. Offline shows red **Offline** while reconnecting.
+- **Task detail:** Activity, Plan, Findings, Traffic, Artifacts, Details & checkpoints, Reports (and Retest result for retests). Traffic rows open a request/response drawer. Artifacts open a preview modal.
+- **Finding detail:** evidence cards with HTTP viewer/screenshots, integrity verification, independent verification verdict box/history, retest controls/timeline, affected asset, triage, duplicate linking, manual override, terminal shortcuts.
+- **System health:** overall status, 7 diagnostics checks (database/harness/extension/providers/browser/webhooks/storage), runtime counts, storage meter, process memory, detected optional binaries, recent error events with links, **Run checks**.
+- **Responsive:** at ≤ 980 px the sidebar becomes a slide-over via the menu button; cards/tables reflow into single columns at ≤ 660 px. Keyboard focus outlines are visible; reduced-motion is respected.
+
+## 11. Recovery & maintenance
+
+- Server restart/shutdown pauses active tasks with checkpoints; resume from dashboard/CLI. Startup revokes stale agent sessions and denies stale approvals.
+- Back up the data directory including `master.key` (without it provider keys cannot be decrypted) and `drift.db`. Reports/evidence are stored there too.
+- Run `drift doctor` and **System health** after upgrades. Disk usage warning/fail checks alert when evidence/report storage is running low.
+- Common issues:
+  - **Provider start failure** — key missing/invalid, model not selected, or base URL missing `/v1`. Test provider and refresh models.
+  - **`drift: command not found`** — use `node bin/drift.js ...` or run `npm link`.
+  - **Browser tools unavailable** — install Chromium/Chrome/Edge or set `DRIFT_BROWSER_PATH`; browser can be disabled in Settings.
+  - **Webhook test fails** — endpoint must be reachable HTTP(S) without embedded credentials; check `lastMessage`; use **Send test event** and inspect receiver logs.
+  - **Evidence integrity mismatch** — investigate DB/file modification or corruption; expected/actual hash and item details are shown and audited.
+  - **Disk full** — System health flags storage ≥95% as fail; free space or move data directory before launching large assessments.

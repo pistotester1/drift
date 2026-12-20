@@ -1,78 +1,153 @@
-# ProofHound
+# DRIFT
 
-**AI-powered penetration testing & bug hunting — with proof, not noise.**
+**Proof over noise.** DRIFT is a unified, local-first AI penetration testing and bug-hunting platform: a multi-agent assessment team on the [Pi](https://github.com/badlogic/pi-mono) harness, independent fresh-context verification, an automatically built attack-surface graph, durable project memory, evidence integrity checks, retests, professional reports, and a complete terminal + web control plane.
 
-ProofHound is a self-hosted, terminal-first security testing platform built around the [Pi](https://github.com/badlogic/pi-mono) agent harness. It combines scope-enforced AI assessment agents, **independent fresh-context verification**, first-class TokenRouter support, evidence-bound findings, controllable retests, and a full operational web dashboard backed by the same database and event stream as the terminal.
+**Version 2.0.0** · Apache-2.0 · Node.js ≥ 22.19 · Linux / Windows / macOS · built-in SQLite · no Docker, Temporal or external database required.
 
-![ProofHound overview](docs/screenshots/05-task-completed.png)
+![DRIFT operations overview](docs/screenshots/01-overview-empty.png)
 
-> Use ProofHound only on systems you own or are explicitly authorized to test. Every task requires an explicit authorization attestation; scope is enforced server-side on every request, state-changing actions require operator approval unless pre-approved, and nothing is ever submitted to external bug bounty platforms.
+> **Authorization first.** Use DRIFT only on systems you own or have explicit written permission to test. Every task requires an authorization attestation; scope is enforced server-side on every agent action; state-changing actions pause for operator approval unless pre-approved; nothing is ever submitted to external bug-bounty platforms.
 
 ---
 
-## Why ProofHound
+## Why DRIFT
 
-Most AI security tools produce impressive-looking finding lists. ProofHound is built around a different principle:
+Most AI security tools optimize for finding volume. DRIFT is built around a different standard: **a finding is only confirmed when a separate, fresh-context verifier reproduces it with new evidence.**
 
-1. **Assessment agent** explores the in-scope attack surface through a controlled tool gateway and saves *candidate* findings with captured HTTP traffic / notes / screenshots.
-2. **Independent verifier** is a separate Pi session with fresh context and its own browser profile. It must reproduce the issue itself and attach **fresh evidence** created in its own run. Confirmed verdicts are rejected without fresh verifier evidence.
-3. **Retest agent** independently re-tests a finding after remediation and records `fixed`, `still_present`, `partial` or `inconclusive` with fresh evidence and a side-by-side comparison.
-4. **Falsified candidates stay visible** in a separate appendix, and duplicate fingerprints/similarity are detected automatically.
+1. **Assessment lead** scopes the work, maintains a plan and project memory, and delegates focused workstreams to specialist Pi sessions (`drift_delegate`).
+2. **Specialists** (recon, web, API, access control, injection, business logic) run as isolated Pi subprocesses in the same task scope. They share memory, plan and assets, save evidence-backed candidates tagged `specialist:<name>`, and return a structured summary to the lead.
+3. **Independent verifier** is a fresh Pi session with a fresh browser profile. It receives candidate claims as untrusted input and must capture **fresh verifier-owned evidence** — original assessment traffic cannot be cited as proof.
+4. **Retest agent** re-tests findings after remediation in a fresh session and records `fixed`, `still_present`, `partial` or `inconclusive` with fresh evidence and a side-by-side comparison.
+5. **Falsified candidates stay visible** in the report appendix. Duplicate fingerprints and similar findings are linked automatically but never silently dropped.
+6. **Evidence integrity** can be verified on demand: SHA-256 hashes for traffic captures, artifacts, screenshots and notes are checked against recorded hashes, exposing tampering or corruption.
 
-Verdicts are explicit: **Confirmed · Potential · Inconclusive · Falsified** (plus *Pending verification* while queued). Triage status (`new`, `triaged`, `accepted`, `fixed`, …) and retest state are tracked separately.
+---
 
-### What is included
+## What is in DRIFT v2
 
-- **Terminal interface (primary):** a complete CLI (`proofhound`) with daemon lifecycle, provider/project/settings management, task control and live watching, findings inspection/triage, retest requests and control, approvals, reports, audit log, JSON output for scripting and an interactive REPL (`proofhound repl`).
-- **Web dashboard:** modern dark security-operations UI with live SSE updates, full task control (start/pause/resume/stop/cancel/restart/delete), inline approval decisions, findings management, evidence viewer, retest launcher + retest controls, report generator/viewer/downloader, provider/key management, settings, projects/scope library and audit log.
-- **Pi integration:** one Pi RPC subprocess per agent role, with built-in tools disabled and all network actions routed through ProofHound's gateway extension. Sessions persist on disk, so pause/restart → resume continues from saved context.
-- **TokenRouter first-class provider:** preconfigured `https://api.tokenrouter.com/v1`, key validation, live model catalogue refresh, encrypted key storage; plus OpenAI-compatible, OpenAI, Anthropic, Google Gemini and OpenRouter providers, and per-role/per-task model selection.
-- **Testing toolkit:** scope-enforced HTTP gateway with traffic capture and cookie jars, real Chromium browser tools (navigate/snapshot/fill/click/JS/screenshots/storage), DNS/TLS/ports/subdomains/fingerprint/robots/CORS/headers/sensitive-path reconnaissance, and playbooks. Extensible tool registry.
-- **Reports:** focused task or project-wide reports in Markdown, standalone printable HTML (with embedded screenshots and strict CSP) and structured JSON. No external submission.
-- **Cross-platform runtime:** Node.js ≥ 22.19 (Linux, Windows, macOS), built-in `node:sqlite`, no native compilation, cross-platform daemon start/stop, browser discovery for Chrome/Edge/Chromium.
+### Multi-agent assessment & intelligence
+- **Lead → specialist delegation** via `drift_delegate`, with six specialist presets: recon, web, API, access control (IDOR/BOLA/BFLA), injection, business logic. Specialists cannot delegate recursively, submit verdicts or finish assessments. Session tokens are random, stored only as SHA-256 hashes, role-scoped and revoked when the process exits.
+- **Durable project memory** (`knowledge_entries`, agent tool `drift_memory`): technologies, targets, endpoints, auth behavior, dead ends and verified findings are shared across tasks in a project. Verifier and retest prompts exclude candidate finding claims from injected memory to reduce anchoring.
+- **Automatic attack-surface graph** (`assets`): domains, IPs, services, endpoints, parameters, technologies and certificates are ingested from targets, HTTP requests, recon actions and findings. Agents query it via `drift_assets`.
+- **Engagement plan / coverage checklist** (`task_plan_items`, `drift_plan`): the lead and specialists add and complete workstreams; operators can curate the plan in the dashboard Plan tab or with `drift plan`.
+- **Security playbooks** (8 built-in skills: recon, web, API, authz, injection, business logic, browser, verification) loaded on demand with `drift_skill`, with metadata exposed in the UI and CLI.
+- **Advanced recon toolkit**: HTTP gateway with traffic capture and cookie jars, real Chromium browser tools, DNS/TLS/scope-filtered port probes/subdomains/fingerprinting/robots/CORS/headers/methods/sensitive paths, plus v2 crawl, JavaScript analysis, OpenAPI/Swagger (JSON/YAML), GraphQL introspection, JWT analysis and baseline content discovery.
+- **No shell, ever.** Pi launches with all built-in tools disabled (`--no-builtin-tools --no-extensions ... -e src/agent/extension.mjs`); only `drift_*` gateway tools are exposed, with per-role allowlists and server-side scope checks.
+
+### Verification, retests & reporting
+- **Four explicit verdicts**: `confirmed`, `potential`, `inconclusive`, `falsified` (plus pending while queued). Triage status is independent.
+- **Gateway-enforced evidence ownership**: confirmed verdicts require fresh verifier-role traffic or artifacts; retests require fresh retest-role evidence.
+- **Retests** are tasks sharing the same lifecycle, approval queue and event stream; attempts are numbered and compared to the original verification; only one active retest per finding.
+- **Evidence integrity verification** via API, CLI (`drift findings integrity <id>`) and finding UI.
+- **Reports** in Markdown, standalone printable HTML (with embedded screenshots, strict CSP and print styling), structured JSON, and **SARIF 2.1.0** (fingerprints, rules, verification properties; falsified candidates excluded). Reports are redacted and never submitted anywhere.
+- **Duplicate detection** using normalized endpoint fingerprints and similar-finding candidates.
+
+### Operations, integrations & UI
+- **Carbon & Signal design system**: graphite surfaces, signal-lime accent, squared low-radius geometry, local Space Grotesk + JetBrains Mono fonts, dense tabular data, no fake controls, light/dark-safe print reports.
+- **Command palette** (`⌘K` / `Ctrl+K`, or the sidebar trigger): search pages, projects, tasks and findings and jump immediately; keyboard navigable.
+- **Live SSE synchronization**: tasks, findings, assets, knowledge, plans, integrations, approvals and reports update in real time from the same backend/database as the CLI.
+- **New v2 workspace pages**: Attack surface, Memory & knowledge (full CRUD), Agents, Tools & skills (catalog, playbook reader, external binary detection), Integrations (signed webhook CRUD + test delivery), System health (DB integrity, harness, browser, providers, storage, memory, errors). Task detail adds a Plan tab; finding detail adds evidence integrity verification; reports include SARIF.
+- **Notification webhooks**: JSON payloads for `task.completed`, `task.failed`, `approval.requested`, `finding.verified`, `retest.completed` and `webhook.test`, with optional HMAC-SHA256 signing (`X-DRIFT-Signature-256`), encrypted signing secrets, last-delivery status and zero impact on task execution.
+- **System health** diagnostics: SQLite `PRAGMA quick_check`, Pi bundle/extension presence, provider configuration, browser availability, webhook failures, disk usage, memory and recent error events.
+- **Terminal parity**: full Commander CLI + REPL for daemon, providers, projects/scope, tasks, findings (including integrity), retests, approvals, reports, settings, audit, assets, knowledge, plan, catalog, integrations, system health and JSON output.
+
+### Platform
+- **Pi first-class foundation**: one Pi RPC subprocess per agent run; persisted sessions support pause/restart → resume; verifier/retest always start fresh.
+- **TokenRouter preferred provider**: preconfigured `https://api.tokenrouter.com/v1` with key validation, live model refresh, encrypted key storage and first-class dashboard setup. Also supports OpenAI-compatible, OpenAI, Anthropic, Google Gemini and OpenRouter, with per-role and per-task model selections.
+- **Single-process architecture**: Node/TypeScript ESM + built-in `node:sqlite` + React/Vite dashboard served by the same HTTP server. Cross-platform daemon lifecycle works on Windows without Unix signals.
+
+---
+
+## Capability comparison matrix
+
+A concise view of how DRIFT combines and improves on capabilities studied in ARTEX, Strix, Shannon, PentAGI, CAI and Pi. Reference projects were studied for architecture and ideas only — **no source code was copied**; Pi is the only reference project used as a runtime dependency (MIT). See [docs/FEATURE_MATRIX.md](docs/FEATURE_MATRIX.md) for the full matrix, licensing notes and clean-room mapping.
+
+| Capability | DRIFT v2 | ARTEX | Strix | Shannon | PentAGI | CAI | Pi |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Multi-agent orchestration | Lead + 6 on-demand specialists + verifier + retest | Specialized roles | Multi-agent graph | Fixed 5-phase pipeline | Broad agent teams | Configurable agents | Harness primitives only |
+| Persistent memory / knowledge | Project-scoped knowledge with agent read/write + prompt digests | Partial | Partial | Limited | Knowledge graph | Agent memory patterns | Session files |
+| Attack-surface asset graph | Auto-ingested domains/IPs/services/endpoints/params/tech | Evidence-focused | Coverage/output storage | Partial | Research/memory | Tool taxonomy | — |
+| Engagement plan / coverage | Task checklist written by lead/specialists, curated by operator | Goals/proof gates | Coverage ledger | Phase pipeline | Task flows | Goal patterns | — |
+| Hard server-side scope enforcement | Every HTTP/browser/recon action | Egress/scope gates | Sandbox-oriented | Scope config | Limited | Guardrails optional | None |
+| Independent fresh-evidence verification | Mandatory verifier with evidence ownership rules | Proof-gated/model-attested | Agent-attested | Exploit-or-no-report, workflow context | Model-attested | Agent-attested | — |
+| Retests with fresh evidence + comparison | Yes, first-class retest tasks | Retest ideas | Partial | No primary loop | No primary loop | No | — |
+| Evidence integrity hashing | SHA-256 verification on demand | Strong hashed evidence | Output storage | Report artifacts | Partial | Partial | — |
+| Browser automation | Real Chromium with scope-filtered routes + approvals | External/browser tooling | Container tools | — | Docker browser tools | Tool integrations | Optional tools |
+| Recon v2 (crawl, JS, OpenAPI, GraphQL, JWT, content discovery) | Built-in, scope-enforced | Recon tools | Recon toolset | Source/recon pipeline | 20+ pentest tools | Broad tool taxonomy | — |
+| Skills / playbooks | 8 built-in playbooks, on-demand loader | Prompt/goal library | Skills library | Methodology prompts | Prompt templates | Agent configs | User skills (disabled for safety) |
+| SARIF 2.1.0 reporting | Yes, plus HTML/MD/JSON | Reports | Report/SARIF | Deterministic reports | Reporting | Reports | — |
+| Webhook / integrations | HMAC-signed outbound webhooks + UI/CLI | Notifications | Notifications | Delivery UX | Integrations | API integrations | — |
+| Local-first single process | Node + built-in SQLite, no Docker/DB server | Go+PG+Next+Docker | Docker/Python ecosystem | TS+Temporal+Docker | Go+PG+Docker | Python host tools | Node library |
+| Terminal + web control parity | Full CLI/REPL + dashboard over one API/DB/SSE | Web-centric | TUI/web | CLI/CI launcher | Web/GraphQL | TUI/REPL/API | RPC/SDK |
+| Built-in no-shell gateway | Yes (`drift_*` extension only) | No shell? container tools | Shell/sandbox tools | Sandbox tools | Docker tools | Host shell tooling | Provides bash command |
+| Provider freedom | TokenRouter first-class + 5 other kinds | Multi-provider | LiteLLM-style | Claude-centric | Multi-provider | Multi-provider | Multi-provider |
+| Command palette + premium dashboard | Yes | Web UI | Web UI/offline viewer | Launcher UX | Web UI | TUI | — |
+| Native Windows support | Validated with win32 Node; cross-platform daemon | Linux/Docker | Docker/Linux | Docker | Docker | Linux | Cross-platform Node |
+
+Full matrix and caveats: [docs/FEATURE_MATRIX.md](docs/FEATURE_MATRIX.md).
+
+---
+
+## Architecture at a glance
+
+```
+CLI / REPL ─┐                                   ┌─ SSE ─► Dashboard (React, Carbon & Signal)
+            ├─► REST API ─► SQLite (node:sqlite) ┤
+Dashboard ──┘        │                          └─ SSE
+                     ▼
+             Task Orchestrator
+             lead · specialists · verifier · retest
+                     │
+         ┌───────────┴────────────┐
+         ▼                        ▼
+  Pi RPC child processes   Tool Gateway (internal)
+  (one per run, scrubbed   scope engine · approvals · traffic capture
+   env, no built-ins)      HTTP · browser · recon v2 · memory · plan
+         │                 assets · skills · findings · verdicts
+         └─── drift_* extension (HTTP + agent token) ───┘
+                     │
+        Knowledge · Assets · Plans · Webhooks · Reports (MD/HTML/JSON/SARIF)
+```
+
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · API: [docs/API.md](docs/API.md) · Security: [docs/SECURITY.md](docs/SECURITY.md).
 
 ---
 
 ## Quick start
 
-Requirements: **Node.js 22.19+** (22.23 recommended) and npm. Chromium, Chrome or Edge enables browser tools (optional). No database server or Docker is required.
+**Requirements:** Node.js **22.19+** (22.23 recommended) and npm. Chromium, Chrome or Edge enables browser tools (optional). No database server, Docker or native compilation.
 
 ### Linux / macOS
 
 ```bash
-cd proofhound
 npm install
 npm run build
-node bin/proofhound.js start
-# or run the global command:
-npm link            # optional: makes `proofhound` available everywhere
-proofhound status
+node bin/drift.js start        # background daemon + dashboard on http://127.0.0.1:4310
+node bin/drift.js status
+node bin/drift.js doctor
+# optional global command:
+npm link                       # then: drift status
 ```
-
-Open **http://127.0.0.1:4310** for the dashboard. On loopback the dashboard signs in automatically; the CLI reads the generated API token from the data directory.
 
 ### Windows (PowerShell / cmd)
 
 ```powershell
-cd proofhound
 npm install
 npm run build
-node bin\proofhound.js start
-node bin\proofhound.js status
-# optional global command:
-npm link
-proofhound status
+node bin\drift.js start
+node bin\drift.js status
+# optional: npm link  ->  drift status
 ```
 
-Open `http://127.0.0.1:4310`. Chrome or Edge is auto-detected for browser tools; otherwise set `PROOFHOUND_BROWSER_PATH` to a Chromium executable. Background execution uses `detached` + `windowsHide` and is stopped via the authenticated HTTP shutdown endpoint (no Unix signals required).
+Open **http://127.0.0.1:4310**. Loopback dashboard sessions sign in automatically; the CLI reads `<dataDir>/api-token`. On Windows, background start uses `detached` + `windowsHide` and stop uses the authenticated shutdown endpoint.
 
 ### Configure TokenRouter
 
 ```bash
-proofhound providers list
-proofhound providers set-key <tokenrouter-provider-id>   # hidden prompt; or --key-stdin
-proofhound providers test <tokenrouter-provider-id>      # validates key, prints status, refreshes live models
-proofhound providers models <tokenrouter-provider-id>
+drift providers list
+drift providers set-key <tokenrouter-provider-id>   # hidden prompt, or --key-stdin
+drift providers test <tokenrouter-provider-id>      # validate key + refresh live models
+drift settings set --assessment-model <model> --verifier-model <another-model> --verifier-thinking high
 ```
 
 Or in the dashboard: **Providers → Edit / key → Test & refresh models**. Keys are encrypted at rest with AES-256-GCM and never returned by the API, written to logs, shown in the dashboard, or embedded in reports.
@@ -80,173 +155,114 @@ Or in the dashboard: **Providers → Edit / key → Test & refresh models**. Key
 ### First assessment
 
 ```bash
-proofhound projects create "Acme Lab" --client "Acme"
-proofhound tasks create \
+drift projects create "Acme Lab" --client "Acme"
+drift tasks create \
   --project <prj_id> \
   --title "Web & API assessment" \
   --target https://staging.example.com \
+  --target "domain api.example.com subdomains" \
   --authorized --authorization-note "Signed SOW #2026-14" \
-  --profile full \
-  --start
-proofhound tasks watch <tsk_id>       # live tool calls, notes, verification verdicts, reports
-proofhound findings list --task <tsk_id>
-proofhound findings show <fnd_id>
-proofhound findings retest <fnd_id> --notes "Fix deployed in build 2.4.1"
-proofhound reports create --task <tsk_id> --format all
+  --profile full --start
+drift tasks watch <tsk_id>
+drift plan show <tsk_id>
+drift assets summary --project <prj_id>
+drift knowledge list --project <prj_id>
+drift findings list --task <tsk_id>
+drift findings integrity <fnd_id>
+drift reports create --task <tsk_id> --format all
 ```
 
-The same actions are available in the dashboard at every step, and both interfaces stay synchronized in real time.
+The same actions — and everything else — are available in the dashboard, synchronized immediately.
 
 ---
 
-## How it works
+## Dashboard tour
 
-```
-Terminal (CLI / REPL) ─┐                    ┌─ SSE ───────────────► Dashboard (React)
-                       ├─► REST API ──► SQLite (node:sqlite) ◄──┤
-Web dashboard ─────────┘        │                                  └─ SSE
-                                ▼
-                        Task Orchestrator (durable state + checkpoints)
-                          │             │                    │
-                   Assessment      Verifier (fresh)     Retest (fresh)
-                          │             │                    │
-                          └──── Pi RPC subprocesses (one per role/run) ────┐
-                                --no-builtin-tools --no-extensions ...       │
-                                -e proofhound gateway extension              │
-                                          │ HTTP (agent token)             │
-                                          ▼                                 │
-                                ProofHound Tool Gateway  ◄─────────────────┘
-                                scope engine · approval queue · traffic capture
-                                browser manager · recon probes · findings & verdicts
-```
-
-- **One source of truth:** SQLite database (`proofhound.db` WAL) + append-only task events + captured traffic + evidence files. The terminal and web interfaces are API clients of the same server; there are no separate task stores.
-- **Scope enforcement is server-side:** the Pi extension contains no security logic. Every HTTP request, browser navigation/subresource, DNS/TLS lookup and TCP port probe is checked against the task's scope snapshot. Redirects are scope-checked at each hop; out-of-scope requests never leave the machine.
-- **No shell for agents:** Pi is launched with `--no-builtin-tools --no-extensions --no-mcp --no-skills --no-prompt-templates --no-context-files --offline -e <gateway extension>`. The agent can only call `proofhound_*` tools. The extension also blocks any non-gateway tool as a backstop.
-- **State-changing action approvals:** POST/PUT/PATCH/DELETE and browser click/press/JS actions pause the task in `waiting_approval` until an operator approves or denies each action — unless the task explicitly pre-approved state changes at creation (and Settings permits it). Out-of-scope actions never generate approval prompts.
-- **Durable control:** pause aborts and closes the Pi process after a checkpoint; resume relaunches Pi with the saved session file (the old process is fully reaped first). Stop asks the agent to finish and checkpoint within a grace period; cancel aborts immediately. Server restart marks active tasks paused so they can be resumed; queued/finished history, events, traffic, reports and settings survive restarts.
-- **Independent verification:** candidates saved by assessment are verified sequentially in fresh Pi sessions with a different role prompt and an isolated browser profile. Gateway-enforced roles prevent verifiers from saving findings and require fresh verifier/retest-owned traffic or artifacts for confirmed/fixed/still-present/partial verdicts.
-- **No unsupported claims:** verified verdicts, reasoning and fresh evidence IDs are stored separately from the original candidate. Manual operator overrides are recorded as `kind=manual` in verification history and audit logs.
-
-More detail: [Architecture](docs/ARCHITECTURE.md) · [CLI reference](docs/CLI.md) · [User guide](docs/USER_GUIDE.md) · [Security](docs/SECURITY.md) · [API](docs/API.md).
-
----
-
-## Terminal interface
-
-```bash
-proofhound --help
-proofhound repl          # interactive console with task/finding shortcuts and live watch
-```
-
-Highlights (full reference in [docs/CLI.md](docs/CLI.md)):
-
-| Area | Commands |
+| Overview & live activity | Task control, plan & live stream |
 | --- | --- |
-| Server | `start`, `stop`, `restart`, `serve`, `status`, `doctor`, `logs [-f]` |
-| Providers | `providers list/add/show/update/set-key/test/refresh/models/default/delete` |
-| Projects & scope | `projects list/create/show/update/delete`, `projects scope list/add/remove` |
-| Tasks | `tasks list/create/show/start/pause/resume/stop/cancel/restart/delete/logs/watch` |
-| Findings | `findings list/show/retest/update/delete/evidence` |
-| Retests | `retests list/show/pause/resume/stop/cancel` |
-| Approvals | `approvals list/approve/deny` |
-| Reports | `reports list/create/download/show/delete` |
-| Settings | `settings show/set` (role models, auto-verify, approvals, defaults, browser) |
-| Audit | `audit --limit N --project <id>` |
+| ![Overview](docs/screenshots/01-overview-empty.png) | ![Task detail](docs/screenshots/05-task-completed.png) |
+| **Findings & independent verification** | **Evidence, retests & integrity** |
+| ![Findings](docs/screenshots/14-findings.png) | ![Finding detail](docs/screenshots/22-finding-integrity.png) |
+| **Attack surface graph** | **Memory & knowledge** |
+| ![Attack surface](docs/screenshots/15-attack-surface.png) | ![Knowledge](docs/screenshots/16-memory-knowledge.png) |
+| **Agents & specialists** | **Tools, playbooks & binaries** |
+| ![Agents](docs/screenshots/17-agents.png) | ![Tools & skills](docs/screenshots/18-tools-skills.png) |
+| **Integrations & signed webhooks** | **System health** |
+| ![Integrations](docs/screenshots/19-integrations.png) | ![System health](docs/screenshots/20-system-health.png) |
 
-- Global options `--url`, `--data-dir`, `--port`, `--host`, `--json` work before or after the subcommand.
-- Most data commands auto-start a background daemon if the server is not running, then use the local API token automatically.
-- `tasks watch <id>` and `tasks watch <id> --json` stream live events over SSE and exit when the task reaches a terminal state; the task keeps running if you stop watching.
-- `--json` provides stable machine-readable output for scripting and tests.
-
-Dashboard screenshots are in [docs/screenshots](docs/screenshots).
+More screenshots (projects, providers, reports, approvals, settings, audit, task plan, command palette) are in [docs/screenshots/](docs/screenshots). All screenshots are captured by the Playwright E2E suite against the real dashboard, real server, real Pi agent processes and a local authorized test lab (with a deterministic mock LLM endpoint).
 
 ---
 
-## Security testing capabilities
+## Terminal ↔ dashboard parity
 
-| Area | What ProofHound provides |
-| --- | --- |
-| Recon | DNS records, TLS certificate/protocol inspection, scope-filtered TCP port scan, DNS subdomain enumeration, fingerprinting (headers/HTML/forms/scripts/tech), robots.txt/sitemap, CORS probe, HTTP methods, sensitive-path checks, `web-recon` / `api-recon` / `tls-audit` playbooks |
-| HTTP | Native Node HTTP/S gateway with per-request TLS override, manual scope-checked redirect handling, gzip/br decompression, 512 KB capture cap, named cookie-jar sessions for multi-user flows, redacted stored headers, full Traffic-IDs |
-| Browser | Headless Chromium via `playwright-core`: navigate, DOM snapshot, fill, click, key press, JS evaluation, screenshots (stored as artifacts, embeddable in reports), cookies, storage, extra headers (e.g. bug bounty research header), scope-filtered requests at the browser route layer |
-| Web/API testing | Agents are guided by profiles (full/web/api/recon/custom) and a methodology covering authn/authz, IDOR/BOLA/BFLA, privilege escalation, sessions, OAuth/SSO, business logic, injection classes, XSS, SSRF, uploads, traversal, CORS, CSRF, info disclosure and API discovery |
-| Verification | Independent verifier agent per candidate; evidence ownership checks; falsification checks; duplicate fingerprinting; fresh evidence requirements |
-| Retesting | Independent retest agent, per-attempt records, comparison snapshots, pause/resume/stop/cancel, conflict prevention, history restore on failure/cancel |
-| Evidence | HTTP traffic records, artifacts, notes, SHA-256 hashes, screenshot files, evidence browser in dashboard/CLI, report embedding |
-| Reporting | Task or project reports in Markdown/HTML/JSON; CSP-locked HTML; verification and retest history; falsified appendix; redaction |
+Both interfaces are first-class clients of the same REST API, SQLite database and SSE event stream. There is no offline dashboard cache and no terminal-only state.
 
-The test-suite uses a local authorized vulnerable lab (`tests/helpers/lab.ts`) and a deterministic OpenAI-compatible mock LLM (`tests/helpers/mock-llm.ts`) to exercise real Pi processes, tools, approvals, browser automation, pause/resume, retests and restarts without needing external targets.
+| Area | Terminal | Dashboard |
+| --- | --- | --- |
+| Tasks | `tasks create/start/pause/resume/stop/cancel/restart/delete/watch/logs` | Task creation form, task hero controls, live Activity stream, traffic drawer, artifacts |
+| Plans | `plan show/add/update/delete` | Task → Plan tab: add, check off, change status, delete, counts/progress |
+| Findings | `findings list/show/update/delete/evidence/retest` | Findings list + detail, triage, duplicates, manual override, retest controls |
+| Evidence integrity | `findings integrity <id>` | Finding → Evidence → **Verify integrity** |
+| Retests | `retests list/show/pause/resume/stop/cancel`, `findings retest` | Finding detail retest launch, pause/resume/stop/cancel, comparisons |
+| Reports | `reports create/download/show/delete` (incl. `--format sarif`) | Reports page generator (4 formats), view/download/delete |
+| Projects & scope | `projects …`, `projects scope …` | Projects list/detail, scope library editor |
+| Providers | `providers list/add/update/test/set-key/models/default/delete` | Providers page add/edit/test/refresh/default/delete |
+| Agents/config | `agents`, `settings show/set` | Agents page, Settings page |
+| Assets / memory | `assets summary/list/remove`, `knowledge list/add/update/delete` | Attack surface page, Memory & knowledge page |
+| Tools & skills | `tools`, `skills`, `skills show <name>` | Tools & skills page with playbook reader and binary probe |
+| Integrations | `integrations list/add/update/remove/test/enable/disable` | Integrations page CRUD, toggle, test delivery |
+| Health / audit | `system health`, `doctor`, `audit` | System health page, Audit log page |
+| Approvals | `approvals list/approve/deny` | Approvals page + inline task approval cards with sidebar badge |
+
+Complete CLI reference: [docs/CLI.md](docs/CLI.md) · User guide: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 
 ---
 
-## Configuration & data
+## Security posture
 
-Default data directory:
+- **Explicit authorization attestation** is mandatory on every task; retests inherit it with a documented note.
+- **Scope engine** validates URL/domain/IP/CIDR and ports on every HTTP hop, browser request/subresource/redirect, DNS/port probe and recon action. Out-of-scope redirects are never followed.
+- **Approval gate** pauses state-changing HTTP methods and browser click/press/evaluate_js unless the task pre-approves them; pending approvals are denied on pause/cancel/restart/timeout.
+- **Agent isolation**: scrubbed environment, no shell, only `drift_*` extension tools; session tokens hashed and role-bound; per-task locks serialize tool calls.
+- **Verification independence**: fresh Pi process/session/browser profile for each verifier and retest run; candidate claims are untrusted; fresh evidence ownership enforced server-side.
+- **Secrets**: provider keys and webhook signing secrets encrypted with AES-256-GCM; never returned by public APIs; redacted from traffic headers, logs, events and reports.
+- **Evidence integrity**: SHA-256 recorded for every evidence item; `findings integrity` / UI verification detects tampering.
+- **Local by default**: binds `127.0.0.1`, validates Host and Origin, CSRF header for cookie-auth mutations, strict CSP, path-contained static/evidence/report serving, no telemetry, no external report submission.
 
-- Linux: `~/.local/share/proofhound` (or `$XDG_DATA_HOME/proofhound`)
-- macOS: `~/Library/Application Support/ProofHound`
-- Windows: `%LOCALAPPDATA%\ProofHound`
-- Override with `PROOFHOUND_HOME` or `--data-dir`.
-
-Contents: `proofhound.db` (+ WAL), `master.key` (0600), `api-token` (0600), `evidence/`, `reports/`, `tasks/<id>/` (Pi agent dirs, sessions, prompts), `workspaces/<id>/`, `browser-profiles/<id>/`, `logs/`, `server.pid`, `server.json`.
-
-Environment variables: `PROOFHOUND_HOME`, `PROOFHOUND_URL`, `PROOFHOUND_API_TOKEN`, `PROOFHOUND_PORT`, `PROOFHOUND_BROWSER_PATH`, `PROOFHOUND_BROWSER_HEADED=1`, `PROOFHOUND_SCREENSHOT_DIR` (tests), `PH_WINE_*` (optional Windows runtime test).
-
-Default bind: `127.0.0.1:4310`. Binding to another interface (`--host 0.0.0.0`) is possible but **requires authentication** (token login page for browser; bearer token for CLI/API); prefer SSH port-forwarding or a trusted network. See [docs/SECURITY.md](docs/SECURITY.md).
+Full threat model, limitations and operational guidance: [docs/SECURITY.md](docs/SECURITY.md).
 
 ---
 
 ## Testing
 
 ```bash
-npm test                 # builds server + dashboard, runs the complete suite (Linux)
-npm run test:unit        # fast unit tests
-npm run test:core        # API, gateway, browser, agent E2E, lifecycle, CLI
-npm run test:dashboard   # Playwright dashboard E2E (needs Chromium/Chrome/Edge)
 npm run typecheck
+npm run test:unit
+npm run test:core       # API, gateway, browser, real Pi E2E, lifecycle, CLI, v2 capabilities
+npm run test:dashboard  # Playwright E2E (incl. v2 pages, command palette, responsive)
+npm test                # build + full Linux suite
+npm run test:wine       # optional Windows Node under Wine (env required)
 ```
 
-Test coverage includes:
-
-- unit tests for crypto/redaction/scope/fingerprints/providers/reports/platform paths
-- API/auth/CSRF/Host-header/traversal/encryption-at-rest/secret-leak tests
-- tool gateway tests: scope bypass attempts, redirects, approvals (approve/deny/timeout path), role restrictions, fresh-evidence verdict validation, duplicate detection
-- real Chromium browser tests with scope-filtered subresources and approved clicks
-- real Pi agent end-to-end tests: assessment → independent verification → confirmed findings → reports → retests (`fixed`, `still_present`, attempt 2) 
-- lifecycle tests: pause → server restart → resume, cancel, graceful stop, retest pause/resume/conflict, restart/delete, turn budget
-- CLI daemon + commands + REPL tests
-- dashboard Playwright E2E through project/provider/task/pause/resume/finding/retest approve/triage/reports/approvals/settings/audit with zero browser errors
-- real `win32` Node.js runtime under Wine: daemon, providers, Pi task, verification, retest, pause/resume, restart persistence, reports, stop
-
-See [docs/TEST_REPORT.md](docs/TEST_REPORT.md) for current results and [docs/WINDOWS_TESTING.md](docs/WINDOWS_TESTING.md) for the Windows validation details and limitations. A live TokenRouter test (`tests/tokenrouter-live.test.ts`) runs only when `TOKENROUTER_API_KEY` is provided.
+The suite covers unit, integration, security, API, real-Pi agent E2E (normal + multi-agent delegation), lifecycle (pause/restart/resume/cancel/stop/retest/max-turn), browser tools, CLI/REPL, v2 capabilities (catalog, recon v2, assets, knowledge/plan, evidence integrity, SARIF, webhooks, health), dashboard E2E with zero browser errors, and an optional live TokenRouter check. See [docs/TESTING.md](docs/TESTING.md) and the latest [docs/TEST_REPORT.md](docs/TEST_REPORT.md), plus [docs/WINDOWS_TESTING.md](docs/WINDOWS_TESTING.md).
 
 ---
 
-## Research and licensing
+## Repository docs
 
-The design was informed by a source-level review of ARTEX, Strix, Shannon, PentAGI, CAI and Pi. Reports: [docs/research](docs/research) and [docs/RESEARCH_SUMMARY.md](docs/RESEARCH_SUMMARY.md).
-
-- ProofHound's own code is original and licensed **Apache-2.0**.
-- **No code was copied** from ARTEX (AGPL-3.0), Shannon (AGPL-3.0), CAI (MIT + proprietary research-only additions) or the other reference projects. Only architectural lessons were used.
-- Pi (`@earendil-works/pi-coding-agent` 1.10.0 and its workspace packages) is used as an **MIT-licensed npm dependency**. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
----
-
-## Known limitations (honest scope)
-
-- **Native Windows OS** could not be booted in the Linux sandbox. Windows support was implemented and validated with real Windows Node.js v22.23.3 running under Wine (win32 process, daemon spawn, filesystem paths, Pi child processes, SQLite, CLI, HTTP server, pause/resume/retest). Windows GUI browser tests were not run under Windows itself (headless Chromium tested on Linux only). CI workflow for native Windows is provided but was not executed here.
-- **TokenRouter** integration is implemented against the documented official endpoint (`https://api.tokenrouter.com/v1`, OpenAI-compatible chat completions/models). No valid TokenRouter API key was available in this environment, so live chat completion through TokenRouter was not executed; connection failures (HTTP 401) and the complete provider/agent pipeline were verified with a local OpenAI-compatible mock. The optional live test runs with `TOKENROUTER_API_KEY`.
-- **Browser testing** requires an installed Chromium/Chrome/Edge; it is optional and reported by `proofhound doctor`.
-- **No shell tool / CLI scanners:** agents intentionally use only the built-in Node-native gateway tools (HTTP, browser, recon, HTTP capture, findings/verdict tools). External tools like nmap/metasploit are not wrapped.
-- **HTTP response bodies are stored as received** for evidence (headers are redacted; report export applies best-effort body redaction). Do not test with data you are not permitted to store locally.
-- **Pi harness notes:** Pi has no built-in permission system; ProofHound constrains it via flags, a custom gateway extension, scrubbed environment, per-task agent dirs and no built-in tools. Pi session files contain target/agent context (no provider keys) under the private data directory.
-- **Docker/remote workers:** single-host local deployment only. Remote/multi-user auth, RBAC and TLS termination are out of scope; use SSH tunneling and OS accounts.
-- **Report redaction is best-effort** on free-text fields; review reports before sharing.
-- `node:sqlite` emits a Node ExperimentalWarning; the launcher filters it for CLI output.
+- [Architecture](docs/ARCHITECTURE.md) — components, schema, orchestration, gateway, UI, CLI
+- [Feature comparison matrix](docs/FEATURE_MATRIX.md) — capability-by-capability comparison and clean-room mapping
+- [CLI reference](docs/CLI.md) — every command, flag, REPL shortcut and environment variable
+- [User guide](docs/USER_GUIDE.md) — end-to-end engagement walkthrough
+- [Security model](docs/SECURITY.md) — controls, isolation, limitations
+- [API reference](docs/API.md) — REST, SSE and internal agent gateway
+- [Testing guide](docs/TESTING.md) · [Test report](docs/TEST_REPORT.md) · [Windows testing](docs/WINDOWS_TESTING.md)
+- [Development log](docs/DEVLOG.md) · [Research summary](docs/RESEARCH_SUMMARY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+- [CI example](docs/ci-example.yml) — GitHub Actions for Ubuntu + Windows (moved from `.github/workflows` because the publishing token lacked `workflow` scope; copy it to `.github/workflows/ci.yml` to enable)
 
 ---
 
-## License
+## License & notices
 
-Apache-2.0. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+DRIFT source code is licensed under **Apache-2.0** (see [LICENSE](LICENSE)). Runtime dependency Pi is MIT; other dependencies are MIT/ISC/Apache-2.0. Local dashboard fonts Space Grotesk and JetBrains Mono are licensed under the SIL Open Font License 1.1. Reference projects were studied for ideas only; no code was copied. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

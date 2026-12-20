@@ -1,6 +1,6 @@
 # Research Summary & License Audit
 
-This document summarizes the source-level research behind ProofHound. Full, file-cited analyses are in:
+This document summarizes the source-level research behind DRIFT. The v2 feature comparison and clean-room capability map is in [FEATURE_MATRIX.md](FEATURE_MATRIX.md). Full, file-cited analyses are in:
 
 - [docs/research/01-strix-shannon.md](research/01-strix-shannon.md)
 - [docs/research/02-pentagi-cai-artex.md](research/02-pentagi-cai-artex.md)
@@ -11,15 +11,15 @@ This document summarizes the source-level research behind ProofHound. Full, file
 | Project | License (verified from repository files) | Reuse |
 | --- | --- | --- |
 | ARTEX | GNU AGPL-3.0 root `LICENSE`; `web/LICENSE` is MIT (license ambiguity noted in report); README adds usage terms | **No code reused.** Strong copyleft and license inconsistency make code reuse unsuitable for a permissively licensed product. |
-| Strix | Apache-2.0 `LICENSE` | No code reused. Permissive, but ProofHound is a clean-room TypeScript design; ideas only. |
+| Strix | Apache-2.0 `LICENSE` | No code reused. Permissive, but DRIFT is a clean-room TypeScript design; ideas only. |
 | Shannon | AGPL-3.0-only `LICENSE` + `LICENSES/` third-party notices | **No code reused** (copyleft). |
 | PentAGI | MIT core `LICENSE`; `EULA.md`; report notes Cloud SDK AGPL exception | No code reused; ideas only. |
 | CAI | Split license: MIT-derived components + proprietary “research/academic only” additions; archived repository | **No code reused** (commercial/production use of additions prohibited). |
-| Pi (`pi-mono`) | MIT | **Used as npm runtime dependency** (`@earendil-works/pi-coding-agent` 1.10.0). Original ProofHound extension/orchestration built around its documented RPC/SDK and extension APIs. |
+| Pi (`pi-mono`) | MIT | **Used as npm runtime dependency** (`@earendil-works/pi-coding-agent` 1.10.0). Original DRIFT extension/orchestration built around its documented RPC/SDK and extension APIs. |
 
-No dependency with a copyleft license was added to ProofHound's runtime dependencies. Runtime deps: Pi (MIT), playwright-core (Apache-2.0), commander (MIT), picocolors (ISC), typebox (MIT). Dev deps: TypeScript (Apache-2.0), Vite/React tooling (MIT).
+No dependency with a copyleft license was added to DRIFT's runtime dependencies. Runtime deps: Pi (MIT), playwright-core (Apache-2.0), commander (MIT), picocolors (ISC), typebox (MIT). Dev deps: TypeScript (Apache-2.0), Vite/React tooling (MIT).
 
-## Key lessons per project → ProofHound decisions
+## Key lessons per project → DRIFT decisions
 
 ### ARTEX (Go, Postgres, Next.js, Docker)
 - **Strongest:** immutable/hashed evidence snapshots, versioned bindings, quote-in-body receipt checks, proof-gated goals, negative-control/retest ideas, extensive security hardening and tests, explicit scope/approval gates and budgets.
@@ -55,11 +55,11 @@ No dependency with a copyleft license was added to ProofHound's runtime dependen
 - **Architecture:** minimal agent harness; packages for AI providers (`pi-ai`), agent core (`pi-agent-core`), coding agent/TUI (`pi-coding-agent`), session JSONL persistence, RPC mode over stdin/stdout, extension system with TypeBox tools/events, models.json/custom providers, `--no-builtin-tools`, `--no-extensions -e`, `--agent-dir`, `--session`, system prompt file flags.
 - **Strengths:** clean RPC protocol, strong session/resume/compaction, provider abstraction, easy custom tools via extensions, cross-platform Node implementation, MIT license.
 - **Limitations relevant to security:** no built-in permission/sandbox model (runs with OS user permissions); RPC exposes a `bash` command independent of `--no-builtin-tools`; extensions run trusted code; sessions are plaintext JSONL; no built-in multi-agent orchestration.
-- **How ProofHound uses it:** one Pi RPC subprocess per assessment/verifier/retest run; built-in tools disabled; only the original gateway extension loaded; scrubbed env; per-task agent/session/workspace dirs; system prompt supplied per role; sessions resumed after pause/restart. ProofHound's orchestrator only sends `get_state`, `prompt`, `abort`, `steer`; agents cannot issue RPC commands (no shell/RPC tool exposed). Pi is not given a bash tool; the extension blocks non-gateway tools.
+- **How DRIFT uses it:** one Pi RPC subprocess per assessment/verifier/retest run; built-in tools disabled; only the original gateway extension loaded; scrubbed env; per-task agent/session/workspace dirs; system prompt supplied per role; sessions resumed after pause/restart. DRIFT's orchestrator only sends `get_state`, `prompt`, `abort`, `steer`; agents cannot issue RPC commands (no shell/RPC tool exposed). Pi is not given a bash tool; the extension blocks non-gateway tools.
 
-## Market gap ProofHound targets
+## Market gap DRIFT targets
 
-1. **Trustworthy output:** most tools optimize for finding volume; ProofHound makes independent reproduction with fresh evidence a mandatory, gateway-enforced gate and keeps falsified/potential/inconclusive distinctions explicit.
+1. **Trustworthy output:** most tools optimize for finding volume; DRIFT makes independent reproduction with fresh evidence a mandatory, gateway-enforced gate and keeps falsified/potential/inconclusive distinctions explicit.
 2. **Operational simplicity:** no Docker/Temporal/Postgres requirement; one Node process with SQLite and optional system browser.
 3. **Dual-interface parity:** terminal is primary, dashboard is fully operational, both share the exact same API, DB, event stream and control state.
 4. **Safe autonomy:** scope and approvals enforced outside the model, no shell, encrypted keys, explicit authorization attestation, no external report submission.

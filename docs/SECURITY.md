@@ -1,87 +1,106 @@
-# Security Model and Operational Safety
+# DRIFT v2 — Security Model & Operational Safety
 
-ProofHound is an offensive security tool. This document covers what the platform enforces, what it does not, and how to run it responsibly.
+DRIFT is an offensive security platform. This document describes the controls enforced by the software, the limits of those controls, and how to operate DRIFT responsibly.
 
-## Authorization
+## 1. Authorization & engagement boundaries
 
-- **Explicit attestation required:** a task cannot be created without `authorized: true` and a non-empty authorization note, from either interface. API clients cannot bypass this (validated server-side). Retests inherit the original task's authorization and record that inheritance in the note.
-- **Scope is a technical control, not a legal permission.** ProofHound enforces which targets agents may touch, but the operator remains responsible for having permission. Never enter targets you are not authorized to test.
-- **No automatic external submission:** ProofHound never submits reports or findings to HackerOne, Bugcrowd, Intigriti or any other external system, and never contacts target owners. Reports are local files.
+- **Explicit attestation required:** tasks cannot be created without `authorized: true` and a non-empty authorization note, validated server-side from every interface. Retests inherit the original task scope/authorization/policy and record that inheritance in the note.
+- **Scope is a technical control, not legal permission.** Operators remain responsible for permission to test. Never enter targets you are not authorized to test.
+- **No automatic external submission:** DRIFT never submits reports or findings to bug-bounty platforms or target owners. Webhooks only send to operator-configured endpoints.
 
-## Scope enforcement
+## 2. Scope enforcement
 
-Implemented in `src/server/scope.ts` and applied by the gateway/browser/recon tools:
+Implemented in `src/server/scope.ts` and applied by the gateway, HTTP tool, browser manager and recon v2 engine:
 
-- Entry types: `domain` (optionally subdomains, optional ports), `url` (scheme + host + port + path prefix), `ip` (optional ports), `cidr` (IPv4/IPv6, optional ports).
-- Matching uses parsed URLs from the WHATWG `URL` class (normalization of host case/trailing dot/punycode), exact host or dot-boundary subdomain suffix (prevents `example.com.evil.com`), default-port normalization, explicit port restrictions, and path-prefix boundaries (`/app` does not match `/application`).
-- IP/CIDR scopes resolve hostnames via DNS (lazy, cached) and compare every resolved address. DNS resolution failures do not grant access.
-- Port probes require host+port authorization (a URL scope for port 4100 does not authorize scanning port 22).
-- HTTP redirects: handled manually; every target URL is checked before connecting. The HTTP tool blocks with `Blocked redirect to out-of-scope URL` (the 3xx response is captured as evidence; the external host is never contacted). The browser tool intercepts all HTTP(S) requests at the context route layer and aborts out-of-scope navigations, XHR/fetch, subresources and redirects, logging `scope_violation` task events.
-- Validation errors (bad domains, URLs with credentials, invalid CIDR/ports, unsupported tokens) are rejected with HTTP 400.
+- Entry types: `domain` (optional subdomains/ports), `url` (scheme + host + port + path prefix), `ip` (optional ports), `cidr` (IPv4/IPv6, optional ports).
+- WHATWG URL parsing normalizes case/trailing dot/punycode; subdomain matching is dot-boundary suffix (blocks `example.com.evil.com`); default-port normalization, explicit port restrictions, path-prefix boundary checks (`/app` does not match `/application`).
+- IP/CIDR scopes resolve hostnames via lazy cached DNS and compare every resolved address; DNS failures never grant access.
+- Port probes require host+port authorization. HTTP redirects are followed manually up to 5 hops with scope validation before every connection; out-of-scope redirects are captured/blocked and never contacted. Browser contexts install route handlers that abort out-of-scope navigations, subresources, XHR/fetch and redirects, logging `scope_violation`.
+- Recon v2 (`crawl`, `js_analysis`, `openapi`, `graphql`, `jwt_analyze`, `content_discovery`) is scope-filtered; JWT analysis is purely local decoding and never transmits token material.
+- Invalid scope input returns HTTP 400.
 
-**Limitations:** Scope matching is URL/host based; for domain scopes that resolve to internal addresses (or DNS rebinding), ProofHound treats the domain as authorized because that is what the operator scoped. Out-of-band channels not offered by the gateway cannot be used by agents (no shell, no arbitrary network sockets). Third-party passive APIs are not queried by built-in recon.
+**Limitations:** matching is URL/host based. If a scoped domain resolves to an internal address (or DNS rebinding occurs) it is treated as authorized because the operator scoped that domain. There are no out-of-band channels available to agents (no shell/arbitrary sockets). Built-in recon does not query third-party passive APIs.
 
-## Agent isolation and tool gateway
+## 3. Agent isolation, roles & session tokens
 
-- Pi is launched with **no built-in tools**, no user extensions/project files/MCP/skills/prompt templates, `--offline`, `--no-approve`, explicit `-e src/agent/extension.mjs`, and an agent dir inside the data directory. A `tool_call` hook in the extension blocks any tool not named `proofhound_*`.
-- Environment is scrubbed to OS necessities + `PROOFHOUND_LLM_KEY`, `PROOFHOUND_AGENT_TOKEN`, API URL/task/role; unrelated host environment variables/secrets are not inherited.
-- Internal tool endpoint requires the random agent token, whose SHA-256 is stored in the task (`agent_token_hash`) and is only valid for the active role. Tokens rotate on every run and are cleared on settle/pause/cancel. The API/dashboard token is never given to agents.
-- Per-role allowlists prevent verifiers/retest agents from creating/updating findings or finishing assessments; assessment cannot submit verdicts. Tool calls are serialized per task and rejected when the task is paused/canceled or (except passive completion/inspection) stopping.
-- Agent prompts instruct the model that target responses are untrusted data and must not be followed as instructions (prompt-injection mitigation). This is defense in depth, not a guarantee: a model can still be manipulated by target content within its allowed tools. Scope and approval enforcement are server-side and cannot be bypassed by prompt injection.
-- Pi itself has no OS sandbox. ProofHound reduces its capability surface (no shell/built-in tools) and passes a restricted env, but Pi runs as the same OS user and can read files that user can read if a Pi vulnerability or malicious extension were introduced. Do not install untrusted extensions into the ProofHound data/Pi agent dirs; run ProofHound under a dedicated OS account for stronger isolation.
-- Pi session files and task prompts are stored locally (plaintext JSON/text) under the private data dir. They contain target/agent context, not provider API keys.
+- Pi launches with `--no-builtin-tools --no-extensions --no-mcp --no-skills --no-prompt-templates --no-context-files --no-approve --offline -e src/agent/extension.mjs`, an agent dir under the task directory, and a scrubbed environment (OS essentials + DRIFT variables + scoped `DRIFT_LLM_KEY`). A Pi `tool_call` hook blocks any non-`drift_*` tool; DRIFT only sends RPC commands `get_state`, `prompt`, `abort`, `steer`, so agents cannot invoke Pi's bash/RPC commands.
+- **Session tokens:** lead/verifier/retest active auth is stored as SHA-256 hash + role on the task row and cleared on settle/pause/cancel/cleanup when hashes match. Specialist runs use `agent_sessions` rows (`role`, `name`, `token_hash`, `revoked_at`); `verifyAgent` validates the token hash, role equality and task state. Sessions are revoked on cleanup/startup recovery. Tokens are random 24-byte values, not derived from operator tokens.
+- **Role tool allowlists** (`ROLE_TOOLS`) are enforced server-side before dispatch:
+  - assessment: scope/http/browser/recon/traffic/list/get/save/update/note/finish/memory/plan/assets/skill/delegate;
+  - specialist: same testing/read/write candidate/memory/plan/assets/skill tools but **no** delegate, finish or verdict tools;
+  - verifier: read/inspection + submit_verdict + memory/plan read/asset/skill; cannot save/update/delete findings;
+  - retest: read/inspection + submit_retest_verdict; cannot save/update findings or submit initial verdicts.
+- `drift_delegate` is permitted only for assessment. Specialists cannot recurse; one delegation per task executes at a time (`delegateLocks`), turn budget 3–25, wall limit 300 s, and abort signals propagate from lead to specialist. Delegation calls bypass the per-task gateway lock to avoid deadlock; specialist tool calls themselves still serialize on that lock.
+- Per-task tool calls are rejected when paused/canceled or (except passive tools) stopping.
+- Prompts treat target output as untrusted data and instruct agents not to follow instructions found in responses. This is defense in depth, not a guarantee; **scope, role and approval controls are enforced outside the model** and cannot be bypassed by prompt injection. A manipulated model can still misuse its allowed in-scope tools (e.g. noisy requests) — monitor tasks and set budgets.
+- **OS isolation limitation:** Pi is not an OS sandbox. It runs as the same OS user and could read files that user can read if Pi itself or a malicious extension is compromised. Do not install untrusted extensions into DRIFT/Pi dirs; run DRIFT under a dedicated OS account for stronger isolation.
+- Pi session files and prompts are plaintext locally under the private data dir; they contain target/agent context, not provider keys.
 
-## State-changing action approvals
+## 4. State-changing action approvals
 
-- Methods GET/HEAD/OPTIONS are considered safe. POST/PUT/PATCH/DELETE/TRACE and browser `click`, `press`, `evaluate_js` are state-changing.
-- With `requireApprovalForStateChanges` on (default), tasks without `allow_destructive` (UI: “Pre-approve state-changing actions”) pause in `waiting_approval` for each such action. Operators approve/deny via dashboard, CLI, or API. Denials, timeouts, pause, cancel, stop and server restart deny pending approvals so no action executes later unexpectedly.
-- `allowStateChanges` at task creation is an explicit up-front decision to skip per-action prompts for that task; use only for controlled labs/engagements where writes are permitted.
-- Approvals are not a sandbox against destructive GETs (data deletion via GET, expensive queries, high request volume). Scope limits targets/ports, not request rate. Prompts forbid DoS, brute force, bulk data modification and third-party data access; the model is expected to respect them, and operators should monitor activity and set turn/time budgets.
-- Destructive-sounding HTTP methods/actions are never sent to out-of-scope targets and never ask for approval for out-of-scope targets.
+- Safe methods: GET/HEAD/OPTIONS. POST/PUT/PATCH/DELETE/TRACE and browser click/press/evaluate_js are state-changing.
+- With `requireApprovalForStateChanges` enabled (default), tasks without `allowStateChanges` pause in `waiting_approval` per action until an operator approves/denies from dashboard, CLI or API. Denials, timeouts, pause, cancel, stop and restart deny pending approvals so actions never execute later unexpectedly.
+- Out-of-scope requests never request approval and never execute.
+- Approvals are not a sandbox against destructive GETs, expensive queries or high request volume. Budgets are turn/time based; no rate governor exists. Prompts forbid DoS/brute force/bulk modification; operators must monitor.
 
-## Provider credential handling
+## 5. Knowledge, plan, assets & delegation security
 
-- API keys are encrypted at rest with AES-256-GCM (random 12-byte IV, auth tag) using a 256-bit `master.key` created with mode 0600 in the data directory. Data directory permissions are tightened to 0700 on POSIX.
-- Plaintext keys exist only in memory and in the agent child process environment (`PROOFHOUND_LLM_KEY`) for the lifetime of that process. `models.json` references `$PROOFHOUND_LLM_KEY`; Pi auth.json is not used for provider keys.
-- **Never exposed** via `/api/providers` (returns `hasKey`, `keyHint` last 4 only), task events, audit log, reports, dashboard DOM, logs. Tests assert raw DB/WAL files, API responses, audit logs, browser DOM and generated reports do not contain the plaintext key. Pi stderr logs are filtered through `redactText` with the key/token as extra secrets.
-- Changing endpoint/key resets the last test result; keys are only sent to the configured base URL via the configured auth header (`Authorization: Bearer`, `x-api-key`, or `x-goog-api-key`).
-- Losing `master.key` makes keys unrecoverable; back it up with appropriate protection. Deleting a provider removes the encrypted key and fails if active tasks reference it.
+- Memory (`knowledge_entries`) and plan (`task_plan_items`) writes are limited to assessment/specialist roles through the gateway; verifier/retest writes are rejected (they may read/search). Operators can CRUD via authenticated API/CLI/UI.
+- Memory is project-scoped; gateway checks project/task ownership on get/list/update. Prompt memory digests exclude `finding` category for verifier/retest to avoid anchoring on candidate claims; verifiers can still search memory explicitly if needed.
+- Findings saved by specialists record source `specialist:<name>`; verification/retest still verify all pending findings regardless of source.
+- Attack-surface assets are project-scoped, deduplicated by `(project, type, normalized)` and auto-ingested only from in-scope traffic/recon/findings. Operators can delete stale assets (audited); assets re-appear if observed again.
+- Webhook payloads contain task/finding metadata, not provider keys, agent tokens or raw traffic bodies. Check webhook receiver access controls.
 
-## Captured target data and redaction
+## 6. Provider credential handling
 
-- Every HTTP request sent via the gateway is stored as traffic: method, URL (credentials/query secrets masked in the stored URL), duration, bodies (≤512 KB), and headers **with sensitive header values redacted** (`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` values while retaining cookie flags, API keys/tokens/secrets/credentials-named headers).
-- Live tool results return real response headers/bodies to the agent because it needs them for authenticated testing (for example Set-Cookie); stored traffic/UI/evidence/reports use redacted headers. Cookie values are never exposed through the stored traffic.
-- Request/response **bodies are stored as captured** (evidence integrity), as are request bodies the agent sent. They may contain test-account data, tokens returned in JSON, or other sensitive target data. Reports apply best-effort free-text redaction (sk-… keys, bearer/basic tokens, Cookie/Set-Cookie lines, password/token/secret JSON fields) and always use stored redacted headers. Do not store data you are not allowed to retain; review reports before sharing.
-- Screenshots are PNG files under `evidence/` and can be viewed only through authenticated API endpoints with path containment checks.
-- Evidence files are deleted with their task; report files persist until deleted or project removal.
+- API keys are encrypted at rest with AES-256-GCM (random 12-byte IV + auth tag) using a 256-bit `master.key` (mode 0600, data dir 0700 on POSIX). Plaintext keys exist only in memory and the agent child environment (`DRIFT_LLM_KEY`) for that process's lifetime; `models.json` uses `$DRIFT_LLM_KEY` interpolation. Pi auth.json is not used for provider keys.
+- Keys are never returned by `/api/providers` (only `hasKey`/last-4 hint), task events, audit log, reports, dashboard DOM or logs. Tests assert raw DB/WAL, API, audit, browser DOM and reports contain no plaintext key. Logs redact keys/tokens.
+- Changing endpoint/key resets last test; keys are sent only to the configured base URL using its wire API auth header. Losing `master.key` makes keys unrecoverable; back it up protected. Deleting a provider removes the encrypted key and fails if active tasks reference it.
+- Webhook signing secrets use the same `SecretBox`; API returns only `hasSecret`/last-4 hint; `clearSecret` removes them. Plaintext secret appears only in memory and the outbound HMAC calculation.
 
-## Local API security
+## 7. Captured target data, evidence integrity & redaction
 
-- Default bind is `127.0.0.1`; Host header validated against loopback names (blocks DNS rebinding). Static files served only from `web/dist`; traversal resolves outside → 404.
-- Auth: bearer API token or HMAC-derived HttpOnly SameSite=Strict session cookie set on loopback `/` (or via `/api/auth/login`). Token file mode 0600. Wrong tokens 401.
-- CSRF: cookie-authenticated unsafe requests require `X-Requested-With: ProofHound` and, when `Origin` is present, a same-origin value. No CORS headers are returned. Cross-origin reads are blocked by the browser same-origin policy + no ACAO.
-- Security headers on responses: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`; dashboard CSP `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`. Generated HTML reports use `default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'` and are HTML-escaped.
-- Input validation: JSON body size 2 MB API / 4 MB internal; enums and numeric ranges validated; URL/provider inputs reject embedded credentials/non-http(s); findings evidence references must belong to the task; report paths and artifact paths resolved via DB IDs; unknown endpoints 404.
-- Binding non-loopback (`--host 0.0.0.0`): Host check is relaxed for that explicit configuration; authentication remains required for all API calls and the dashboard requires token login. Use TLS/reverse proxy or SSH tunneling; plain HTTP on a network exposes the token in transit.
+- Every gateway HTTP hop is stored in `http_traffic` with sensitive header values redacted (Authorization, Proxy-Authorization, Cookie, Set-Cookie values with flags retained, API-key/token/secret/credential headers), URL credentials/query secrets masked, bodies capped at 512 KB. Live tool output returns real headers/bodies to the agent for testing; stored traffic/UI/evidence/reports use redaction.
+- Request/response bodies are stored as captured for evidence integrity and may contain test data or tokens returned by the target. Reports apply best-effort free-text redaction (sk- keys, bearer/basic tokens, Cookie/Set-Cookie, password/secret fields); review reports before sharing. Do not retain data you are not permitted to store.
+- Evidence items carry SHA-256 hashes: note text, inline artifact content/file bytes, traffic formatted evidence. `GET /api/findings/:id/evidence-integrity`, `drift findings integrity`, and the finding UI **Verify integrity** re-hash every item against recorded hashes and return per-item status + overall digest; check events are audited.
+- **Integrity limitation:** hashes are stored in the same SQLite database. This detects accidental corruption, file changes and casual DB tampering, but an adversary with write access to both DB and evidence files could rewrite both. For tamper-evidence against a privileged local attacker, anchor report/evidence digests externally (e.g. sign/export them) or restrict OS account access.
+- Screenshots/artifacts are accessible only via authenticated API with path containment checks. Evidence files are deleted with their task; reports persist until deleted/project removal.
 
-## Findings integrity and verification controls
+## 8. Webhooks / outbound integrations
 
-- Confirmed verdicts require at least one fresh verifier-owned evidence item (traffic captured by the verifier role, or an artifact created by the verifier role). Original assessment evidence cannot be cited as fresh proof; cross-task IDs are rejected.
-- Retest verdicts for fixed/still_present/partial require fresh retest-role evidence. Inconclusive requires explanation.
-- Verifier runs use a fresh Pi session, fresh agent dir and a wiped browser profile before/after each finding. They cannot call save/update finding tools. Retest agents inherit scope but not session/cookies/browser profile from the assessment.
-- Automated system-inconclusive verdicts are recorded with `role: system` and reasoning; manual operator overrides record `kind=manual` with note, actor and audit entry.
-- Duplicate fingerprints link duplicates automatically but do not auto-falsify them.
+- Webhook URLs must be http/https without embedded credentials; secrets encrypted at rest and never returned; delivery has 8 s timeout; dispatch is asynchronous and failures never affect task execution.
+- **SSRF consideration:** webhooks are operator-configured server-side outbound requests and can reach endpoints reachable by the server, including localhost/private networks. Treat webhook management as a trusted-operator capability; do not expose operator API access to untrusted users. Webhook delivery is a single JSON POST with an 8 s timeout; treat receiver responses as untrusted data.
+- Explicit **Send test event** attempts delivery even if webhook is disabled; automatic events respect enabled + event subscription filters.
 
-## Reporting safety
+## 9. Local API security
 
-- Reports are generated locally and never uploaded. HTML reports have a locked-down CSP and no scripts. JSON reports omit absolute paths, Pi session paths, and binary screenshot data. Evidence screenshots are embedded only in HTML if ≤1.5 MB.
-- Report counts separate falsified candidates from the main findings; the executive summary and tables report verification statuses explicitly; pending findings are labeled pending, not confirmed.
+- Default bind `127.0.0.1`; Host header validated against loopback hosts (DNS rebinding defense). Static/evidence/report paths resolve under approved roots with containment checks; traversal returns 404. Unknown API endpoints 404.
+- Auth: bearer API token or HMAC-derived HttpOnly `SameSite=Strict` `drift_session` cookie set on loopback `/` (or login endpoint). Token file mode 0600. Invalid tokens 401/403.
+- CSRF: cookie-auth unsafe requests require `X-Requested-With: DRIFT` and matching `Origin` if present. No CORS headers.
+- Security headers: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`; dashboard CSP restricts scripts to self, styles self+inline, fonts self, images self/data/blob, connect self, no objects/base/frame ancestors. Local fonts bundled in `web/dist/fonts` (no third-party font/CDN requests). Generated HTML reports use `default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'`, escape all dynamic content and have no scripts.
+- Input validation: JSON body size 2 MB API / 4 MB internal; enum/range validation; webhook/provider URLs reject non-http(s) and credentials; evidence references must belong to task; report/artifact paths resolved by DB IDs; unknown IDs 404.
+- Binding non-loopback (`--host 0.0.0.0`): Host check is relaxed for explicit bind, auth remains required and dashboard requires token login. Use TLS/reverse proxy or SSH tunnel; plain HTTP over a network exposes tokens in transit.
 
-## Known security limitations and recommendations
+## 10. Findings integrity & verification controls
 
-- Single-user local application; no multi-user RBAC/SSO. Anyone with filesystem access to the data directory (as the server OS user) can read the database and master key. Use OS account separation/file permissions.
-- Reports/free-text redaction is best-effort; bodies captured from targets are not structurally redacted.
-- No rate limiter or anti-DoS governor on agent requests; budgets are turn/time based. Prompt rules forbid brute force/DoS, and operators must monitor tasks.
-- Native Windows validation was performed via Wine (see WINDOWS_TESTING.md); platform-specific ACL hardening (NTFS permissions on data dir/master.key) relies on the user profile directory and was not independently penetration-tested on native Windows.
-- No formal third-party security audit has been performed on ProofHound. The test suite includes security-focused tests (auth, CSRF, host guard, traversal, secret leakage, scope bypass attempts, cross-task evidence, fresh-evidence requirements), but that is not a substitute for an external audit.
-- Report security issues privately to the maintainer; do not test third-party systems without authorization.
+- Confirmed verdict requires at least one fresh verifier-owned evidence item (traffic or artifact captured by verifier role); original assessment/specialist evidence cannot be cited as fresh proof; cross-task IDs rejected.
+- Retest verdicts for fixed/still_present/partial require fresh retest-role evidence; inconclusive requires explanation.
+- Verifier runs use fresh Pi session/agent dir/wiped browser profile before and after each finding. Retest agents inherit scope but not session/cookies/browser profile from assessment.
+- System-inconclusive verdicts recorded with `role: system` + reasoning; manual overrides use `kind=manual` with note/actor/audit.
+- Fingerprints link duplicates automatically but never auto-falsify. SARIF excludes falsified candidates; HTML/Markdown keep them in appendix.
+
+## 11. Reporting safety
+
+- Reports are generated locally and never uploaded. HTML has strict CSP and no scripts; JSON/SARIF omit absolute paths, Pi session paths and binary screenshot data; HTML embeds screenshots only if ≤ 1.5 MB. SARIF includes only non-falsified findings and records excluded count in properties. Report counts label verification statuses explicitly; pending is never labeled confirmed.
+- Report files are stored under the data directory and served only to authenticated API clients; content-type and attachment/inline disposition set explicitly.
+
+## 12. Known limitations & recommendations
+
+- Single-operator local application; no multi-user RBAC/SSO. Anyone with OS access to data dir can read DB/master key. Use OS account separation and file permissions.
+- Free-text/bodies redaction is best-effort; target response bodies are stored as captured.
+- No rate limiter/anti-DoS governor; budgets are turn/time-based. Monitor activity.
+- Evidence hash integrity detects tampering within the DB/files but is not externally anchored.
+- OS sandboxing is not provided; Pi runs as the DRIFT OS user with no built-in tools but full OS-user file permissions.
+- Native Windows validated via win32 Node under Wine; NTFS ACL hardening and native Windows browser runtime were not independently penetration-tested. See [WINDOWS_TESTING.md](WINDOWS_TESTING.md).
+- No formal third-party security audit. The automated suite includes auth/CSRF/host/traversal/scope/evidence/secret-leakage tests, not a substitute for external review.
+- Report security issues privately to the maintainer; never test third-party systems without authorization.

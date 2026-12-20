@@ -1,0 +1,103 @@
+# DRIFT v2 — Feature Comparison & Capability Map
+
+This document records how DRIFT v2 combines genuine capabilities identified during source-level study of ARTEX, Strix, Shannon, PentAGI, CAI and Pi, and where it deliberately improves on them. It is a product-capability comparison, not a benchmark. Status assessments reflect the public repositories as studied on 2026-12-20; see [docs/research/](research/) and [RESEARCH_SUMMARY.md](RESEARCH_SUMMARY.md) for file-cited analysis.
+
+**Clean-room statement:** DRIFT is an original TypeScript implementation. No source code from ARTEX, Strix, Shannon, PentAGI or CAI was copied, adapted or vendored. Pi (`@earendil-works/pi-coding-agent`, MIT) is used unmodified as a runtime dependency; DRIFT's gateway extension, prompts, orchestrator, tools, data model, API, CLI and dashboard are original.
+
+## 1. Capability matrix
+
+Legend: **●** first-class / strong; **◐** partial or adjacent; **○** not a primary capability; **—** not applicable.
+
+| Dimension | DRIFT v2 | ARTEX | Strix | Shannon | PentAGI | CAI | Pi |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Primary identity | Multi-agent pentest & bug-hunting platform with independent verification | Evidence-centric pentest platform | Autonomous AI hacker / multi-agent graph | Autonomous pentest workflow for web apps/APIs | Autonomous pentest AI system | Cybersecurity AI framework | Minimal agent harness / coding agent |
+| Orchestration model | Lead + on-demand specialists + mandatory verifier + retest sessions | Role/specialist agents with proof gates | Multi-agent graph | Fixed 5-phase temporal workflow | Agent teams / flow tasks | Configurable single/multi agents | Single agent + RPC/session primitives |
+| Specialist delegation | Lead calls `drift_delegate`; 6 scoped presets; serialized per task; cannot recurse | ◐ Role agents | ● Agent graph | ○ Fixed pipeline roles | ● Specialist/team agents | ◐ Agent configs | ○ No built-in orchestration |
+| Lead engagement plan | ● Task plan table + `drift_plan` + dashboard Plan tab + CLI `plan` | ◐ Goals/proof gating | ◐ Coverage ledger | ◐ Phase pipeline | ◐ Task flows | ○ | ○ |
+| Durable project memory | ● Cross-task knowledge per project, upsert keys, prompt digest, verifier excludes finding claims | ◐ Evidence/context store | ◐ Coverage/output storage | ◐ Artifacts between phases | ● Knowledge graph / memory | ◐ Agent memory patterns | ◐ Session JSONL persistence |
+| Attack-surface graph | ● Auto-ingested 7 asset types (domain, IP, endpoint, parameter, service, technology, certificate) from traffic/recon/findings | ◐ Evidence records | ◐ Output/coverage store | ◐ Recon outputs | ○ Research/memory | ◐ Tool outputs | ○ |
+| Scope enforcement | ● Server-side engine on every HTTP, redirect, browser request/subresource, DNS, port and recon action | ● Egress proxy / scope gates | ◐ Sandbox/tool restrictions | ◐ Scope config | ◐ Limited documented scope controls | ◐ Optional guardrails | ○ Harness has none |
+| Authorization attestation | ● Mandatory server-side on task creation; retests record inheritance | ◐ Policy gates | ○ | ◐ Engagement config | ○ | ○ | — |
+| State-changing action approvals | ● Per-action pause + dashboard/CLI/API approve or deny; pre-approve option; timeout denial | ● Approval gates | ◐ Budget/approval controls | ○ | ○ | ◐ Guardrails optional | ○ |
+| No-shell agent sandbox | ● Pi built-in tools disabled; only `drift_*` extension tools; scrubbed env | ◐ Container isolation | ◐ Container/sandbox tooling | ◐ Sandboxed tools | ◐ Docker tool sandbox | ○ Host shell tooling | ○ RPC exposes bash command |
+| Independent verification | ● Mandatory fresh Pi session + fresh browser profile + gateway-enforced fresh verifier evidence | ◐ Proof-gated goals; model-attested | ◐ Agent-attested findings | ◐ "No exploit, no report" within workflow context | ◐ Model/agent-attested | ◐ Agent-attested | — |
+| Verdict semantics | ● Confirmed / potential / inconclusive / falsified; falsified kept in appendix | ◐ Proof goals | ◐ Validation stages | ◐ Exploit gate | ○ | ○ | — |
+| Retest loop | ● Retest tasks inherit scope; fresh evidence; numbered attempts; comparison; history in reports | ◐ Retest ideas | ◐ Partial | ○ | ○ | ○ | — |
+| Evidence integrity | ● SHA-256 on evidence items; on-demand verifier checks traffic/artifacts/notes against recorded hashes | ● Strong hashed/immutable evidence snapshots | ◐ Artifact storage | ◐ Report artifacts | ◐ Partial | ◐ Partial | — |
+| Duplicate detection | ● Normalized fingerprint + similar candidates; link/unlink; never auto-falsifies | ○ | ● Report dedupe | ◐ Partial | ○ | ○ | — |
+| HTTP capture & traffic viewer | ● Redacted stored traffic, live tool output, cookie jars, replayable evidence, traffic drawer | ● Evidence captures | ◐ Tool output | ◐ Partial | ◐ Tool logs | ◐ Partial | ○ |
+| Browser automation | ● Playwright-core persistent contexts, scope-filtered routes, snapshots/forms/screenshots, approval-gated click/JS | ◐ External browser tools | ● Container browser tools | ○ | ● Docker browser tools | ◐ Tool integrations | ◐ Optional tools |
+| Recon toolkit | ● Built-in DNS/TLS/ports/subdomains/fingerprint/robots/CORS/headers/methods/sensitive paths + crawl/JS/OpenAPI/GraphQL/JWT/content discovery | ● Broad recon | ● Broad recon tools | ◐ Recon pipeline | ● 20+ pentest tools | ● Broad taxonomy | ○ |
+| Skills / playbooks | ● 8 built-in playbooks, `drift_skill` loader, role tags, UI reader, CLI `skills show` | ◐ Prompt/goal library | ● Skills library | ◐ Methodology prompts | ◐ Prompt templates | ◐ Agent configs | ◐ User skills (disabled in DRIFT) |
+| Prompt-injection posture | ● Target output treated as untrusted in all prompts; scope/approval enforced outside model | ◐ Hardening | ◐ Partial | ◐ Partial | ◐ Partial | ◐ Guardrail tests | ○ |
+| Provider breadth | ● TokenRouter first-class + OpenAI-compatible / OpenAI / Anthropic / Gemini / OpenRouter; per-role/per-task model selection | ● Multi-provider | ● LiteLLM-style | ◐ Claude-centric | ● Multi-provider | ● Multi-provider | ● Multiple APIs |
+| TokenRouter support | ● Seeded provider, official base URL, key test, live model refresh, admin UI/CLI | ○ | ○ | ○ | ○ | ○ | ○ (generic) |
+| Credential protection | ● AES-256-GCM at rest, key last-4 hint, env-only to child process, redaction across logs/traffic/reports | ◐ Secrets handling | ◐ Env/config | ◐ Env/config | ◐ Env/config | ◐ Env/config | ◐ Provider auth store |
+| Reports | ● Markdown, printable HTML with strict CSP, JSON, SARIF 2.1.0; task or project rollup; redaction | ● Reports | ● Report + SARIF | ● Deterministic reports | ● Reports | ◐ Reports | ○ |
+| Webhooks / notifications | ● HMAC-SHA256 signed outbound webhooks, encrypted secret, delivery status, UI/CLI CRUD | ○ | ◐ Notifications | ◐ Delivery UX | ◐ Integrations | ◐ API integrations | ○ |
+| System health diagnostics | ● DB integrity, harness/extension, browser, providers, webhooks, storage, memory, recent errors | ◐ Health/ops | ○ | ○ | ◐ Monitoring | ○ | ○ |
+| Terminal interface | ● Full CLI covering every operation + JSON + interactive REPL + watch/streaming | ◐ CLI | ◐ CLI/TUI | ● CLI/launcher | ◐ CLI | ● TUI/REPL/API | ● CLI/TUI |
+| Dashboard / GUI | ● Carbon & Signal premium dark UI, 19 routes, command palette, SSE live updates, responsive, keyboard accessible | ● Next.js web UI | ● Web UI + offline viewer | ● Launcher/report UX | ● Web UI/GraphQL | ◐ TUI | ● Terminal TUI |
+| Terminal ↔ GUI parity | ● One REST API/SQLite/SSE stream; all controls available in both | ◐ Web-centric | ◐ Different surfaces | ◐ CLI-first | ◐ Web-centric | ◐ Interface-dependent | — |
+| Workflow durability | ● SQLite checkpoints + persisted Pi session + pause/resume + restart recovery | ● Postgres durable | ◐ Run storage | ● Temporal durable workflow | ● DB-backed | ◐ Partial | ◐ Session files |
+| Deployment footprint | ● Single Node process + built-in SQLite; no Docker/DB server | ○ Go + Postgres + Next.js + Docker | ○ Python + containers | ○ TS + Temporal + Docker | ○ Go + Postgres + Docker | ○ Python + host tools | ● Node package |
+| Cross-platform | ● Linux + Windows (win32 Node validation) + macOS paths | ◐ Docker/Linux | ◐ Docker/Linux | ◐ Docker | ◐ Docker | ◐ Linux | ● Node/POSIX/Windows |
+| License | Apache-2.0 | AGPL-3.0 root (+ conflicting web MIT) | Apache-2.0 | AGPL-3.0-only | MIT core + EULA/AGPL exceptions | Split MIT + research-only | MIT |
+
+## 2. What DRIFT adopted from each line of work
+
+### ARTEX — evidence, gates and proof discipline
+- **Adopted ideas:** evidence-bound findings, immutable/hashed evidence references, explicit scope and approval gates, budget controls, retest loops, audit trails, operator-facing task/settings parity.
+- **DRIFT v2 implementation:** every evidence item stores a SHA-256 hash; `drift_save_finding` rejects missing/foreign evidence; `findings integrity`, UI **Verify integrity** and CLI re-hash traffic/artifacts/notes; approval queue + audit log + turn/time budgets; budget/stop/pause checkpoints; webhook notifications.
+- **Improvement:** single Node process + SQLite instead of a multi-service stack; verification is an independent execution rather than a model-attested proof gate; falsified candidates are exposed rather than hidden.
+
+### Strix — multi-agent graph, skills, dedupe and SARIF
+- **Adopted ideas:** role-based multi-agent workstreams, skills/playbook library, coverage ledger, output storage, dedupe, structured/SARIF reporting, live activity streaming, turn budgets and tests.
+- **DRIFT v2 implementation:** lead → specialist delegation with six presets and role-scoped tool allowlists; engagement plan (`task_plan_items`) with operator curation; 8 built-in playbooks loaded through `drift_skill`; fingerprint dedupe + similar candidates; SARIF 2.1.0 report; live SSE activity; Playwright dashboard E2E and extensive regression tests.
+- **Improvement:** agents never get a shell; every specialist shares the same hard scope/approval gateway; independent verification is mandatory and fresh-evidence-bound; terminal and dashboard share one control plane.
+
+### Shannon — deterministic reporting and "no exploit, no report"
+- **Adopted ideas:** strict verdict semantics requiring reproduction, deterministic report finalization from persisted state, clear CLI/launcher UX, source-aware reporting.
+- **DRIFT v2 implementation:** confirmed verdicts require fresh verifier-owned traffic/artifacts; falsified excluded from SARIF and separated in report appendices; deterministic report generation from stored state; reports include verification reasoning, evidence IDs and retest comparisons.
+- **Improvement:** no Temporal/Docker dependency; durable state via SQLite + persisted Pi sessions + checkpoints + crash recovery; independent verifier rather than same-workflow attestation; arbitrary web/API vulnerability categories.
+
+### PentAGI — specialist teams, tool breadth, memory
+- **Adopted ideas:** specialized agent teams, broad tool taxonomy, long-term memory/knowledge, task phases, monitoring, provider breadth and prompt engineering.
+- **DRIFT v2 implementation:** six specialist presets with focused playbooks; recon v2 (crawl, JS analysis, OpenAPI, GraphQL, JWT, content discovery) alongside HTTP/browser/DNS/TLS/port/fingerprint tools; project knowledge memory; phases and plan; live monitoring; TokenRouter first-class + multi-provider support; per-role prompts.
+- **Improvement:** authorization-first scope engine, per-action approvals, encrypted keys passed only via scrubbed child env, no inbound tool server surface for agents beyond the authenticated gateway, fresh-evidence verification, zero external services.
+
+### CAI — modular tools and security test discipline
+- **Adopted ideas:** modular tool/agent configuration, tool allowlists, guardrail/refusal thinking, SSRF-aware fetching patterns, TUI/REPL/API ergonomics.
+- **DRIFT v2 implementation:** explicit role tool matrices in gateway + catalog, scope-filtered HTTP/browser/recon, approval gates for state changes, redaction, security-focused API/gateway tests (auth, CSRF, host guard, traversal, scope bypass, secret leakage).
+- **Improvement:** no default host shell; default-deny scope; fresh-evidence verifier; commercially clean Apache-2.0 implementation.
+
+### Pi — first-class agent harness
+- **Adopted as runtime dependency:** Pi's RPC protocol, persistent JSONL session/resume, model catalog integration, custom `models.json`, extension system with TypeBox tools, and `--no-builtin-tools` launch controls.
+- **DRIFT v2 usage:** one Pi RPC subprocess per lead/specialist/verifier/retest run; sessions resumed after pause/restart for assessment/retest; verifier and retest always fresh; only `drift_*` extension tools exposed; environment scrubbed; system prompts injected per role with scope, memory digest, plan summary and playbook names; orchestrator sends only `get_state`, `prompt`, `abort`, `steer`; all network actions go through the gateway extension.
+- **Hardening beyond Pi defaults:** built-in tools disabled, non-`drift_*` tool hook blocks escape attempts, no agent access to RPC commands, per-role session tokens stored hashed, per-task tool lock, scope/approval enforced server-side, key only via `$DRIFT_LLM_KEY` interpolation.
+
+## 3. Genuine v2 capability additions beyond the v1 baseline
+
+| Area | Added in v2 |
+| --- | --- |
+| Multi-agent | Specialist delegation (`drift_delegate`), `agent_sessions` hashed session tokens, lead/specialist prompts, delegation events/checkpoints/turn budgets, abort-on-specialist cancellation, structured specialist result summaries |
+| Memory | `knowledge_entries` repo/service, `drift_memory` read/write tool, project memory API/CLI/UI CRUD, memory digest injection into prompts (finding claims excluded for verifier/retest), auto-upsert of verified findings and retests |
+| Attack surface | `assets` table/repo/API/UI/CLI, automatic ingestion from targets, HTTP traffic, findings and recon v2 actions, summary counts, `drift_assets` tool |
+| Planning | `task_plan_items` table/repo/API/CLI/UI tab, `drift_plan` tool, plan summary in prompts, operator CRUD and progress counts |
+| Recon v2 | `crawl`, `js_analysis`, `openapi` (JSON/YAML), `graphql`, `jwt_analyze`, `content_discovery` with asset ingestion and redacted secret findings |
+| Playbooks & catalog | `skills/` markdown library, role/tool/specialist catalog API, CLI `agents/tools/skills`, dashboard Tools & skills page with reader and external binary detection |
+| Evidence integrity | SHA-256 verification endpoint (`GET /api/findings/:id/evidence-integrity`), CLI command, dashboard control |
+| Reporting | SARIF 2.1.0 renderer, format support through API/CLI/UI, automatic four-format report generation, DRIFT editorial HTML report styling |
+| Integrations | Webhook table/repo, encrypted signing secrets, HMAC-SHA256 delivery, event mapping, delivery status, test endpoint, API/CLI/UI management |
+| Health | Detailed `/api/system/health` diagnostics, CLI `system health`, dashboard System health page |
+| UX | Full Carbon & Signal redesign, local Space Grotesk + JetBrains Mono fonts, command palette (`⌘K`), responsive navigation, new pages/tabs, accessible focus/keyboard interactions, regenerated screenshots |
+| Testing | v2 capability suite, multi-agent delegation E2E, evidence tamper detection, SARIF validation, webhook receiver/HMAC test, CLI v2 coverage, dashboard v2 E2E |
+
+## 4. Deliberate non-goals / trade-offs
+
+- **No host shell or arbitrary binaries for agents.** DRIFT's built-in gateway tools cover HTTP, browser, recon and reasoning; optional binaries (`nmap`, `nuclei`, `subfinder`, `ffuf`) are only detected and listed, never invoked by agents.
+- **No multi-user RBAC/SSO.** DRIFT is a single-operator local-first tool; anyone with access to the OS account and data directory has control.
+- **No anti-DoS rate governor.** Turn/time budgets and prompt rules discourage abusive volume; operators must scope and monitor engagements.
+- **No external report submission.** Reports and webhooks are local/operator-configured; DRIFT never contacts bug-bounty platforms.
+- **No native Windows GUI validation in this environment.** Windows runtime was validated via win32 Node under Wine; native CI workflow is provided in [docs/ci-example.yml](ci-example.yml).
+- **Reference statuses are comparative, not certification.** Other projects evolve quickly; verify current upstream capabilities before making procurement decisions.

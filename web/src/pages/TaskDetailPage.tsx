@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { del, errorMessage, get, post } from '../api';
-import type { Approval, Finding, HttpTraffic, Report, Retest, Task, TaskArtifact, TaskEvent, TaskStatus } from '../../../src/shared/types';
+import { del, errorMessage, get, patch, post } from '../api';
+import type { Approval, Finding, HttpTraffic, PlanItem, Report, Retest, Task, TaskArtifact, TaskEvent, TaskStatus } from '../../../src/shared/types';
 import { Link, navigate } from '../router';
 import { Icon } from '../components/Icon';
 import { ConfirmDialog, EmptyState, ErrorBanner, InfoBanner, KindBadge, LoadingBlock, MethodBadge, ProgressBar, RetestBadge, SeverityBadge, StatusBadge, VerificationBadge } from '../components/ui';
@@ -8,7 +8,7 @@ import { useLiveState, useToast } from '../live';
 import { bytes, clock, fmtDate, formatDuration, timeAgo, titleCase, truncate, tryPrettyJson } from '../format';
 
 interface Checkpoint { id: number; kind: string; state: Record<string, unknown>; createdAt: string }
-interface TaskDetail extends Task { checkpoints?: Checkpoint[]; artifacts?: TaskArtifact[]; trafficCount?: number }
+interface TaskDetail extends Task { checkpoints?: Checkpoint[]; artifacts?: TaskArtifact[]; trafficCount?: number; plan?: PlanItem[]; planCounts?: { total: number; pending: number; inProgress: number; done: number; skipped: number } }
 interface TrafficSummary { id: string; taskId: string; role: string; method: string; url: string; status: number | null; durationMs: number; error: string | null; ts: string; hasRequestBody: boolean; hasResponseBody: boolean; responseTruncated: boolean }
 
 const TERMINAL: TaskStatus[] = ['completed', 'failed', 'canceled', 'stopped'];
@@ -35,6 +35,10 @@ function eventIcon(ev: TaskEvent): string {
   if (ev.type === 'finding_created') return '★';
   if (ev.type === 'approval_requested') return '⚑';
   if (ev.type === 'scope_violation') return '⛔';
+  if (ev.type === 'delegation_started') return '⇉';
+  if (ev.type === 'delegation_completed') return '⇇';
+  if (ev.type === 'specialist_started') return '◈';
+  if (ev.type === 'plan_updated') return '☰';
   return EVENT_ICONS[ev.level] ?? '•';
 }
 
@@ -110,6 +114,9 @@ export function TaskDetailPage({ id }: { id: string }) {
   const [findings, setFindings] = useState<Finding[]>([]);
   const [traffic, setTraffic] = useState<TrafficSummary[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
+  const [planTitle, setPlanTitle] = useState('');
+  const [planPhase, setPlanPhase] = useState('testing');
+  const [planPriority, setPlanPriority] = useState('2');
   const [retest, setRetest] = useState<Retest | null>(null);
   const [retestFindingId, setRetestFindingId] = useState('');
   const [error, setError] = useState('');
@@ -213,6 +220,10 @@ export function TaskDetailPage({ id }: { id: string }) {
         if (d.taskId === id) scheduleReload();
         return;
       }
+      if (ev.type === 'plan.updated') {
+        if (d.taskId === id) scheduleReload();
+        return;
+      }
       if (ev.type === 'task.deleted' && d.taskId === id) {
         toast.push('This task was deleted', 'info');
         navigate('/tasks');
@@ -299,14 +310,43 @@ export function TaskDetailPage({ id }: { id: string }) {
     }
   };
 
+  const addPlanItem = async () => {
+    if (planTitle.trim().length < 3) { toast.push('Plan item title must be at least 3 characters', 'error'); return; }
+    setBusy('plan');
+    try {
+      await post(`/api/tasks/${encodeURIComponent(id)}/plan`, { title: planTitle.trim(), phase: planPhase, priority: Number(planPriority) || 2 });
+      setPlanTitle('');
+      toast.push('Plan item added', 'success');
+      await loadAll({ silent: true });
+    } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusy(''); }
+  };
+  const updatePlanItem = async (itemId: string, body: Record<string, unknown>) => {
+    setBusy('plan-' + itemId);
+    try {
+      await patch(`/api/tasks/${encodeURIComponent(id)}/plan/${encodeURIComponent(itemId)}`, body);
+      await loadAll({ silent: true });
+    } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusy(''); }
+  };
+  const deletePlanItem = async (itemId: string) => {
+    setBusy('plan-' + itemId);
+    try {
+      await del(`/api/tasks/${encodeURIComponent(id)}/plan/${encodeURIComponent(itemId)}`);
+      toast.push('Plan item removed', 'success');
+      await loadAll({ silent: true });
+    } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusy(''); }
+  };
+
   if (error && !task) return <div className="page"><Link to="/tasks" className="back-link"><Icon name="arrowLeft" size={14} />Back to tasks</Link><ErrorBanner message={error} onRetry={() => loadAll()} /></div>;
   if (!task) return <div className="page"><LoadingBlock label="Loading task…" /></div>;
 
   const pendingApprovals = approvals.filter((a) => a.status === 'pending');
   const isTerminal = TERMINAL.includes(task.status);
   const retestActive = task.kind === 'retest' && ACTIVE_RETEST.includes(task.status);
+  const planItems = task.plan ?? [];
+  const planCounts = task.planCounts ?? { total: planItems.length, pending: planItems.filter((i) => i.status === 'pending').length, inProgress: planItems.filter((i) => i.status === 'in_progress').length, done: planItems.filter((i) => i.status === 'done').length, skipped: planItems.filter((i) => i.status === 'skipped').length };
   const tabs: Array<{ id: string; label: string; count?: number; icon: string }> = [
     { id: 'activity', label: 'Activity', icon: 'activity' },
+    { id: 'plan', label: 'Plan', count: planItems.length, icon: 'plan' },
     { id: 'findings', label: 'Findings', count: findings.length, icon: 'findings' },
     { id: 'traffic', label: 'Traffic', count: traffic.length, icon: 'link' },
     { id: 'artifacts', label: 'Artifacts', count: task.artifacts?.length ?? 0, icon: 'eye' },
@@ -420,6 +460,45 @@ export function TaskDetailPage({ id }: { id: string }) {
             </>
           )}
 
+          {tab === 'plan' && (
+            <div className="plan-panel">
+              <div className="plan-overview">
+                <div className="plan-progress-copy">
+                  <div className="section-title" style={{ marginBottom: 6 }}><Icon name="plan" size={14} /> Engagement plan &amp; coverage</div>
+                  <div className="small muted">The lead agent creates a short plan early, updates statuses as work completes, and specialists add their own workstreams. You can curate it here or with <span className="mono">drift plan</span>.</div>
+                </div>
+                <div className="plan-counts">
+                  <span><b>{planCounts.done}</b> done</span>
+                  <span><b>{planCounts.inProgress}</b> active</span>
+                  <span><b>{planCounts.pending}</b> pending</span>
+                  <span><b>{planCounts.skipped}</b> skipped</span>
+                </div>
+                <div className="progress-row" style={{ marginTop: 10 }}><ProgressBar value={planCounts.total ? Math.round((planCounts.done / planCounts.total) * 100) : 0} /><span className="progress-value">{planCounts.total ? Math.round((planCounts.done / planCounts.total) * 100) : 0}%</span></div>
+              </div>
+              <div className="plan-add-row">
+                <input className="input grow" placeholder="Add a plan item, e.g. Test IDOR on /api/orders/:id…" value={planTitle} onChange={(e) => setPlanTitle(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void addPlanItem(); }} />
+                <select className="input" value={planPhase} onChange={(e) => setPlanPhase(e.target.value)} aria-label="Plan phase">{['planning', 'recon', 'enumeration', 'testing', 'verification', 'reporting'].map((p) => <option key={p} value={p}>{p}</option>)}</select>
+                <select className="input" value={planPriority} onChange={(e) => setPlanPriority(e.target.value)} aria-label="Plan priority"><option value="1">P1 high</option><option value="2">P2 normal</option><option value="3">P3 low</option></select>
+                <button className="btn btn-secondary" onClick={addPlanItem} disabled={busy !== ''}><Icon name="plus" size={14} />Add item</button>
+              </div>
+              {planItems.length === 0 ? <EmptyState icon="plan" title="No plan items yet" description="Ask the agent to plan with drift_plan, or add the first coverage item above so progress is tracked explicitly." /> : (
+                <div className="plan-list">
+                  {planItems.map((item) => (
+                    <div className={`plan-item status-${item.status}`} key={item.id}>
+                      <button type="button" className={`plan-check ${item.status === 'done' ? 'done' : ''}`} title={item.status === 'done' ? 'Mark pending' : 'Mark done'} onClick={() => updatePlanItem(item.id, { status: item.status === 'done' ? 'pending' : 'done' })} disabled={busy !== ''}><Icon name="check" size={13} /></button>
+                      <div className="grow">
+                        <div className={`plan-title ${item.status === 'done' ? 'struck' : ''}`}>{item.title}</div>
+                        <div className="plan-meta"><span className={`badge badge-outline prio-${item.priority}`}>P{item.priority}</span><span className="chip">{item.phase}</span><span className="tiny mono faint">{item.id}</span>{item.notes && <span className="small muted">· {truncate(item.notes, 90)}</span>}</div>
+                      </div>
+                      <select className="input input-sm plan-status-select" value={item.status} onChange={(e) => updatePlanItem(item.id, { status: e.target.value })} disabled={busy !== ''} aria-label="Plan item status">{['pending', 'in_progress', 'done', 'skipped'].map((st) => <option key={st} value={st}>{titleCase(st)}</option>)}</select>
+                      <button className="btn btn-ghost btn-icon btn-sm" title="Delete plan item" onClick={() => deletePlanItem(item.id)} disabled={busy !== ''}><Icon name="trash" size={14} /></button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {tab === 'findings' && (
             findings.length === 0 ? <EmptyState icon="findings" title="No findings for this task" description={task.kind === 'retest' ? 'Retest tasks evaluate one existing finding; see the Retest result tab.' : 'Findings saved by the assessment agent appear here as candidates, then an independent verifier assigns confirmed / potential / inconclusive / falsified.'} /> : (
               <div className="finding-list">
@@ -439,7 +518,7 @@ export function TaskDetailPage({ id }: { id: string }) {
           )}
 
           {tab === 'traffic' && (
-            traffic.length === 0 ? <EmptyState icon="activity" title="No HTTP traffic captured" description="Every HTTP request sent by assessment, verifier and retest agents through the proofhound_http gateway is captured with redacted headers." /> : (
+            traffic.length === 0 ? <EmptyState icon="activity" title="No HTTP traffic captured" description="Every HTTP request sent by assessment, verifier and retest agents through the drift_http gateway is captured with redacted headers." /> : (
               <div className="table-wrap">
                 <table className="table">
                   <thead><tr><th>Time</th><th>Method</th><th>URL</th><th>Status</th><th>Duration</th><th>Agent</th><th>ID</th></tr></thead>
@@ -462,7 +541,7 @@ export function TaskDetailPage({ id }: { id: string }) {
           )}
 
           {tab === 'artifacts' && (
-            (task.artifacts?.length ?? 0) === 0 ? <EmptyState icon="eye" title="No browser artifacts" description="Screenshots captured with the browser tool (proofhound_browser action=screenshot) are stored here and can be attached to findings as evidence." /> : (
+            (task.artifacts?.length ?? 0) === 0 ? <EmptyState icon="eye" title="No browser artifacts" description="Screenshots captured with the browser tool (drift_browser action=screenshot) are stored here and can be attached to findings as evidence." /> : (
               <div className="grid grid-3">
                 {task.artifacts!.map((a) => (
                   <button key={a.id} className="card" style={{ padding: 0, overflow: 'hidden', textAlign: 'left', color: 'inherit' }} onClick={() => setArtifactPreview(a)}>
@@ -532,7 +611,7 @@ export function TaskDetailPage({ id }: { id: string }) {
             <>
               <div className="between wrap mb-12">
                 <div className="small muted">Reports are generated locally from verified findings, evidence, verification reasoning, retests and scope. Nothing is submitted externally.</div>
-                <button className="btn btn-primary btn-sm" onClick={generateReport} disabled={busy === 'report'}>{busy === 'report' ? <span className="spinner" /> : <Icon name="reports" size={14} />}Generate report (Markdown + HTML + JSON)</button>
+                <button className="btn btn-primary btn-sm" onClick={generateReport} disabled={busy === 'report'}>{busy === 'report' ? <span className="spinner" /> : <Icon name="reports" size={14} />}Generate report (Markdown + HTML + JSON + SARIF)</button>
               </div>
               {reports.length === 0 ? <EmptyState icon="reports" title="No reports generated for this task yet" description="Generate a professional report from the current findings and evidence, or wait for the automatic post-completion report." action={<button className="btn btn-primary btn-sm" onClick={generateReport} disabled={busy === 'report'}><Icon name="reports" size={14} />Generate report</button>} /> : (
                 <div className="table-wrap">
@@ -572,7 +651,7 @@ export function TaskDetailPage({ id }: { id: string }) {
         </div>
       </div>
 
-      <ConfirmDialog open={confirm === 'stop'} title="Gracefully stop this task?" confirmLabel="Request stop" busy={busy === 'stop'} message={<>The agent will be asked to stop testing, call <span className="mono">proofhound_finish</span> with what it has covered, and then exit. Findings already saved are preserved. If it does not finish within the grace period it is aborted. Use <b>Cancel</b> for an immediate stop.</>} onCancel={() => setConfirm(null)} onConfirm={confirmAction} />
+      <ConfirmDialog open={confirm === 'stop'} title="Gracefully stop this task?" confirmLabel="Request stop" busy={busy === 'stop'} message={<>The agent will be asked to stop testing, call <span className="mono">drift_finish</span> with what it has covered, and then exit. Findings already saved are preserved. If it does not finish within the grace period it is aborted. Use <b>Cancel</b> for an immediate stop.</>} onCancel={() => setConfirm(null)} onConfirm={confirmAction} />
       <ConfirmDialog open={confirm === 'cancel'} title="Cancel this task?" danger confirmLabel="Cancel task" busy={busy === 'cancel'} message={<>The task will stop immediately. Partial work, logs, traffic and saved findings are preserved, but the agent will not finish or run verification. This cannot be undone (you can restart finished/canceled tasks separately).</>} onCancel={() => setConfirm(null)} onConfirm={confirmAction} />
       <ConfirmDialog open={confirm === 'restart'} title="Restart task?" confirmLabel="Restart & launch" busy={confirmBusy} message={<>A <b>new task</b> will be created with the same scope, instructions, authorization and model settings and launched immediately. The current task and its history stay intact and are linked via <span className="mono">restartOf</span>.</>} onCancel={() => setConfirm(null)} onConfirm={confirmAction} />
       <ConfirmDialog open={confirm === 'delete'} title="Delete task?" danger confirmLabel="Delete permanently" busy={confirmBusy} message={<>Delete <b>{task.title}</b> ({task.id}), its events, traffic, artifacts and any findings/retests owned by this task? Only queued or finished tasks can be deleted. This cannot be undone.</>} onCancel={() => setConfirm(null)} onConfirm={confirmAction} />

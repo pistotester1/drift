@@ -13,7 +13,7 @@ export class ApiError extends Error {
 export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { accept: 'application/json' };
   const init: RequestInit = { method, headers, credentials: 'same-origin' };
-  if (method !== 'GET' && method !== 'HEAD') headers['x-requested-with'] = 'ProofHound';
+  if (method !== 'GET' && method !== 'HEAD') headers['x-requested-with'] = 'DRIFT';
   if (body !== undefined) {
     headers['content-type'] = 'application/json';
     init.body = JSON.stringify(body);
@@ -22,7 +22,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   try {
     res = await fetch(path, init);
   } catch {
-    throw new ApiError(0, 'Cannot reach the ProofHound server. Is it still running?');
+    throw new ApiError(0, 'Cannot reach the DRIFT server. Is it still running?');
   }
   const text = await res.text();
   let data: unknown = null;

@@ -54,7 +54,7 @@ export function ApprovalsPage() {
       <div className="page-header">
         <div>
           <h1 className="page-title"><Icon name="approvals" size={23} /> Approvals</h1>
-          <p className="page-sub">State-changing actions requested by agents wait here until an operator decides. Approvals can also be handled from the task view or terminal (<span className="mono">proofhound approvals list</span>).</p>
+          <p className="page-sub">State-changing actions requested by agents wait here until an operator decides. Approvals can also be handled from the task view or terminal (<span className="mono">drift approvals list</span>).</p>
         </div>
       </div>
       {error && <ErrorBanner message={error} onRetry={load} />}

@@ -21,7 +21,7 @@ export function ReportsPage() {
   const [genProject, setGenProject] = useState(route.query.get('project') ?? '');
   const [genTask, setGenTask] = useState(route.query.get('task') ?? '');
   const [genTitle, setGenTitle] = useState('');
-  const [formats, setFormats] = useState<Record<string, boolean>>({ markdown: true, html: true, json: true });
+  const [formats, setFormats] = useState<Record<string, boolean>>({ markdown: true, html: true, json: true, sarif: true });
   const [genBusy, setGenBusy] = useState(false);
   const [genError, setGenError] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<Report | null>(null);
@@ -89,7 +89,7 @@ export function ReportsPage() {
       <div className="page-header">
         <div>
           <h1 className="page-title"><Icon name="reports" size={23} /> Reports</h1>
-          <p className="page-sub">Professional Markdown, HTML and JSON reports generated locally from evidence, verifier reasoning and retest history. ProofHound never submits to bug bounty platforms.</p>
+          <p className="page-sub">Professional Markdown, HTML, JSON and SARIF 2.1.0 reports generated locally from evidence, verifier reasoning and retest history. DRIFT never submits to external platforms.</p>
         </div>
         <div className="header-actions"><button className="btn btn-primary" onClick={openCreate}><Icon name="plus" size={15} />Generate report</button></div>
       </div>
@@ -102,7 +102,7 @@ export function ReportsPage() {
       </div>
       <div className="card">
         {!reports ? <LoadingBlock label="Loading reports…" /> : reports.length === 0 ? (
-          <EmptyState icon="reports" title="No reports yet" description="Completed assessments automatically generate Markdown, HTML and JSON reports (when auto-report is enabled). You can also generate a report at any time for a project or task." action={<button className="btn btn-primary btn-sm" onClick={openCreate}><Icon name="plus" size={14} />Generate report</button>} />
+          <EmptyState icon="reports" title="No reports yet" description="Completed assessments automatically generate Markdown, HTML, JSON and SARIF reports (when auto-report is enabled). You can also generate a report at any time for a project or task." action={<button className="btn btn-primary btn-sm" onClick={openCreate}><Icon name="plus" size={14} />Generate report</button>} />
         ) : (
           <div className="table-wrap">
             <table className="table">
@@ -111,7 +111,7 @@ export function ReportsPage() {
                 {reports.map((r) => (
                   <tr key={r.id}>
                     <td style={{ maxWidth: 360 }}><div className="cell-title">{r.title}</div><div className="cell-sub mono">{r.id} · sha256 {r.sha256.slice(0, 14)}…</div></td>
-                    <td><span className={`badge ${r.format === 'html' ? 'badge-running' : r.format === 'json' ? 'badge-inconclusive' : 'badge-neutral'}`}>{r.format}</span></td>
+                    <td><span className={`badge report-fmt-${r.format} ${r.format === 'html' ? 'badge-running' : r.format === 'json' ? 'badge-inconclusive' : r.format === 'sarif' ? 'badge-confirmed' : 'badge-neutral'}`}>{r.format}</span></td>
                     <td><div className="small">{r.projectName ?? r.projectId}</div><div className="tiny muted">{r.taskId ? <Link to={`/tasks/${r.taskId}`}>{r.taskTitle ?? r.taskId}</Link> : 'project-wide report'}</div></td>
                     <td className="mono small">{r.findingCount}</td>
                     <td className="small muted nowrap">{fmtDate(r.createdAt, true)}</td>
@@ -129,7 +129,7 @@ export function ReportsPage() {
           </div>
         )}
       </div>
-      <div className="banner banner-info mt-16"><Icon name="lock" size={16} style={{ flex: '0 0 16px', marginTop: 2 }} /><div>Reports redact sensitive HTTP headers and pass free-text fields through best-effort secret redaction. They are stored under the ProofHound data directory and only served to authenticated local API clients.</div></div>
+      <div className="banner banner-info mt-16"><Icon name="lock" size={16} style={{ flex: '0 0 16px', marginTop: 2 }} /><div>Reports redact sensitive HTTP headers and pass free-text fields through best-effort secret redaction. They are stored under the DRIFT data directory and only served to authenticated local API clients.</div></div>
 
       {showCreate && (
         <Modal title="Generate security report" onClose={() => !genBusy && setShowCreate(false)} footer={<><button className="btn btn-ghost" onClick={() => setShowCreate(false)} disabled={genBusy}>Cancel</button><button className="btn btn-primary" onClick={submitGenerate} disabled={genBusy}>{genBusy ? <span className="spinner" /> : <Icon name="reports" size={15} />}Generate report</button></>}>
@@ -141,11 +141,11 @@ export function ReportsPage() {
             <div className="field span-2">
               <label>Formats</label>
               <div className="radio-row">
-                {[['markdown', 'Markdown (.md)'], ['html', 'Standalone HTML (printable)'], ['json', 'JSON (structured)']].map(([k, label]) => (
+                {[['markdown', 'Markdown (.md)'], ['html', 'Standalone HTML (printable)'], ['json', 'JSON (structured)'], ['sarif', 'SARIF 2.1.0 (code scanning)']].map(([k, label]) => (
                   <label key={k}><input type="checkbox" checked={formats[k]} onChange={(e) => setFormats((p) => ({ ...p, [k]: e.target.checked }))} />{label}</label>
                 ))}
               </div>
-              <span className="field-hint">HTML reports embed screenshots and are self-contained with a strict CSP. Falsified candidates are listed separately in the appendix for transparency.</span>
+              <span className="field-hint">HTML reports embed screenshots and are self-contained with a strict CSP. SARIF 2.1.0 excludes falsified candidates and includes fingerprints, verification status and CVSS properties. Falsified candidates remain in the HTML/JSON appendix for transparency.</span>
             </div>
           </div>
         </Modal>

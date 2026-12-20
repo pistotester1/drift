@@ -121,12 +121,12 @@ export function SettingsPage() {
             <div className="section-title"><Icon name="info" size={14} /> Server &amp; runtime</div>
             {system ? (
               <dl className="kv">
-                <dt>Version</dt><dd>ProofHound v{system.version}</dd>
+                <dt>Version</dt><dd>DRIFT v{system.version}</dd>
                 <dt>Server URL</dt><dd className="mono small break">{system.baseUrl}</dd>
                 <dt>Platform</dt><dd>{system.platform}/{system.arch} · Node {system.node}</dd>
                 <dt>Pi harness</dt><dd>v{system.piVersion} (MIT) — spawned per agent role</dd>
                 <dt>Data directory</dt><dd className="mono tiny break">{system.dataDir}</dd>
-                <dt>Browser</dt><dd>{system.browser.available ? <span style={{ color: 'var(--green)' }}>available</span> : <span style={{ color: 'var(--accent)' }}>not found</span>}<div className="mono tiny break muted">{system.browser.executable ?? 'Install Chromium/Chrome/Edge or set PROOFHOUND_BROWSER_PATH'}</div></dd>
+                <dt>Browser</dt><dd>{system.browser.available ? <span style={{ color: 'var(--green)' }}>available</span> : <span style={{ color: 'var(--accent)' }}>not found</span>}<div className="mono tiny break muted">{system.browser.executable ?? 'Install Chromium/Chrome/Edge or set DRIFT_BROWSER_PATH'}</div></dd>
                 <dt>Providers</dt><dd>{system.providers.configured}/{system.providers.total} configured</dd>
                 <dt>Active agents</dt><dd>{system.activeRuns}</dd>
                 <dt>Pending approvals</dt><dd>{system.pendingApprovals}</dd>
@@ -140,7 +140,7 @@ export function SettingsPage() {
           </div>
           <div className="card card-pad">
             <div className="section-title"><Icon name="terminal" size={14} /> CLI equivalents</div>
-            <div className="code-block">proofhound providers set-key &lt;id&gt;{'\n'}proofhound providers test &lt;id&gt;{'\n'}proofhound doctor{'\n'}proofhound status</div>
+            <div className="code-block">drift providers set-key &lt;id&gt;{'\n'}drift providers test &lt;id&gt;{'\n'}drift doctor{'\n'}drift status</div>
             <div className="small muted mt-8">Settings, provider keys, tasks and findings are shared instantly between this dashboard and the terminal.</div>
           </div>
           <div className="card card-pad">

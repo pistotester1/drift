@@ -17,7 +17,7 @@ function activityText(ev: LiveEvent): { text: string; cls: string } {
   if (ev.type === 'task.event') {
     const inner = d.event as TaskEvent | undefined;
     const t = String(inner?.type ?? '');
-    const cls = t.startsWith('approval') ? 'approval' : t.startsWith('retest') ? 'retest' : t.startsWith('finding') ? 'finding' : t.startsWith('verification') ? 'finding' : 'task';
+    const cls = t.startsWith('approval') ? 'approval' : t.startsWith('retest') ? 'retest' : t.startsWith('finding') ? 'finding' : t.startsWith('verification') ? 'finding' : t.startsWith('delegation') || t.startsWith('specialist') ? 'retest' : 'task';
     return { text: `${truncate(String(inner?.source ?? 'task'), 12)} · ${truncate(String(inner?.message ?? ''), 150)}`, cls };
   }
   switch (ev.type) {
@@ -29,6 +29,11 @@ function activityText(ev: LiveEvent): { text: string; cls: string } {
     case 'task.updated': { const t = d.task as Task | undefined; return { text: `Task ${t?.title ?? ''} → ${t?.status ?? ''} (${t?.progress ?? 0}%)`, cls: 'task' }; }
     case 'finding.created': return { text: `Candidate finding saved — ${d.findingId}`, cls: 'finding' };
     case 'finding.updated': return { text: `Finding updated — ${d.findingId}`, cls: 'finding' };
+    case 'finding.verified': return { text: `Finding verdict ${String(d.verdict ?? 'recorded')} — ${d.findingId}`, cls: 'finding' };
+    case 'asset.updated': return { text: `Attack surface updated — project ${d.projectId ?? ''}`, cls: 'task' };
+    case 'knowledge.updated': return { text: `Project memory updated — ${d.knowledgeId ?? ''}`, cls: 'task' };
+    case 'plan.updated': return { text: `Engagement plan updated — task ${d.taskId ?? ''}`, cls: 'task' };
+    case 'integration.updated': return { text: `Integrations updated — ${d.webhookId ?? ''}`, cls: 'report' };
     case 'approval.created': return { text: `Operator approval requested — ${d.taskId}`, cls: 'approval' };
     case 'approval.updated': return { text: `Approval ${String(d.status ?? 'updated')} — ${d.taskId ?? ''}`, cls: 'approval' };
     case 'retest.created': return { text: `Retest requested — ${d.taskId} (finding ${d.findingId})`, cls: 'retest' };
@@ -81,13 +86,14 @@ export function OverviewPage() {
   return (
     <div className="page">
       <div className="hero-strip">
-        <div>
+        <div className="hero-copy">
+          <div className="eyebrow">DRIFT OPERATIONS CONSOLE</div>
           <h2>Proof over noise.</h2>
-          <p>Authorized AI assessments with hard scope enforcement, independent verification and operator control in real time.</p>
+          <p>Authorized multi-agent assessments with hard scope enforcement, independent verification and operator control in real time.</p>
         </div>
         <div className="flow-steps" aria-label="Workflow">
           <span className="flow-step"><b>01</b> Scope</span><span className="flow-arrow">→</span>
-          <span className="flow-step"><b>02</b> Pi assessment</span><span className="flow-arrow">→</span>
+          <span className="flow-step"><b>02</b> Lead + specialists</span><span className="flow-arrow">→</span>
           <span className="flow-step"><b>03</b> Independent verify</span><span className="flow-arrow">→</span>
           <span className="flow-step"><b>04</b> Retest &amp; report</span>
         </div>
@@ -114,6 +120,13 @@ export function OverviewPage() {
           <div className="stat-value">{data.pendingApprovals}</div>
           <div className="stat-meta">{data.providers.configured}/{data.providers.total} providers configured</div>
         </Link>
+      </div>
+
+      <div className="overview-signals mb-20" aria-label="Platform intelligence">
+        <Link to="/assets" className="signal-card"><span className="signal-icon"><Icon name="assets" size={16} /></span><div><span className="signal-n">{data.assetsTotal ?? 0}</span><span className="signal-l">Attack-surface assets</span></div><Icon name="chevronRight" size={14} /></Link>
+        <Link to="/knowledge" className="signal-card"><span className="signal-icon"><Icon name="knowledge" size={16} /></span><div><span className="signal-n">{data.knowledgeTotal ?? 0}</span><span className="signal-l">Project memory entries</span></div><Icon name="chevronRight" size={14} /></Link>
+        <Link to="/integrations" className="signal-card"><span className="signal-icon"><Icon name="integrations" size={16} /></span><div><span className="signal-n">{data.webhooks ?? 0}</span><span className="signal-l">Notification webhooks</span></div><Icon name="chevronRight" size={14} /></Link>
+        <Link to="/reports" className="signal-card"><span className="signal-icon"><Icon name="reports" size={16} /></span><div><span className="signal-n">{data.reports}</span><span className="signal-l">Report files (incl. SARIF)</span></div><Icon name="chevronRight" size={14} /></Link>
       </div>
 
       <div className="overview-grid mb-20">

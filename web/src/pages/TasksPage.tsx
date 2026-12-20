@@ -232,7 +232,7 @@ export function TaskCreatePage() {
       <div className="page-header">
         <div>
           <h1 className="page-title">New testing task</h1>
-          <p className="page-sub">Define the authorized scope, objective and agent models. ProofHound enforces scope and state-changing approvals on every request the agent makes.</p>
+          <p className="page-sub">Define the authorized scope, objective and agent models. DRIFT enforces scope and state-changing approvals on every request the agent makes.</p>
         </div>
       </div>
       {configured === 0 && <div className="mb-16"><InfoBanner kind="warn">No AI provider has an API key configured yet. <Link to="/providers">Add your TokenRouter key</Link> before launching a task.</InfoBanner></div>}
@@ -260,12 +260,12 @@ export function TaskCreatePage() {
           <div className="form-section-title"><span>02</span> Authorization &amp; action policy</div>
           <div className="grid grid-2">
             <div className="stack" style={{ gap: 10 }}>
-              <label className="checkbox"><input type="checkbox" checked={authorized} onChange={(e) => setAuthorized(e.target.checked)} /><span><b>I confirm I own these targets or have explicit permission to test them.</b> Testing systems without authorization may be illegal. ProofHound enforces scope technically but cannot verify your legal permission.</span></label>
+              <label className="checkbox"><input type="checkbox" checked={authorized} onChange={(e) => setAuthorized(e.target.checked)} /><span><b>I confirm I own these targets or have explicit permission to test them.</b> Testing systems without authorization may be illegal. DRIFT enforces scope technically but cannot verify your legal permission.</span></label>
               <div className="field"><label>Authorization note <span className="req">*</span></label><input className="input" value={authNote} onChange={(e) => setAuthNote(e.target.value)} placeholder='e.g. "Owned local lab", "HackerOne Acme program scope", "Signed SOW #2026-14"' /><span className="field-hint">Stored with the task and included in audit records and reports.</span></div>
             </div>
             <div className="stack" style={{ gap: 10 }}>
               <label className="checkbox"><input type="checkbox" checked={allowState} onChange={(e) => setAllowState(e.target.checked)} /><span><b>Pre-approve state-changing actions for this task.</b> Allows POST/PUT/PATCH/DELETE requests and browser click/press/JS actions without per-action prompts. Leave unchecked for read-only-first testing; each state-changing action will then pause the task and wait for your approve/deny decision.</span></label>
-              <div className="banner banner-info small"><Icon name="lock" size={15} style={{ flex: '0 0 15px', marginTop: 2 }} /><div>Recommended default: unchecked. Approvals can be handled from the dashboard, terminal (<span className="mono">proofhound approvals</span>) or task view.</div></div>
+              <div className="banner banner-info small"><Icon name="lock" size={15} style={{ flex: '0 0 15px', marginTop: 2 }} /><div>Recommended default: unchecked. Approvals can be handled from the dashboard, terminal (<span className="mono">drift approvals</span>) or task view.</div></div>
             </div>
           </div>
         </div>

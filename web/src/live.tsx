@@ -35,6 +35,11 @@ const EVENT_TYPES = [
   'finding.created',
   'finding.updated',
   'finding.deleted',
+  'finding.verified',
+  'asset.updated',
+  'knowledge.updated',
+  'plan.updated',
+  'integration.updated',
   'approval.created',
   'approval.updated',
   'retest.created',
@@ -93,7 +98,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
           if (type !== 'agent.delta') {
             setLastEvent(event);
             const innerType = type === 'task.event' ? String((data.event as { type?: string } | undefined)?.type ?? '') : '';
-            const notable = ['finding_created', 'verification_result', 'retest_result', 'task_completed', 'task_failed', 'task_canceled', 'approval_requested', 'approval_approved', 'approval_denied', 'agent_finished', 'finish_missing', 'scope_violation', 'report_generated', 'turn_limit_reached', 'timeout_exceeded'];
+            const notable = ['finding_created', 'verification_result', 'retest_result', 'task_completed', 'task_failed', 'task_canceled', 'approval_requested', 'approval_approved', 'approval_denied', 'agent_finished', 'finish_missing', 'scope_violation', 'report_generated', 'turn_limit_reached', 'timeout_exceeded', 'delegation_started', 'delegation_completed', 'delegation_failed', 'specialist_started', 'specialist_limit'];
             if (type !== 'task.event' || notable.includes(innerType)) {
               setRecentEvents((prev) => [...prev.slice(-59), event]);
             }

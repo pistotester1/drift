@@ -47,6 +47,19 @@ const PATHS: Record<string, string[]> = {
   retest: ['M4 12a8 8 0 0 1 14-5l2 2', 'M20 4v5h-5', 'M20 12a8 8 0 0 1-14 5l-2-2', 'M4 20v-5h5'],
   cpu: ['M6 6h12v12H6z', 'M9 9h6v6H9z', 'M9 2v4', 'M15 2v4', 'M9 18v4', 'M15 18v4', 'M2 9h4', 'M2 15h4', 'M18 9h4', 'M18 15h4'],
   history: ['M3 12a9 9 0 1 0 3-6.7L3 8', 'M3 3v5h5', 'M12 7v5l3 2'],
+  assets: ['M4 5h7v6H4z', 'M13 5h7v6h-7z', 'M4 13h7v6H4z', 'M13 13h7v6h-7z'],
+  knowledge: ['M5 4h6a2 2 0 0 1 2 2v14a2 2 0 0 0-2-2H5z', 'M19 4h-6a2 2 0 0 0-2 2v14a2 2 0 0 1 2-2h6z'],
+  agents: ['M12 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6z', 'M5 21a7 7 0 0 1 14 0', 'M3 9h2', 'M19 9h2'],
+  tools: ['M14.5 6.5a4 4 0 0 0-5.2 5.2L3 18l3 3 6.3-6.3a4 4 0 0 0 5.2-5.2l-2.4 2.4-2.4-2.4z'],
+  integrations: ['M9 3v6', 'M15 3v6', 'M6 9h12v3a6 6 0 0 1-12 0z', 'M12 18v3', 'M8 21h8'],
+  health: ['M3 12h4l2-5 4 10 2-5h6', 'M4 4h16v16H4z'],
+  plan: ['M8 6h12', 'M8 12h12', 'M8 18h12', 'M4 6l1 1 2-2', 'M4 12l1 1 2-2', 'M4 18l1 1 2-2'],
+  command: ['M9 6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3z'],
+  externalTool: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'],
+  radar: ['M12 12L19 5', 'M12 3a9 9 0 1 0 9 9', 'M12 7a5 5 0 1 0 5 5', 'M12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2z'],
+  sliders: ['M4 6h10', 'M18 6h2', 'M4 12h2', 'M10 12h10', 'M4 18h8', 'M16 18h4', 'M14 4v4', 'M6 10v4', 'M12 16v4'],
+  webhook: ['M12 4a3 3 0 0 1 3 3v3', 'M7 20a3 3 0 0 1 3-4h3', 'M17 20a3 3 0 0 0 1-5l-3-2', 'M4 14a3 3 0 0 0 3 3h2', 'M12 14a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'],
+  external_arrow: ['M7 17L17 7', 'M8 7h9v9'],
   logout: ['M10 4H5v16h5', 'M14 8l4 4-4 4', 'M18 12H9'],
 };
 
@@ -66,15 +79,14 @@ export function Icon({ name, size = 17, className, style }: { name: IconName; si
 export function LogoMark({ size = 24 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 64 64" fill="none" aria-hidden="true">
-      <defs>
-        <linearGradient id="ph-logo-g" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#ffc24a" />
-          <stop offset="1" stopColor="#f08a24" />
-        </linearGradient>
-      </defs>
-      <path d="M32 7 53 15.5v16.2c0 13-8.8 21.3-21 25.3-12.2-4-21-12.3-21-25.3V15.5L32 7Z" fill="none" stroke="url(#ph-logo-g)" strokeWidth="3.4" strokeLinejoin="round" />
-      <path d="M21.5 32.4c4.7-8.9 13.6-12 21.5-9.9-1.6 5-5.6 8.8-10.9 10 4.1 1.7 6.8 4.6 8.2 8.8-7.2.7-13.8-2.3-18.8-8.9Z" fill="url(#ph-logo-g)" />
-      <circle cx="35.8" cy="29.4" r="1.8" fill="#0b121b" />
+      <circle cx="31" cy="33" r="29" fill="#0d0f11" />
+      <path d="M14 49 50 15" stroke="#c9f23a" strokeWidth="3" strokeLinecap="round" opacity=".9" />
+      <path d="M31 33 54 11" stroke="#f4f3ed" strokeWidth="2.4" strokeLinecap="round" />
+      <path d="M31 6a27 27 0 0 1 27 27" stroke="#f4f3ed" strokeWidth="3" strokeLinecap="round" opacity=".85" />
+      <path d="M31 15a18 18 0 0 1 18 18" stroke="#f4f3ed" strokeWidth="2.5" strokeLinecap="round" opacity=".5" />
+      <path d="M31 24a9 9 0 0 1 9 9" stroke="#c9f23a" strokeWidth="2.5" strokeLinecap="round" />
+      <circle cx="31" cy="33" r="3.2" fill="#c9f23a" />
+      <circle cx="44" cy="20" r="2.4" fill="#f4f3ed" />
     </svg>
   );
 }

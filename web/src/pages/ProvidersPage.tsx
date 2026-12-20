@@ -69,7 +69,7 @@ function ProviderModal({ mode, provider, onClose, onSaved }: { mode: 'add' | 'ed
       <div className="form-grid">
         <div className="field"><label>Provider kind</label><select className="input" value={kind} onChange={(e) => changeKind(e.target.value)} disabled={mode === 'edit'}>{PROVIDER_KINDS.map((k) => <option key={k} value={k}>{k === 'tokenrouter' ? 'TokenRouter' : k === 'openai-compatible' ? 'OpenAI-compatible endpoint' : k === 'openai' ? 'OpenAI' : k === 'anthropic' ? 'Anthropic' : k === 'google' ? 'Google Gemini' : 'OpenRouter'}</option>)}</select><span className="field-hint">{d.hint}</span></div>
         <div className="field"><label>Display name <span className="req">*</span></label><input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. TokenRouter" /></div>
-        <div className="field span-2"><label>API base URL <span className="req">*</span></label><input className="input input-mono" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.tokenrouter.com/v1" /><span className="field-hint">Must include the API version path (usually <span className="mono">/v1</span>). ProofHound appends <span className="mono">/models</span> for connection tests and Pi appends the chat/responses path.</span></div>
+        <div className="field span-2"><label>API base URL <span className="req">*</span></label><input className="input input-mono" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.tokenrouter.com/v1" /><span className="field-hint">Must include the API version path (usually <span className="mono">/v1</span>). DRIFT appends <span className="mono">/models</span> for connection tests and Pi appends the chat/responses path.</span></div>
         <div className="field"><label>Wire API type</label><select className="input" value={apiType} onChange={(e) => setApiType(e.target.value)}>{API_TYPES.map((a) => <option key={a} value={a}>{a}</option>)}</select></div>
         <div className="field"><label>Default model</label><input className="input input-mono" value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)} placeholder="e.g. anthropic/claude-sonnet-4.6" /><span className="field-hint">Pick from refreshed models after testing; can be changed later.</span></div>
         <div className="field span-2">
@@ -140,7 +140,7 @@ export function ProvidersPage() {
       {tr && !tr.hasKey && (
         <div className="mb-16">
           <InfoBanner kind="warn">
-            <b>Connect TokenRouter in three steps:</b> create an API key at <a href="https://www.tokenrouter.com" target="_blank" rel="noreferrer">tokenrouter.com</a> → edit the TokenRouter provider below and paste the key (or run <span className="mono">proofhound providers set-key {tr.id}</span>) → click <b>Test &amp; refresh models</b>. Base URL is preconfigured to <span className="mono">https://api.tokenrouter.com/v1</span>.
+            <b>Connect TokenRouter in three steps:</b> create an API key at <a href="https://www.tokenrouter.com" target="_blank" rel="noreferrer">tokenrouter.com</a> → edit the TokenRouter provider below and paste the key (or run <span className="mono">drift providers set-key {tr.id}</span>) → click <b>Test &amp; refresh models</b>. Base URL is preconfigured to <span className="mono">https://api.tokenrouter.com/v1</span>.
           </InfoBanner>
         </div>
       )}

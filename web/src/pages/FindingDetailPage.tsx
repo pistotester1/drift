@@ -102,6 +102,8 @@ export function FindingDetailPage({ id }: { id: string }) {
   const [finding, setFinding] = useState<Finding | null>(null);
   const [providers, setProviders] = useState<ProviderPublic[]>([]);
   const [activeTask, setActiveTask] = useState<Task | null>(null);
+  const [integrity, setIntegrity] = useState<{ ok: boolean; noEvidence: boolean; digest: string; checkedAt: string; items: Array<{ id: string; kind: string; title: string; ok: boolean; expectedSha256: string; actualSha256: string; detail: string }> } | null>(null);
+  const [integrityBusy, setIntegrityBusy] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [triageStatus, setTriageStatus] = useState<FindingStatus>('new');
@@ -139,7 +141,7 @@ export function FindingDetailPage({ id }: { id: string }) {
   }, [id]);
 
   useEffect(() => {
-    setFinding(null); setActiveTask(null); activeRetestRef.current = null;
+    setFinding(null); setActiveTask(null); setIntegrity(null); activeRetestRef.current = null;
     loadFinding();
     get<ProviderPublic[]>('/api/providers').then(setProviders).catch(() => undefined);
   }, [id, loadFinding]);
@@ -189,6 +191,14 @@ export function FindingDetailPage({ id }: { id: string }) {
   const candidateDups = (finding.duplicateCandidates ?? []).filter((c) => c.id !== finding.duplicateOf);
   const retestModels = providers.find((p) => p.id === retestProvider)?.models ?? [];
 
+  const verifyIntegrity = async () => {
+    setIntegrityBusy(true);
+    try {
+      const res = await get<typeof integrity>(`/api/findings/${encodeURIComponent(finding.id)}/evidence-integrity`);
+      setIntegrity(res);
+      toast.push(res?.ok ? 'Evidence integrity verified — all hashes match' : res?.noEvidence ? 'No evidence to verify' : 'Evidence integrity check found mismatches', res?.ok ? 'success' : 'error');
+    } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setIntegrityBusy(false); }
+  };
   const saveTriage = async () => {
     setBusy('triage');
     try {
@@ -274,7 +284,30 @@ export function FindingDetailPage({ id }: { id: string }) {
           </div>
 
           <div className="card card-pad">
-            <div className="between wrap mb-12"><div className="section-title" style={{ margin: 0 }}>Evidence <span className="tab-count">{finding.evidence.length}</span></div><span className="small muted">Sensitive header values are redacted in stored captures.</span></div>
+            <div className="between wrap mb-12">
+              <div className="section-title" style={{ margin: 0 }}>Evidence <span className="tab-count">{finding.evidence.length}</span></div>
+              <div className="row wrap" style={{ gap: 8 }}>
+                <span className="small muted">Sensitive header values are redacted in stored captures.</span>
+                <button className="btn btn-secondary btn-sm" onClick={verifyIntegrity} disabled={integrityBusy || finding.evidence.length === 0}>{integrityBusy ? <span className="spinner" /> : <Icon name="shield" size={14} />}Verify integrity</button>
+              </div>
+            </div>
+            {integrity && (
+              <div className={`integrity-box ${integrity.ok ? 'ok' : 'bad'}`}>
+                <div className="between wrap">
+                  <div className="row"><Icon name={integrity.ok ? 'shield' : 'alert'} size={16} /><b>{integrity.ok ? 'Evidence integrity verified' : integrity.noEvidence ? 'No evidence items' : 'Integrity mismatch detected'}</b><span className="tiny muted">{fmtDate(integrity.checkedAt, true)}</span></div>
+                  <button className="btn btn-ghost btn-icon btn-sm" onClick={() => setIntegrity(null)} aria-label="Dismiss integrity result"><Icon name="x" size={14} /></button>
+                </div>
+                <div className="small muted mt-8">Digest <span className="mono break">{integrity.digest}</span></div>
+                <div className="integrity-items">
+                  {integrity.items.map((item) => (
+                    <div className={`integrity-item ${item.ok ? 'ok' : 'bad'}`} key={item.id}>
+                      <span className="integrity-mark"><Icon name={item.ok ? 'check' : 'x'} size={13} /></span>
+                      <div className="grow"><div className="small"><b>{item.title}</b> <span className="chip">{item.kind}</span></div><div className="tiny muted mt-4">{item.detail}</div><div className="tiny mono faint break mt-4">expected {item.expectedSha256.slice(0, 20)}…{item.actualSha256 && item.actualSha256 !== item.expectedSha256 ? ` · actual ${item.actualSha256.slice(0, 20)}…` : ''}</div></div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             {finding.evidence.length === 0 ? <EmptyState icon="file" title="No evidence captured" description="Findings require evidence before they are saved. This finding may have been created manually." /> : finding.evidence.map((e) => <EvidenceCard e={e} key={e.id} />)}
           </div>
 
@@ -339,7 +372,7 @@ export function FindingDetailPage({ id }: { id: string }) {
                 <div className="progress-row"><ProgressBar value={activeTask?.progress ?? 0} status={activeTask?.status} /><span className="progress-value">{activeTask?.progress ?? 0}%</span></div>
                 {activeTask?.progressNote && <div className="small muted mt-8">{activeTask.progressNote}</div>}
                 {activeTask?.error && <div className="small mt-8" style={{ color: 'var(--red)' }}>{activeTask.error}</div>}
-                <div className="small muted mt-8">Control this retest from the terminal too: <span className="mono">proofhound tasks pause|resume|stop|cancel|watch {activeRetest.taskId}</span></div>
+                <div className="small muted mt-8">Control this retest from the terminal too: <span className="mono">drift tasks pause|resume|stop|cancel|watch {activeRetest.taskId}</span></div>
               </div>
             )}
             {(finding.retests?.length ?? 0) === 0 ? (
@@ -395,7 +428,7 @@ export function FindingDetailPage({ id }: { id: string }) {
           </div>
           <div className="card card-pad">
             <div className="section-title">Terminal shortcuts</div>
-            <div className="code-block">proofhound findings show {finding.id}{'\n'}proofhound findings retest {finding.id}{'\n'}proofhound approvals list</div>
+            <div className="code-block">drift findings show {finding.id}{'\n'}drift findings retest {finding.id}{'\n'}drift approvals list</div>
             <div className="small muted mt-8">Both interfaces share the same database, events and control state.</div>
           </div>
         </div>

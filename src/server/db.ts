@@ -1,0 +1,338 @@
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+
+type SqlValue = string | number | null | Uint8Array;
+
+/**
+ * Thin synchronous wrapper around Node's built-in SQLite (no native dependency,
+ * works identically on Linux, Windows and macOS with Node >= 22.5).
+ */
+export class Database {
+  readonly raw: DatabaseSync;
+
+  constructor(file: string) {
+    if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
+    this.raw = new DatabaseSync(file);
+    this.raw.exec('PRAGMA foreign_keys = ON;');
+    if (file !== ':memory:') {
+      this.raw.exec('PRAGMA journal_mode = WAL;');
+      this.raw.exec('PRAGMA synchronous = NORMAL;');
+    }
+    this.raw.exec('PRAGMA busy_timeout = 5000;');
+  }
+
+  close(): void {
+    try {
+      this.raw.close();
+    } catch {
+      /* already closed */
+    }
+  }
+
+  exec(sql: string): void {
+    this.raw.exec(sql);
+  }
+
+  run(sql: string, ...params: SqlValue[]): { changes: number; lastInsertRowid: number } {
+    const r = this.raw.prepare(sql).run(...params);
+    return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) };
+  }
+
+  get<T = Record<string, unknown>>(sql: string, ...params: SqlValue[]): T | undefined {
+    const row = this.raw.prepare(sql).get(...params) as Record<string, unknown> | undefined;
+    return row ? ({ ...row } as T) : undefined;
+  }
+
+  all<T = Record<string, unknown>>(sql: string, ...params: SqlValue[]): T[] {
+    const rows = this.raw.prepare(sql).all(...params) as Record<string, unknown>[];
+    return rows.map((r) => ({ ...r }) as T);
+  }
+
+  transaction<T>(fn: () => T): T {
+    this.raw.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.raw.exec('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        this.raw.exec('ROLLBACK');
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+  }
+
+  migrate(): void {
+    this.exec(`
+      CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+
+      CREATE TABLE IF NOT EXISTS providers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        base_url TEXT NOT NULL,
+        api_type TEXT NOT NULL,
+        api_key_encrypted TEXT,
+        key_hint TEXT NOT NULL DEFAULT '',
+        models_json TEXT NOT NULL DEFAULT '[]',
+        default_model TEXT NOT NULL DEFAULT '',
+        is_default INTEGER NOT NULL DEFAULT 0,
+        last_tested_at TEXT,
+        last_test_ok INTEGER,
+        last_test_message TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        client TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS scopes (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        type TEXT NOT NULL,
+        value TEXT NOT NULL,
+        allow_subdomains INTEGER NOT NULL DEFAULT 0,
+        ports TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+        kind TEXT NOT NULL DEFAULT 'assessment',
+        restart_of TEXT,
+        finding_id TEXT,
+        retest_id TEXT,
+        title TEXT NOT NULL,
+        goal TEXT NOT NULL DEFAULT '',
+        target TEXT NOT NULL DEFAULT '',
+        instructions TEXT NOT NULL DEFAULT '',
+        profile TEXT NOT NULL DEFAULT 'full',
+        scope_json TEXT NOT NULL DEFAULT '[]',
+        authorized INTEGER NOT NULL DEFAULT 0,
+        authorization_note TEXT NOT NULL DEFAULT '',
+        allow_destructive INTEGER NOT NULL DEFAULT 0,
+        max_turns INTEGER NOT NULL DEFAULT 50,
+        timeout_seconds INTEGER NOT NULL DEFAULT 3600,
+        status TEXT NOT NULL,
+        previous_status TEXT,
+        phase TEXT NOT NULL DEFAULT 'planning',
+        progress INTEGER NOT NULL DEFAULT 0,
+        progress_note TEXT NOT NULL DEFAULT '',
+        provider_id TEXT,
+        model TEXT NOT NULL DEFAULT '',
+        verifier_provider_id TEXT,
+        verifier_model TEXT NOT NULL DEFAULT '',
+        thinking TEXT NOT NULL DEFAULT 'medium',
+        current_agent TEXT NOT NULL DEFAULT '',
+        agent_role TEXT NOT NULL DEFAULT '',
+        agent_token_hash TEXT,
+        turns INTEGER NOT NULL DEFAULT 0,
+        tokens_in INTEGER NOT NULL DEFAULT 0,
+        tokens_out INTEGER NOT NULL DEFAULT 0,
+        cost REAL NOT NULL DEFAULT 0,
+        session_file TEXT,
+        finish_called INTEGER NOT NULL DEFAULT 0,
+        finish_summary TEXT NOT NULL DEFAULT '',
+        error TEXT NOT NULL DEFAULT '',
+        pause_reason TEXT NOT NULL DEFAULT '',
+        stop_requested INTEGER NOT NULL DEFAULT 0,
+        run_state_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        updated_at TEXT NOT NULL,
+        paused_at TEXT,
+        ended_at TEXT,
+        last_heartbeat TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
+      CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+
+      CREATE TABLE IF NOT EXISTS task_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        ts TEXT NOT NULL,
+        type TEXT NOT NULL,
+        level TEXT NOT NULL DEFAULT 'info',
+        source TEXT NOT NULL DEFAULT 'system',
+        message TEXT NOT NULL,
+        data_json TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, id);
+
+      CREATE TABLE IF NOT EXISTS task_checkpoints (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        state_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS task_artifacts (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'assessment',
+        title TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        file_path TEXT,
+        content_text TEXT,
+        sha256 TEXT NOT NULL,
+        size INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS http_traffic (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        role TEXT NOT NULL DEFAULT 'agent',
+        method TEXT NOT NULL,
+        url TEXT NOT NULL,
+        request_headers_json TEXT NOT NULL DEFAULT '{}',
+        request_body TEXT,
+        status INTEGER,
+        response_headers_json TEXT NOT NULL DEFAULT '{}',
+        response_body TEXT,
+        response_truncated INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        ts TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_traffic_task ON http_traffic(task_id, ts);
+
+      CREATE TABLE IF NOT EXISTS findings (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        category TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        confidence TEXT NOT NULL DEFAULT 'medium',
+        verification_status TEXT NOT NULL DEFAULT 'pending',
+        status TEXT NOT NULL DEFAULT 'new',
+        retest_state TEXT NOT NULL DEFAULT 'none',
+        description TEXT NOT NULL,
+        impact TEXT NOT NULL DEFAULT '',
+        remediation TEXT NOT NULL DEFAULT '',
+        endpoint TEXT NOT NULL DEFAULT '',
+        method TEXT NOT NULL DEFAULT 'GET',
+        parameter TEXT NOT NULL DEFAULT '',
+        cvss_vector TEXT NOT NULL DEFAULT '',
+        cvss_score REAL,
+        reproduction_steps_json TEXT NOT NULL DEFAULT '[]',
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        request_json TEXT,
+        response_json TEXT,
+        verification_json TEXT,
+        fingerprint TEXT NOT NULL,
+        duplicate_of TEXT,
+        source TEXT NOT NULL DEFAULT 'agent',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        verified_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_findings_project ON findings(project_id);
+      CREATE INDEX IF NOT EXISTS idx_findings_task ON findings(task_id);
+      CREATE INDEX IF NOT EXISTS idx_findings_fingerprint ON findings(fingerprint);
+
+      CREATE TABLE IF NOT EXISTS finding_evidence (
+        id TEXT PRIMARY KEY,
+        finding_id TEXT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+        task_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content_type TEXT NOT NULL DEFAULT 'text/plain',
+        traffic_id TEXT,
+        artifact_id TEXT,
+        content_text TEXT,
+        file_path TEXT,
+        sha256 TEXT NOT NULL DEFAULT '',
+        size INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_finding_evidence_finding ON finding_evidence(finding_id);
+
+      CREATE TABLE IF NOT EXISTS finding_verifications (
+        id TEXT PRIMARY KEY,
+        finding_id TEXT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+        task_id TEXT,
+        round INTEGER NOT NULL DEFAULT 1,
+        kind TEXT NOT NULL DEFAULT 'initial',
+        verdict TEXT NOT NULL,
+        confidence TEXT NOT NULL DEFAULT 'medium',
+        reasoning TEXT NOT NULL DEFAULT '',
+        evidence_json TEXT NOT NULL DEFAULT '{}',
+        traffic_ids_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS retests (
+        id TEXT PRIMARY KEY,
+        finding_id TEXT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+        task_id TEXT NOT NULL,
+        attempt INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        verdict TEXT,
+        summary TEXT NOT NULL DEFAULT '',
+        reasoning TEXT NOT NULL DEFAULT '',
+        evidence_json TEXT NOT NULL DEFAULT '{}',
+        comparison_json TEXT,
+        requested_by TEXT NOT NULL DEFAULT 'operator',
+        notes TEXT NOT NULL DEFAULT '',
+        error TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        ended_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_retests_finding ON retests(finding_id);
+
+      CREATE TABLE IF NOT EXISTS approvals (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        action TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        details_json TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        decision_note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        decided_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_approvals_task ON approvals(task_id, status);
+
+      CREATE TABLE IF NOT EXISTS reports (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        title TEXT NOT NULL,
+        format TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        sha256 TEXT NOT NULL DEFAULT '',
+        finding_count INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts TEXT NOT NULL,
+        actor TEXT NOT NULL,
+        action TEXT NOT NULL,
+        entity_type TEXT NOT NULL DEFAULT '',
+        entity_id TEXT NOT NULL DEFAULT '',
+        detail_json TEXT
+      );
+    `);
+    this.exec(`INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '1');`);
+  }
+}

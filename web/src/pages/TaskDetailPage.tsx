@@ -1,0 +1,596 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { del, errorMessage, get, post } from '../api';
+import type { Approval, Finding, HttpTraffic, Report, Retest, Task, TaskArtifact, TaskEvent, TaskStatus } from '../../../src/shared/types';
+import { Link, navigate } from '../router';
+import { Icon } from '../components/Icon';
+import { ConfirmDialog, EmptyState, ErrorBanner, InfoBanner, KindBadge, LoadingBlock, MethodBadge, ProgressBar, RetestBadge, SeverityBadge, StatusBadge, VerificationBadge } from '../components/ui';
+import { useLiveState, useToast } from '../live';
+import { bytes, clock, fmtDate, formatDuration, timeAgo, titleCase, truncate, tryPrettyJson } from '../format';
+
+interface Checkpoint { id: number; kind: string; state: Record<string, unknown>; createdAt: string }
+interface TaskDetail extends Task { checkpoints?: Checkpoint[]; artifacts?: TaskArtifact[]; trafficCount?: number }
+interface TrafficSummary { id: string; taskId: string; role: string; method: string; url: string; status: number | null; durationMs: number; error: string | null; ts: string; hasRequestBody: boolean; hasResponseBody: boolean; responseTruncated: boolean }
+
+const TERMINAL: TaskStatus[] = ['completed', 'failed', 'canceled', 'stopped'];
+const ACTIVE_RETEST: TaskStatus[] = ['queued', 'running', 'paused', 'waiting_approval', 'stopping'];
+
+const EVENT_ICONS: Record<string, string> = { success: '✔', warn: '!', error: '✘', debug: '·', info: '•' };
+
+type ActivityFilter = 'all' | 'agent' | 'tools' | 'verify' | 'warnings';
+
+function eventMatches(ev: TaskEvent, filter: ActivityFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'warnings') return ev.level === 'warn' || ev.level === 'error';
+  if (filter === 'tools') return ['tool_call', 'tool_result', 'tool_denied', 'approval_requested', 'approval_approved', 'approval_denied'].includes(ev.type);
+  if (filter === 'verify') return ev.type.startsWith('verification') || ev.type.startsWith('retest') || ev.type.startsWith('verifier_') || ['finish_reminder', 'finish_missing', 'finish'].includes(ev.type);
+  if (filter === 'agent') return ['agent_message', 'agent_started', 'agent_note', 'agent_finished', 'context_compaction', 'provider_retry', 'provider_retry_exhausted'].includes(ev.type);
+  return true;
+}
+
+function eventIcon(ev: TaskEvent): string {
+  if (ev.type === 'agent_message') return '▸';
+  if (ev.type === 'tool_call') return '⚙';
+  if (ev.type === 'tool_result') return '↳';
+  if (ev.type === 'verification_result') return '✓';
+  if (ev.type === 'finding_created') return '★';
+  if (ev.type === 'approval_requested') return '⚑';
+  if (ev.type === 'scope_violation') return '⛔';
+  return EVENT_ICONS[ev.level] ?? '•';
+}
+
+function TrafficDrawer({ id, onClose }: { id: string; onClose: () => void }) {
+  const [t, setT] = useState<HttpTraffic | null>(null);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    setT(null);
+    get<HttpTraffic>(`/api/traffic/${encodeURIComponent(id)}`).then(setT).catch((e) => setErr(errorMessage(e)));
+  }, [id]);
+  const statusCls = !t ? '' : t.error || !t.status ? 'status-err' : `status-${String(t.status)[0]}`;
+  return (
+    <div className="drawer-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="drawer">
+        <div className="drawer-header">
+          <div><div className="card-title"><Icon name="activity" size={16} /> HTTP traffic</div><div className="tiny mono muted">{id}</div></div>
+          <button className="btn btn-ghost btn-icon" onClick={onClose} aria-label="Close"><Icon name="x" /></button>
+        </div>
+        <div className="drawer-body">
+          {err && <ErrorBanner message={err} />}
+          {!t ? <LoadingBlock label="Loading traffic…" /> : (
+            <>
+              <div className="http-card">
+                <div className="http-card-head"><MethodBadge method={t.method} /><span className="break grow">{t.url}</span>{t.error ? <span className="status-code status-err">ERROR</span> : <span className={`status-code ${statusCls}`}>{t.status ?? '—'}</span>}</div>
+                <div className="small muted" style={{ padding: '8px 13px 0' }}>Captured {fmtDate(t.ts, true)} · {t.durationMs}ms · role: {t.role} · headers redacted for storage</div>
+              </div>
+              <div className="http-card">
+                <div className="http-card-head"><b>Request</b></div>
+                <div className="http-sub">Headers</div>
+                <pre className="http-pre">{Object.entries(t.requestHeaders).map(([k, v]) => `${k}: ${v}`).join('\n') || '(none)'}</pre>
+                {t.requestBody && <><div className="http-sub">Body</div><pre className="http-pre">{tryPrettyJson(t.requestBody)}</pre></>}
+              </div>
+              <div className="http-card">
+                <div className="http-card-head"><b>Response</b>{t.error && <span className="status-code status-err">{t.error}</span>}</div>
+                <div className="http-sub">Headers</div>
+                <pre className="http-pre">{Object.entries(t.responseHeaders).map(([k, v]) => `${k}: ${v}`).join('\n') || '(none)'}</pre>
+                {t.responseBody !== null && <><div className="http-sub">Body {t.responseTruncated ? '(capture truncated at 512 KB)' : ''}</div><pre className="http-pre">{tryPrettyJson(t.responseBody)}</pre></>}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RetestSummaryCard({ retest, findingId, activeTaskId }: { retest: Retest; findingId: string; activeTaskId?: string }) {
+  const ev = retest.evidence as Record<string, unknown>;
+  return (
+    <div className="card card-pad mb-16" style={{ borderColor: retest.verdict === 'fixed' ? 'rgba(69,214,155,.35)' : retest.verdict === 'still_present' ? 'rgba(255,92,92,.3)' : undefined }}>
+      <div className="between wrap mb-8">
+        <div className="row wrap"><span className="badge badge-kind">Retest attempt {retest.attempt}</span>{retest.verdict ? <StatusBadge status={retest.verdict} /> : <StatusBadge status={retest.status} />}{retest.taskStatus && ACTIVE_RETEST.includes(retest.taskStatus) && <span className="small muted">task is {titleCase(retest.taskStatus)}</span>}</div>
+        {activeTaskId === retest.taskId && <Link to={`/findings/${findingId}`} className="small">Open finding <Icon name="chevronRight" size={12} /></Link>}
+      </div>
+      {retest.summary && <div style={{ fontWeight: 600, marginBottom: 4 }}>{retest.summary}</div>}
+      {retest.reasoning && <div className="small muted pre" style={{ marginBottom: 8 }}>{retest.reasoning}</div>}
+      {ev?.notes ? <div className="small muted">Evidence notes: {String(ev.notes)}</div> : null}
+      <div className="evidence-ids">
+        {Array.isArray(ev?.traffic_ids) && (ev.traffic_ids as string[]).map((id) => <span className="chip" key={id}>{id}</span>)}
+        {Array.isArray(ev?.artifact_ids) && (ev.artifact_ids as string[]).map((id) => <span className="chip" key={id}>{id}</span>)}
+      </div>
+      {retest.error && <div className="small" style={{ color: 'var(--red)', marginTop: 8 }}>Error: {retest.error}</div>}
+    </div>
+  );
+}
+
+export function TaskDetailPage({ id }: { id: string }) {
+  const toast = useToast();
+  const { subscribe } = useLiveState();
+  const [task, setTask] = useState<TaskDetail | null>(null);
+  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [events, setEvents] = useState<TaskEvent[]>([]);
+  const [findings, setFindings] = useState<Finding[]>([]);
+  const [traffic, setTraffic] = useState<TrafficSummary[]>([]);
+  const [reports, setReports] = useState<Report[]>([]);
+  const [retest, setRetest] = useState<Retest | null>(null);
+  const [retestFindingId, setRetestFindingId] = useState('');
+  const [error, setError] = useState('');
+  const [tab, setTab] = useState('activity');
+  const [eventFilter, setEventFilter] = useState<ActivityFilter>('all');
+  const [liveDelta, setLiveDelta] = useState<{ role: string; text: string } | null>(null);
+  const [approvalNotes, setApprovalNotes] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState('');
+  const [confirm, setConfirm] = useState<null | 'stop' | 'cancel' | 'restart' | 'delete'>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [trafficId, setTrafficId] = useState<string | null>(null);
+  const [artifactPreview, setArtifactPreview] = useState<TaskArtifact | null>(null);
+  const logRef = useRef<HTMLDivElement | null>(null);
+  const autoScrollRef = useRef(true);
+  const reloadTimer = useRef<number | undefined>(undefined);
+
+  const loadAll = useCallback(async (opts: { silent?: boolean } = {}) => {
+    try {
+      const t = await get<TaskDetail>(`/api/tasks/${encodeURIComponent(id)}`);
+      setTask(t);
+      const [ap, ev, fi, tr, rp] = await Promise.all([
+        get<Approval[]>(`/api/approvals?task_id=${encodeURIComponent(t.id)}&limit=100`),
+        get<TaskEvent[]>(`/api/tasks/${encodeURIComponent(t.id)}/events?limit=400&order=desc`),
+        get<Finding[]>(`/api/findings?task_id=${encodeURIComponent(t.id)}&limit=200`),
+        get<TrafficSummary[]>(`/api/tasks/${encodeURIComponent(t.id)}/traffic?limit=300`),
+        get<Report[]>(`/api/reports?task_id=${encodeURIComponent(t.id)}&limit=100`),
+      ]);
+      setApprovals(ap); setEvents(ev.slice().reverse()); setFindings(fi); setTraffic(tr); setReports(rp);
+      if (t.kind === 'retest' && t.findingId) {
+        setRetestFindingId(t.findingId);
+        try {
+          const f = await get<Finding>(`/api/findings/${encodeURIComponent(t.findingId)}`);
+          setRetest((f.retests ?? []).find((r) => r.taskId === t.id) ?? null);
+        } catch { setRetest(null); }
+      }
+      setError('');
+    } catch (e) {
+      if (!opts.silent) setError(errorMessage(e));
+    }
+  }, [id]);
+
+  const refreshTask = useCallback(async () => {
+    try {
+      const t = await get<TaskDetail>(`/api/tasks/${encodeURIComponent(id)}`);
+      setTask((prev) => ({ ...(prev ?? {}), ...t }));
+    } catch { /* task may have been deleted */ }
+  }, [id]);
+
+  useEffect(() => {
+    setTask(null); setEvents([]); setLiveDelta(null); setTab('activity');
+    loadAll();
+  }, [id, loadAll]);
+
+  const scheduleReload = useCallback(() => {
+    window.clearTimeout(reloadTimer.current);
+    reloadTimer.current = window.setTimeout(() => { void loadAll({ silent: true }); }, 700);
+  }, [loadAll]);
+
+  useEffect(() => {
+    return subscribe((ev) => {
+      const d = ev.data as Record<string, unknown>;
+      if (ev.type === 'agent.delta') {
+        if (d.taskId === id && typeof d.delta === 'string') {
+          setLiveDelta((prev) => ({ role: String(d.role ?? 'agent'), text: ((prev?.text ?? '') + d.delta).slice(-8000) }));
+        }
+        return;
+      }
+      if (ev.type === 'task.updated') {
+        const t = d.task as Task | undefined;
+        if (t && t.id === id) {
+          setTask((prev) => (prev ? { ...prev, ...t, checkpoints: prev.checkpoints, artifacts: prev.artifacts, trafficCount: prev.trafficCount } : prev));
+          if (TERMINAL.includes(t.status)) scheduleReload();
+        }
+        return;
+      }
+      if (ev.type === 'task.event') {
+        if (d.taskId !== id) return;
+        const inner = d.event as TaskEvent | undefined;
+        if (!inner) return;
+        setEvents((prev) => (prev.some((e) => e.id === inner.id) ? prev : [...prev.slice(-1499), inner]));
+        if (inner.type === 'agent_message') setLiveDelta(null);
+        if (['finding_created', 'verification_result', 'retest_result', 'agent_finished', 'task_completed', 'task_failed', 'task_stopped'].includes(inner.type)) scheduleReload();
+        return;
+      }
+      if (ev.type === 'approval.created' || ev.type === 'approval.updated') {
+        if (d.taskId === id) {
+          get<Approval[]>(`/api/approvals?task_id=${encodeURIComponent(id)}&limit=100`).then(setApprovals).catch(() => undefined);
+          if (ev.type === 'approval.updated') refreshTask();
+        }
+        return;
+      }
+      if (ev.type === 'finding.created' || ev.type === 'finding.updated' || ev.type === 'finding.deleted') {
+        if (d.taskId === id) scheduleReload();
+        return;
+      }
+      if (ev.type === 'retest.updated') {
+        if (d.taskId === id) scheduleReload();
+        return;
+      }
+      if (ev.type === 'report.created' || ev.type === 'report.deleted') {
+        if (d.taskId === id) scheduleReload();
+        return;
+      }
+      if (ev.type === 'task.deleted' && d.taskId === id) {
+        toast.push('This task was deleted', 'info');
+        navigate('/tasks');
+      }
+    });
+  }, [id, subscribe, scheduleReload, refreshTask, toast]);
+
+  const visibleEvents = useMemo(() => events.filter((e) => eventMatches(e, eventFilter)), [events, eventFilter]);
+
+  useEffect(() => {
+    const el = logRef.current;
+    if (el && autoScrollRef.current) el.scrollTop = el.scrollHeight;
+  }, [visibleEvents.length, liveDelta?.text, tab, eventFilter]);
+
+  const onLogScroll = () => {
+    const el = logRef.current;
+    if (!el) return;
+    autoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+  };
+
+  const act = async (action: 'start' | 'resume' | 'pause' | 'stop' | 'cancel', success: string) => {
+    setBusy(action);
+    try {
+      const t = await post<Task>(`/api/tasks/${encodeURIComponent(id)}/${action}`, {});
+      setTask((prev) => (prev ? { ...prev, ...t } : prev));
+      toast.push(success, 'success');
+      setConfirm(null);
+      void loadAll({ silent: true });
+    } catch (e) {
+      toast.push(errorMessage(e), 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const confirmAction = async () => {
+    if (!confirm) return;
+    if (confirm === 'stop') return act('stop', 'Graceful stop requested');
+    if (confirm === 'cancel') return act('cancel', 'Task canceled');
+    setConfirmBusy(true);
+    try {
+      if (confirm === 'restart') {
+        const created = await post<Task>(`/api/tasks/${encodeURIComponent(id)}/restart`, { start: true });
+        toast.push(created.status === 'running' ? 'Restarted as a new task' : `Restart created (${created.status})`, created.error ? 'error' : 'success');
+        navigate(`/tasks/${created.id}`);
+      } else if (confirm === 'delete') {
+        await del(`/api/tasks/${encodeURIComponent(id)}`);
+        toast.push('Task deleted', 'success');
+        navigate('/tasks');
+      }
+    } catch (e) {
+      toast.push(errorMessage(e), 'error');
+    } finally {
+      setConfirmBusy(false);
+      setConfirm(null);
+    }
+  };
+
+  const decide = async (approvalId: string, decision: 'approve' | 'deny') => {
+    setBusy(approvalId);
+    try {
+      await post(`/api/approvals/${encodeURIComponent(approvalId)}/${decision}`, { note: approvalNotes[approvalId] ?? '' });
+      toast.push(decision === 'approve' ? 'Action approved — agent continues' : 'Action denied', decision === 'approve' ? 'success' : 'info');
+      setApprovalNotes((p) => ({ ...p, [approvalId]: '' }));
+      await loadAll({ silent: true });
+    } catch (e) {
+      toast.push(errorMessage(e), 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const generateReport = async () => {
+    setBusy('report');
+    try {
+      const generated = await post<Report[]>(`/api/tasks/${encodeURIComponent(id)}/report`, { formats: 'all' });
+      toast.push(`Generated ${generated.length} report file(s)`, 'success');
+      const rp = await get<Report[]>(`/api/reports?task_id=${encodeURIComponent(id)}&limit=100`);
+      setReports(rp);
+    } catch (e) {
+      toast.push(errorMessage(e), 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  if (error && !task) return <div className="page"><Link to="/tasks" className="back-link"><Icon name="arrowLeft" size={14} />Back to tasks</Link><ErrorBanner message={error} onRetry={() => loadAll()} /></div>;
+  if (!task) return <div className="page"><LoadingBlock label="Loading task…" /></div>;
+
+  const pendingApprovals = approvals.filter((a) => a.status === 'pending');
+  const isTerminal = TERMINAL.includes(task.status);
+  const retestActive = task.kind === 'retest' && ACTIVE_RETEST.includes(task.status);
+  const tabs: Array<{ id: string; label: string; count?: number; icon: string }> = [
+    { id: 'activity', label: 'Activity', icon: 'activity' },
+    { id: 'findings', label: 'Findings', count: findings.length, icon: 'findings' },
+    { id: 'traffic', label: 'Traffic', count: traffic.length, icon: 'link' },
+    { id: 'artifacts', label: 'Artifacts', count: task.artifacts?.length ?? 0, icon: 'eye' },
+    { id: 'details', label: 'Details & checkpoints', icon: 'info' },
+  ];
+  if (task.kind === 'assessment') tabs.push({ id: 'reports', label: 'Reports', count: reports.length, icon: 'reports' });
+  if (task.kind === 'retest') tabs.unshift({ id: 'retest', label: 'Retest result', icon: 'retest' });
+
+  return (
+    <div className="page">
+      <Link to={task.projectId ? `/projects/${task.projectId}` : '/tasks'} className="back-link"><Icon name="arrowLeft" size={14} />{task.projectName ?? 'Back'}</Link>
+
+      <div className="card task-hero">
+        <div className="task-title-row">
+          <div style={{ minWidth: 0 }}>
+            <div className="row wrap" style={{ gap: 7 }}>
+              <StatusBadge status={task.status} />
+              <KindBadge kind={task.kind} />
+              <span className="badge badge-outline">{titleCase(task.phase)}</span>
+              {task.restartOf && <Link to={`/tasks/${task.restartOf}`} className="badge badge-neutral">↻ restart of {task.restartOf}</Link>}
+              {task.findingId && <Link to={`/findings/${task.findingId}`} className="badge badge-neutral"><Icon name="shield" size={11} /> finding {task.findingId}</Link>}
+            </div>
+            <h1>{task.title}</h1>
+            <div className="tiny mono muted" style={{ marginTop: 5 }}>{task.id}</div>
+          </div>
+          <div className="task-actions">
+            {task.status === 'queued' && <button className="btn btn-primary" onClick={() => act('start', 'Task started')} disabled={busy !== ''}>{busy === 'start' ? <span className="spinner" /> : <Icon name="play" size={15} />}Start</button>}
+            {(task.status === 'running' || task.status === 'waiting_approval') && <button className="btn btn-secondary" onClick={() => act('pause', 'Task paused and checkpointed')} disabled={busy !== ''}>{busy === 'pause' ? <span className="spinner" /> : <Icon name="pause" size={15} />}Pause</button>}
+            {task.status === 'paused' && <button className="btn btn-primary" onClick={() => act('resume', 'Task resumed')} disabled={busy !== ''}>{busy === 'resume' ? <span className="spinner" /> : <Icon name="play" size={15} />}Resume</button>}
+            {(task.status === 'running' || task.status === 'waiting_approval') && <button className="btn btn-secondary" onClick={() => setConfirm('stop')} disabled={busy !== ''}><Icon name="stop" size={14} />Stop</button>}
+            {!isTerminal && task.status !== 'stopping' && <button className="btn btn-danger" onClick={() => setConfirm('cancel')} disabled={busy !== ''}><Icon name="x" size={14} />Cancel</button>}
+            {isTerminal && task.kind === 'assessment' && <button className="btn btn-primary" onClick={() => setConfirm('restart')} disabled={busy !== ''}><Icon name="rotate" size={15} />Restart</button>}
+            {task.status === 'queued' && <button className="btn btn-danger" onClick={() => setConfirm('delete')} disabled={busy !== ''}><Icon name="trash" size={14} />Delete</button>}
+            {isTerminal && <button className="btn btn-ghost" onClick={() => setConfirm('delete')} disabled={busy !== ''}><Icon name="trash" size={14} />Delete</button>}
+          </div>
+        </div>
+
+        <div className="progress-row">
+          <ProgressBar value={task.progress} status={task.status} />
+          <span className="progress-value">{task.progress}%</span>
+        </div>
+        <div className="task-meta-strip">
+          <span><b>Agent</b> {task.currentAgent || '—'}</span>
+          <span><b>Model</b> <span className="mono">{task.model || 'default'}</span></span>
+          <span><b>Turns</b> {task.turns}</span>
+          <span><b>Tokens</b> {task.tokensIn.toLocaleString()} in / {task.tokensOut.toLocaleString()} out</span>
+          {task.cost > 0 && <span><b>Cost</b> ${task.cost.toFixed(4)}</span>}
+          <span><b>Elapsed</b> {formatDuration(task.startedAt, task.endedAt)}</span>
+          <span><b>Updated</b> {timeAgo(task.updatedAt)}</span>
+        </div>
+        {task.progressNote && <div className="small muted mt-8">{task.progressNote}</div>}
+        {task.error && <div className="mt-12"><InfoBanner kind="error"><b>Task error:</b> {task.error}</InfoBanner></div>}
+        {task.pauseReason && task.status === 'paused' && <div className="mt-12"><InfoBanner kind="warn"><b>Paused:</b> {task.pauseReason}. Resume continues the saved Pi session where possible; cookie jars reset, browser profile persists.</InfoBanner></div>}
+        {task.status === 'stopping' && <div className="mt-12"><InfoBanner kind="warn">Graceful stop requested. The agent is finishing its current turn and checkpointing. Use Cancel to abort immediately.</InfoBanner></div>}
+      </div>
+
+      {pendingApprovals.length > 0 && (
+        <div className="mb-16">
+          {pendingApprovals.map((a) => (
+            <div className="approval-card" key={a.id}>
+              <div className="between wrap">
+                <div><div className="approval-title"><Icon name="lock" size={14} style={{ verticalAlign: -2, marginRight: 5 }} />Operator approval required: {a.action}</div><div className="approval-reason">{a.reason} · requested {timeAgo(a.createdAt)} · <span className="mono">{a.id}</span></div></div>
+                <span className="badge badge-waiting-approval">Task waiting</span>
+              </div>
+              {a.details && Object.keys(a.details).length > 0 && <details className="event-detail mt-8"><summary>Request details</summary><pre>{JSON.stringify(a.details, null, 2)}</pre></details>}
+              <div className="approval-actions">
+                <input className="input input-sm" placeholder="Optional note for the audit log…" value={approvalNotes[a.id] ?? ''} onChange={(e) => setApprovalNotes((p) => ({ ...p, [a.id]: e.target.value }))} />
+                <button className="btn btn-success btn-sm" onClick={() => decide(a.id, 'approve')} disabled={busy === a.id}><Icon name="check" size={14} />Approve action</button>
+                <button className="btn btn-danger btn-sm" onClick={() => decide(a.id, 'deny')} disabled={busy === a.id}><Icon name="x" size={14} />Deny</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="card">
+        <div className="card-body" style={{ paddingBottom: 0 }}>
+          <div className="tabs">
+            {tabs.map((t) => <button key={t.id} className={`tab ${tab === t.id ? 'active' : ''}`} onClick={() => setTab(t.id)}><Icon name={t.icon} size={14} />{t.label}{t.count !== undefined && <span className="tab-count">{t.count}</span>}</button>)}
+          </div>
+        </div>
+        <div className="card-body" style={{ paddingTop: 4 }}>
+          {tab === 'activity' && (
+            <>
+              <div className="between wrap mb-12">
+                <div className="row wrap" style={{ gap: 6 }}>
+                  {(['all', 'agent', 'tools', 'verify', 'warnings'] as ActivityFilter[]).map((f) => <button key={f} className={`btn btn-sm ${eventFilter === f ? 'btn-secondary' : 'btn-ghost'}`} onClick={() => setEventFilter(f)}>{titleCase(f === 'verify' ? 'verification' : f)}</button>)}
+                </div>
+                <div className="row small muted"><span className={`live-pill ${['running', 'waiting_approval', 'stopping'].includes(task.status) ? 'on' : ''}`} style={{ padding: '2px 9px' }}><span className="dot" />{isTerminal ? 'Run finished' : 'Live stream'}</span><span>{events.length} events</span></div>
+              </div>
+              <div className="event-log" ref={logRef} onScroll={onLogScroll}>
+                {visibleEvents.length === 0 && !liveDelta ? <div className="table-empty">No events in this view yet.</div> : visibleEvents.map((ev) => (
+                  <div className={`event-row level-${ev.level}`} key={ev.id}>
+                    <span className="event-time">{clock(ev.ts)}</span>
+                    <span className="event-icon">{eventIcon(ev)}</span>
+                    <span className={`event-source ${ev.source}`}>{ev.source}</span>
+                    <div className="event-body">
+                      {ev.message}
+                      {ev.data && ['tool_call', 'tool_result', 'approval_requested', 'verification_result', 'retest_result'].includes(ev.type) && (
+                        <details className="event-detail">
+                          <summary>{ev.type === 'tool_call' ? 'tool args' : 'event data'}</summary>
+                          <pre>{JSON.stringify(ev.type === 'tool_result' ? { ok: ev.data.ok, durationMs: ev.data.durationMs, summary: ev.data.summary } : ev.data, null, 2)}</pre>
+                        </details>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {liveDelta?.text && <div className="live-bubble"><span className="live-role">{liveDelta.role} · streaming</span>{liveDelta.text}</div>}
+              </div>
+              <div className="small faint mt-8">Activity updates live over SSE. Redacted tool arguments and full task events are preserved in the database.</div>
+            </>
+          )}
+
+          {tab === 'findings' && (
+            findings.length === 0 ? <EmptyState icon="findings" title="No findings for this task" description={task.kind === 'retest' ? 'Retest tasks evaluate one existing finding; see the Retest result tab.' : 'Findings saved by the assessment agent appear here as candidates, then an independent verifier assigns confirmed / potential / inconclusive / falsified.'} /> : (
+              <div className="finding-list">
+                {findings.map((f) => (
+                  <Link to={`/findings/${f.id}`} className="finding-row" key={f.id} style={{ paddingLeft: 0 }}>
+                    <span className={`sev-bar ${f.severity}`} />
+                    <div>
+                      <div className="meta-row"><SeverityBadge severity={f.severity} /><VerificationBadge status={f.verificationStatus} /><RetestBadge state={f.retestState} />{f.duplicateOf && <span className="badge badge-duplicate">duplicate of {f.duplicateOf}</span>}</div>
+                      <h3>{f.title}</h3>
+                      <div className="endpoint">{f.method} {f.endpoint}{f.parameter ? ` · ${f.parameter}` : ''}</div>
+                    </div>
+                    <div className="finding-side"><span className="small muted">confidence {f.confidence}</span><span className="tiny mono faint">{f.id}</span><Icon name="chevronRight" size={16} /></div>
+                  </Link>
+                ))}
+              </div>
+            )
+          )}
+
+          {tab === 'traffic' && (
+            traffic.length === 0 ? <EmptyState icon="activity" title="No HTTP traffic captured" description="Every HTTP request sent by assessment, verifier and retest agents through the proofhound_http gateway is captured with redacted headers." /> : (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead><tr><th>Time</th><th>Method</th><th>URL</th><th>Status</th><th>Duration</th><th>Agent</th><th>ID</th></tr></thead>
+                  <tbody>
+                    {traffic.slice().reverse().map((t) => (
+                      <tr key={t.id} className="clickable" onClick={() => setTrafficId(t.id)}>
+                        <td className="small muted nowrap">{fmtDate(t.ts, true)}</td>
+                        <td><MethodBadge method={t.method} /></td>
+                        <td><span className="traffic-url" title={t.url}>{t.url}</span></td>
+                        <td>{t.error ? <span className="status-code status-err">ERROR</span> : <span className={`status-code ${t.status && t.status < 300 ? 'status-2' : t.status && t.status < 400 ? 'status-3' : t.status && t.status < 500 ? 'status-4' : 'status-5'}`}>{t.status ?? '—'}</span>}</td>
+                        <td className="small muted mono">{t.durationMs}ms</td>
+                        <td className="small">{t.role}</td>
+                        <td className="tiny mono faint">{t.id}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          )}
+
+          {tab === 'artifacts' && (
+            (task.artifacts?.length ?? 0) === 0 ? <EmptyState icon="eye" title="No browser artifacts" description="Screenshots captured with the browser tool (proofhound_browser action=screenshot) are stored here and can be attached to findings as evidence." /> : (
+              <div className="grid grid-3">
+                {task.artifacts!.map((a) => (
+                  <button key={a.id} className="card" style={{ padding: 0, overflow: 'hidden', textAlign: 'left', color: 'inherit' }} onClick={() => setArtifactPreview(a)}>
+                    {a.contentType.startsWith('image/') ? <img src={`/api/artifacts/${a.id}/content`} alt={a.title} style={{ width: '100%', height: 150, objectFit: 'cover', display: 'block', background: '#070b10' }} /> : <div style={{ height: 150, display: 'grid', placeItems: 'center', color: 'var(--faint)' }}><Icon name="file" size={30} /></div>}
+                    <div style={{ padding: '10px 12px' }}><div className="small" style={{ fontWeight: 600 }}>{truncate(a.title, 50)}</div><div className="tiny muted mono">{a.id} · {bytes(a.size)}</div></div>
+                  </button>
+                ))}
+              </div>
+            )
+          )}
+
+          {tab === 'details' && (
+            <div className="grid grid-2" style={{ alignItems: 'start' }}>
+              <div className="stack">
+                <div className="card card-pad">
+                  <div className="section-title">Scope snapshot</div>
+                  {task.scope.map((s, i) => <div className="scope-row" key={i}><span className="badge badge-neutral">{s.type}</span><span className="mono break grow">{s.value}{s.allowSubdomains ? ' (subdomains allowed)' : ''}{s.ports ? ` ports ${s.ports}` : ''}</span></div>)}
+                  <div className="small muted mt-12"><b>Authorization:</b> {task.authorized ? 'attested' : 'missing'} — {task.authorizationNote}</div>
+                  <div className="small muted mt-4"><b>State-changing actions:</b> {task.allowDestructive ? 'pre-approved for this task' : 'require per-action operator approval'}</div>
+                </div>
+                {task.goal && <div className="card card-pad"><div className="section-title">Goal</div><div className="pre" style={{ fontSize: 13.5 }}>{task.goal}</div></div>}
+                <div className="card card-pad"><div className="section-title">Operator instructions</div><div className="pre small" style={{ color: 'var(--text-2)' }}>{task.instructions || 'No additional instructions provided.'}</div></div>
+                {task.finishSummary && <div className="card card-pad"><div className="section-title">Agent completion summary</div><div className="pre" style={{ fontSize: 13.5 }}>{task.finishSummary}</div></div>}
+                {retest && task.kind === 'retest' && <div className="card card-pad"><div className="section-title">Retest notes</div><div className="small">{retest.notes || 'No operator notes provided.'}</div></div>}
+              </div>
+              <div className="stack">
+                <div className="card card-pad">
+                  <div className="section-title">Execution details</div>
+                  <dl className="kv">
+                    <dt>Project</dt><dd><Link to={`/projects/${task.projectId}`}>{task.projectName}</Link> <span className="mono faint small">{task.projectId}</span></dd>
+                    <dt>Profile</dt><dd>{task.profile}</dd>
+                    <dt>Provider / model</dt><dd className="mono small">{task.providerId ?? 'default'} / {task.model || 'default'}</dd>
+                    <dt>Verifier</dt><dd className="mono small">{task.verifierProviderId || 'default'} / {task.verifierModel || 'default'}</dd>
+                    <dt>Thinking level</dt><dd>{task.thinking}</dd>
+                    <dt>Budget</dt><dd>{task.maxTurns} turns · {task.timeoutSeconds}s timeout</dd>
+                    <dt>Created</dt><dd>{fmtDate(task.createdAt, true)}</dd>
+                    <dt>Started</dt><dd>{fmtDate(task.startedAt, true)}</dd>
+                    <dt>Ended</dt><dd>{fmtDate(task.endedAt, true)}</dd>
+                    <dt>Last heartbeat</dt><dd>{fmtDate(task.lastHeartbeat, true)}</dd>
+                    {task.restartOf && <><dt>Restart of</dt><dd><Link to={`/tasks/${task.restartOf}`}>{task.restartOf}</Link></dd></>}
+                    {task.findingId && <><dt>Finding</dt><dd><Link to={`/findings/${task.findingId}`}>{task.findingId}</Link></dd></>}
+                    {task.sessionFile && <><dt>Pi session file</dt><dd className="mono tiny break">{task.sessionFile}</dd></>}
+                    <dt>Traffic captured</dt><dd>{task.trafficCount ?? 0} request(s)</dd>
+                  </dl>
+                </div>
+                <div className="card card-pad">
+                  <div className="section-title">Checkpoints ({task.checkpoints?.length ?? 0})</div>
+                  {(task.checkpoints?.length ?? 0) === 0 ? <div className="small muted">No checkpoints recorded yet.</div> : (
+                    <div className="timeline">
+                      {task.checkpoints!.map((c) => (
+                        <div className="timeline-item" key={c.id}>
+                          <div className="timeline-head"><b className="small">{titleCase(c.kind)}</b><span className="tiny muted">{fmtDate(c.createdAt, true)}</span></div>
+                          {c.kind === 'finish' && c.state.summary ? <div className="small muted pre">{truncate(String(c.state.summary), 260)}</div> : null}
+                          {c.kind === 'pause' && c.state.reason ? <div className="small muted">{String(c.state.reason)}</div> : null}
+                          {c.kind === 'verification_verdict' && <div className="small muted">Finding {String(c.state.findingId)} → {String(c.state.verdict)}</div>}
+                          {c.kind === 'retest_verdict' && <div className="small muted">Finding {String(c.state.findingId)} → {String(c.state.verdict)}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'reports' && (
+            <>
+              <div className="between wrap mb-12">
+                <div className="small muted">Reports are generated locally from verified findings, evidence, verification reasoning, retests and scope. Nothing is submitted externally.</div>
+                <button className="btn btn-primary btn-sm" onClick={generateReport} disabled={busy === 'report'}>{busy === 'report' ? <span className="spinner" /> : <Icon name="reports" size={14} />}Generate report (Markdown + HTML + JSON)</button>
+              </div>
+              {reports.length === 0 ? <EmptyState icon="reports" title="No reports generated for this task yet" description="Generate a professional report from the current findings and evidence, or wait for the automatic post-completion report." action={<button className="btn btn-primary btn-sm" onClick={generateReport} disabled={busy === 'report'}><Icon name="reports" size={14} />Generate report</button>} /> : (
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead><tr><th>Report</th><th>Format</th><th>Findings</th><th>Created</th><th></th></tr></thead>
+                    <tbody>
+                      {reports.map((r) => (
+                        <tr key={r.id}>
+                          <td><div className="cell-title">{r.title}</div><div className="cell-sub mono">{r.id} · sha256 {r.sha256.slice(0, 14)}…</div></td>
+                          <td><span className="badge badge-neutral">{r.format}</span></td>
+                          <td className="mono small">{r.findingCount}</td>
+                          <td className="small muted nowrap">{fmtDate(r.createdAt, true)}</td>
+                          <td><div className="row" style={{ justifyContent: 'flex-end', gap: 6 }}><a className="btn btn-ghost btn-sm" href={`/api/reports/${r.id}/content?inline=1`} target="_blank" rel="noreferrer"><Icon name="eye" size={14} />View</a><a className="btn btn-secondary btn-sm" href={`/api/reports/${r.id}/content`}><Icon name="download" size={14} />Download</a></div></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === 'retest' && task.kind === 'retest' && (
+            retest ? (
+              <>
+                <RetestSummaryCard retest={retest} findingId={retestFindingId} activeTaskId={id} />
+                {retest.comparison && (
+                  <div className="compare-grid mb-16">
+                    <div className="compare-box"><h4>Original finding</h4><pre className="pre small" style={{ margin: 0, color: 'var(--text-2)' }}>{JSON.stringify((retest.comparison as { original?: unknown }).original ?? {}, null, 2)}</pre></div>
+                    <div className="compare-box"><h4>Retest outcome</h4><pre className="pre small" style={{ margin: 0, color: 'var(--text-2)' }}>{JSON.stringify((retest.comparison as { retest?: unknown }).retest ?? {}, null, 2)}</pre></div>
+                  </div>
+                )}
+                <div className="row wrap"><Link to={`/findings/${retestFindingId}`} className="btn btn-primary btn-sm"><Icon name="shield" size={14} />Open finding {retestFindingId}</Link><Link to={`/tasks/${retest.taskId}`} className="btn btn-secondary btn-sm">Retest task {retest.taskId}</Link></div>
+              </>
+            ) : <EmptyState icon="retest" title="No retest record" description="This retest task has no matching retest record (it may have been removed with the finding)." />
+          )}
+        </div>
+      </div>
+
+      <ConfirmDialog open={confirm === 'stop'} title="Gracefully stop this task?" confirmLabel="Request stop" busy={busy === 'stop'} message={<>The agent will be asked to stop testing, call <span className="mono">proofhound_finish</span> with what it has covered, and then exit. Findings already saved are preserved. If it does not finish within the grace period it is aborted. Use <b>Cancel</b> for an immediate stop.</>} onCancel={() => setConfirm(null)} onConfirm={confirmAction} />
+      <ConfirmDialog open={confirm === 'cancel'} title="Cancel this task?" danger confirmLabel="Cancel task" busy={busy === 'cancel'} message={<>The task will stop immediately. Partial work, logs, traffic and saved findings are preserved, but the agent will not finish or run verification. This cannot be undone (you can restart finished/canceled tasks separately).</>} onCancel={() => setConfirm(null)} onConfirm={confirmAction} />
+      <ConfirmDialog open={confirm === 'restart'} title="Restart task?" confirmLabel="Restart & launch" busy={confirmBusy} message={<>A <b>new task</b> will be created with the same scope, instructions, authorization and model settings and launched immediately. The current task and its history stay intact and are linked via <span className="mono">restartOf</span>.</>} onCancel={() => setConfirm(null)} onConfirm={confirmAction} />
+      <ConfirmDialog open={confirm === 'delete'} title="Delete task?" danger confirmLabel="Delete permanently" busy={confirmBusy} message={<>Delete <b>{task.title}</b> ({task.id}), its events, traffic, artifacts and any findings/retests owned by this task? Only queued or finished tasks can be deleted. This cannot be undone.</>} onCancel={() => setConfirm(null)} onConfirm={confirmAction} />
+
+      {trafficId && <TrafficDrawer id={trafficId} onClose={() => setTrafficId(null)} />}
+      {artifactPreview && (
+        <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setArtifactPreview(null); }}>
+          <div className="modal modal-lg">
+            <div className="modal-header"><h3>{artifactPreview.title}</h3><button className="modal-close" onClick={() => setArtifactPreview(null)}>×</button></div>
+            <div className="modal-body">
+              {artifactPreview.contentType.startsWith('image/') ? <img src={`/api/artifacts/${artifactPreview.id}/content`} alt={artifactPreview.title} style={{ maxWidth: '100%', borderRadius: 10, border: '1px solid var(--line)' }} /> : <pre className="http-pre">{artifactPreview.contentType}</pre>}
+              <div className="small muted mt-12 mono">{artifactPreview.id} · {artifactPreview.contentType} · {bytes(artifactPreview.size)} · sha256 {artifactPreview.sha256.slice(0, 20)}…</div>
+            </div>
+            <div className="modal-footer"><a className="btn btn-secondary" href={`/api/artifacts/${artifactPreview.id}/content`} download><Icon name="download" size={14} />Download</a><button className="btn btn-primary" onClick={() => setArtifactPreview(null)}>Close</button></div>
+          </div>
+        </div>
+      )}
+      {task.kind === 'retest' && retest && tab !== 'retest' && <div className="small muted mt-12">Retest verdict: {retest.verdict ? <b>{titleCase(retest.verdict)}</b> : retest.status} · <button className="link-btn" onClick={() => setTab('retest')}>open retest result</button> · <Link to={`/findings/${retestFindingId}`}>open finding</Link></div>}
+    </div>
+  );
+}

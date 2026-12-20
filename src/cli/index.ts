@@ -1,0 +1,684 @@
+import { Command, CommanderError, Option } from 'commander';
+import { VERSION } from '../shared/types.js';
+import { ApiError, getClient, type CliOptions } from './client.js';
+import { pc } from './render.js';
+import { runDoctor, runLogs, runRestart, runServe, runStart, runStatus, runStop } from './commands/server.js';
+import { providersAdd, providersDefault, providersDelete, providersList, providersModels, providersSetKey, providersShow, providersTest, providersUpdate } from './commands/providers.js';
+import { projectsCreate, projectsDelete, projectsList, projectsShow, projectsUpdate, scopesAdd, scopesList, scopesRemove } from './commands/projects.js';
+import { tasksAction, tasksCreate, tasksDelete, tasksList, tasksLogs, tasksRestart, tasksShow, tasksWatch } from './commands/tasks.js';
+import { findingsDelete, findingsEvidence, findingsList, findingsRetest, findingsShow, findingsUpdate } from './commands/findings.js';
+import { approvalsDecide, approvalsList, auditList, reportsCreate, reportsDelete, reportsDownload, reportsList, reportsShow, retestsAction, retestsList, retestsShow } from './commands/misc.js';
+import { runRepl } from './repl.js';
+import { settingsSet, settingsShow } from './commands/settings.js';
+
+function collect(value: string, previous: string[]): string[] {
+  return [...(previous ?? []), value];
+}
+
+function intOpt(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const n = Number(value);
+  if (!Number.isFinite(n)) throw new Error(`Expected a number, got "${value}"`);
+  return n;
+}
+
+function globals(cmd: Command): CliOptions {
+  const o = cmd.optsWithGlobals();
+  return { url: o.url, dataDir: o.dataDir, json: Boolean(o.json), port: o.port !== undefined ? Number(o.port) : undefined, host: o.host };
+}
+
+function action<A extends unknown[]>(fn: (...args: A) => Promise<void>): (...args: A) => Promise<void> {
+  return async (...args: A) => {
+    try {
+      await fn(...args);
+    } catch (err) {
+      handleError(err);
+    }
+  };
+}
+
+function handleError(err: unknown): void {
+  if (err instanceof ApiError) {
+    process.stderr.write(`${pc.red('Error')}${err.status ? pc.dim(` (HTTP ${err.status})`) : ''}: ${err.message}\n`);
+  } else {
+    process.stderr.write(`${pc.red('Error')}: ${(err as Error)?.message || String(err)}\n`);
+  }
+  process.exitCode = 1;
+}
+
+export function buildProgram(): Command {
+  const program = new Command();
+  program
+    .name('proofhound')
+    .description('ProofHound — AI-powered penetration testing & bug hunting platform with independent verification\nTerminal control center for tasks, findings, retests, reports, providers and settings. Shares one server/database with the web dashboard.')
+    .version(VERSION, '-v, --version', 'print version')
+    .option('--url <url>', 'ProofHound server URL (default: http://127.0.0.1:4310 or PROOFHOUND_URL)')
+    .option('--data-dir <dir>', 'Data directory (default: platform data dir or PROOFHOUND_HOME)')
+    .option('--port <port>', 'Server TCP port (default 4310, or PROOFHOUND_PORT)')
+    .option('--host <host>', 'Server bind address (default 127.0.0.1)')
+    .option('--json', 'Output machine-readable JSON (where supported)')
+    .addHelpText('after', `\nExamples:\n  proofhound start\n  proofhound doctor\n  proofhound providers list\n  proofhound providers set-key prv_xxx\n  proofhound projects create "Client Lab" --client "Acme"\n  proofhound tasks create --project prj_xxx --title "Web lab" --target http://127.0.0.1:3000 --authorized --authorization-note "Owned lab" --start\n  proofhound tasks watch tsk_xxx\n  proofhound findings list --verification confirmed\n  proofhound findings retest fnd_xxx\n  proofhound approvals list\n  proofhound reports create --task tsk_xxx --format all\n  proofhound repl\n\nMost commands auto-start the background server if it is not running. Global options\n(--url, --data-dir, --json) may be placed before or after the subcommand.\n`);
+
+  // ---------------- Server lifecycle ----------------
+  program
+    .command('serve')
+    .description('Run the ProofHound server + dashboard in the foreground (use --host 0.0.0.0 / --port before or after the command)')
+    .option('--quiet', 'Suppress the startup banner')
+    .action(
+      action(async (opts, cmd) => {
+        const g = globals(cmd);
+        await runServe({ ...g, host: g.host, port: g.port, quiet: Boolean(opts.quiet) });
+      }),
+    );
+
+  program
+    .command('start')
+    .description('Start the ProofHound server in the background (detached, cross-platform)')
+    .action(
+      action(async (_opts, cmd) => {
+        await runStart(globals(cmd));
+      }),
+    );
+
+  program
+    .command('stop')
+    .description('Gracefully stop the running ProofHound server (active tasks are paused and checkpointed)')
+    .action(action(async (_opts, cmd) => runStop(globals(cmd))));
+
+  program
+    .command('restart')
+    .description('Restart the background server')
+    .action(
+      action(async (_opts, cmd) => {
+        await runRestart(globals(cmd));
+      }),
+    );
+
+  program
+    .command('status')
+    .description('Show server status, providers, tasks and findings summary')
+    .action(action(async (_opts, cmd) => runStatus(globals(cmd))));
+
+  program
+    .command('doctor')
+    .description('Check Node.js, data directory, Pi harness, browser and server health (Linux & Windows)')
+    .action(action(async (_opts, cmd) => runDoctor(globals(cmd))));
+
+  program
+    .command('logs')
+    .description('Show the background server log')
+    .option('-n, --lines <n>', 'Number of lines', '80')
+    .option('-f, --follow', 'Follow log output')
+    .action(
+      action(async (opts, cmd) => {
+        await runLogs({ ...globals(cmd), lines: intOpt(opts.lines) ?? 80, follow: Boolean(opts.follow) });
+      }),
+    );
+
+  // ---------------- Providers ----------------
+  const providers = program.command('providers').description('Manage AI providers (TokenRouter first-class; OpenAI-compatible, Anthropic, Gemini, OpenRouter)');
+  providers
+    .command('list')
+    .description('List providers, key status, models and last connection test')
+    .action(action(async (_o, cmd) => providersList(await getClient(globals(cmd)), globals(cmd))));
+  providers
+    .command('add')
+    .description('Add a provider (TokenRouter default kind). Use --key-stdin or paste the key hidden when prompted.')
+    .option('--name <name>', 'Display name')
+    .addOption(new Option('--kind <kind>', 'Provider kind').choices(['tokenrouter', 'openai-compatible', 'openai', 'anthropic', 'google', 'openrouter']))
+    .option('--base-url <url>', 'API base URL (e.g. https://api.tokenrouter.com/v1)')
+    .addOption(new Option('--api-type <type>', 'Wire API').choices(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai']))
+    .option('--key <key>', 'API key (prefer --key-stdin or hidden prompt to avoid shell history)')
+    .option('--key-stdin', 'Read API key from stdin')
+    .option('--default-model <model>', 'Default model id')
+    .option('--model <id>', 'Add a model id (repeatable)', collect, [])
+    .option('--default', 'Make this the default provider')
+    .action(
+      action(async (opts, cmd) => {
+        const g = globals(cmd);
+        await providersAdd(await getClient(g), { ...g, name: opts.name, kind: opts.kind, baseUrl: opts.baseUrl, apiType: opts.apiType, key: opts.key, keyStdin: opts.keyStdin, defaultModel: opts.defaultModel, model: opts.model, default: opts.default });
+      }),
+    );
+  providers
+    .command('show <id>')
+    .description('Show provider configuration, models and last test')
+    .action(action(async (id, _o, cmd) => providersShow(await getClient(globals(cmd)), id, globals(cmd))));
+  providers
+    .command('update <id>')
+    .description('Update provider name, endpoint, API type, key, default model or default flag')
+    .option('--name <name>')
+    .addOption(new Option('--kind <kind>').choices(['tokenrouter', 'openai-compatible', 'openai', 'anthropic', 'google', 'openrouter']))
+    .option('--base-url <url>')
+    .addOption(new Option('--api-type <type>').choices(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai']))
+    .option('--key <key>', 'New API key')
+    .option('--key-stdin', 'Read new API key from stdin')
+    .option('--default-model <model>')
+    .option('--default', 'Set as default provider')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await providersUpdate(await getClient(g), id, { ...g, name: opts.name, kind: opts.kind, baseUrl: opts.baseUrl, apiType: opts.apiType, key: opts.key, keyStdin: opts.keyStdin, defaultModel: opts.defaultModel, default: opts.default });
+      }),
+    );
+  providers
+    .command('set-key <id>')
+    .description('Store or replace a provider API key (encrypted at rest with AES-256-GCM)')
+    .option('--key <key>', 'API key (prefer --key-stdin or hidden prompt)')
+    .option('--key-stdin', 'Read API key from stdin')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await providersSetKey(await getClient(g), id, { ...g, key: opts.key, keyStdin: opts.keyStdin });
+      }),
+    );
+  providers
+    .command('test <id>')
+    .description('Test connectivity with the stored key and refresh the model catalogue')
+    .action(action(async (id, _o, cmd) => providersTest(await getClient(globals(cmd)), id, globals(cmd))));
+  providers
+    .command('refresh <id>')
+    .description('Refresh the model catalogue (tests the connection)')
+    .action(action(async (id, _o, cmd) => providersTest(await getClient(globals(cmd)), id, globals(cmd))));
+  providers
+    .command('models <id>')
+    .description('List cached models for a provider')
+    .action(action(async (id, _o, cmd) => providersModels(await getClient(globals(cmd)), id, globals(cmd))));
+  providers
+    .command('default <id>')
+    .description('Set the default provider')
+    .action(action(async (id, _o, cmd) => providersDefault(await getClient(globals(cmd)), id, globals(cmd))));
+  providers
+    .command('delete <id>')
+    .description('Delete a provider (not allowed while used by active tasks)')
+    .action(action(async (id, _o, cmd) => providersDelete(await getClient(globals(cmd)), id, globals(cmd))));
+
+  // ---------------- Projects ----------------
+  const projects = program.command('projects').description('Manage projects and authorized scope entries');
+  projects
+    .command('list')
+    .description('List projects with task/finding counts')
+    .action(action(async (_o, cmd) => projectsList(await getClient(globals(cmd)), globals(cmd))));
+  projects
+    .command('create <name>')
+    .description('Create a project')
+    .option('--client <client>', 'Client / program name')
+    .option('--description <description>')
+    .action(
+      action(async (name, opts, cmd) => {
+        const g = globals(cmd);
+        await projectsCreate(await getClient(g), name, { ...g, client: opts.client, description: opts.description });
+      }),
+    );
+  projects
+    .command('show <id>')
+    .description('Show project, scopes, recent tasks and findings')
+    .action(action(async (id, _o, cmd) => projectsShow(await getClient(globals(cmd)), id, globals(cmd))));
+  projects
+    .command('update <id>')
+    .description('Update project fields')
+    .option('--name <name>')
+    .option('--client <client>')
+    .option('--description <description>')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await projectsUpdate(await getClient(g), id, { ...g, name: opts.name, clientName: opts.client, description: opts.description });
+      }),
+    );
+  projects
+    .command('delete <id>')
+    .description('Delete a project (must have no tasks)')
+    .option('-y, --yes', 'Skip confirmation')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await projectsDelete(await getClient(g), id, { ...g, yes: opts.yes });
+      }),
+    );
+  const scope = projects.command('scope').description('Manage project scope entries');
+  scope
+    .command('list <project>')
+    .description('List project scope entries')
+    .action(action(async (project, _o, cmd) => scopesList(await getClient(globals(cmd)), project, globals(cmd))));
+  scope
+    .command('add <project>')
+    .description('Add a scope entry')
+    .addOption(new Option('--type <type>', 'Scope type').choices(['domain', 'url', 'ip', 'cidr']).default('domain'))
+    .option('--value <value>', 'Domain, URL, IP or CIDR')
+    .option('--subdomains', 'Allow subdomains (domain scope)')
+    .option('--ports <ports>', 'Restrict to comma-separated ports (e.g. 80,443)')
+    .option('--notes <notes>')
+    .action(
+      action(async (project, opts, cmd) => {
+        const g = globals(cmd);
+        await scopesAdd(await getClient(g), project, { ...g, type: opts.type, value: opts.value, subdomains: opts.subdomains, ports: opts.ports, notes: opts.notes });
+      }),
+    );
+  scope
+    .command('remove <project> <scopeId>')
+    .description('Remove a project scope entry')
+    .action(action(async (project, scopeId, _o, cmd) => scopesRemove(await getClient(globals(cmd)), project, scopeId, globals(cmd))));
+
+  // ---------------- Tasks ----------------
+  const tasks = program.command('tasks').description('Create, control and monitor assessment and retest tasks');
+  tasks
+    .command('list')
+    .description('List tasks')
+    .option('--project <id>', 'Filter by project')
+    .option('--status <status>', 'Filter by status (comma-separated allowed)')
+    .option('--kind <kind>', 'assessment or retest')
+    .option('--search <text>', 'Search title/goal/target')
+    .option('--limit <n>', 'Maximum rows')
+    .action(
+      action(async (opts, cmd) => {
+        const g = globals(cmd);
+        await tasksList(await getClient(g), { ...g, project: opts.project, status: opts.status, kind: opts.kind, search: opts.search, limit: intOpt(opts.limit) });
+      }),
+    );
+  tasks
+    .command('create')
+    .description('Create a testing task. Requires explicit authorization attestation. Omit flags in an interactive terminal to be prompted.')
+    .option('--project <id>', 'Project id')
+    .option('--title <title>', 'Task title')
+    .option('--target <target>', 'Scope target (repeatable): URL, domain, "domain example.com subdomains", IP, CIDR', collect, [])
+    .option('--goal <goal>', 'Testing goal')
+    .option('--instructions <text>', 'Operator instructions')
+    .option('--instructions-file <path>', 'Read operator instructions from a file')
+    .addOption(new Option('--profile <profile>', 'Testing profile').choices(['full', 'web', 'api', 'recon', 'custom']))
+    .option('--authorized', 'Explicit attestation that you are authorized to test the targets')
+    .option('--authorization-note <note>', 'Authorization reference (ownership, engagement, bug bounty scope)')
+    .option('--allow-state-changes', 'Pre-approve state-changing HTTP requests and browser clicks/JS for this task (otherwise each needs operator approval)')
+    .option('--provider <id>', 'Assessment provider id (default from settings/default provider)')
+    .option('--model <model>', 'Assessment model')
+    .option('--verifier-provider <id>', 'Verifier provider id')
+    .option('--verifier-model <model>', 'Verifier model')
+    .option('--thinking <level>', 'off|minimal|low|medium|high|xhigh|max')
+    .option('--max-turns <n>', 'Maximum assistant turns')
+    .option('--timeout <seconds>', 'Task timeout in seconds')
+    .option('--start', 'Start immediately after creation')
+    .action(
+      action(async (opts, cmd) => {
+        const g = globals(cmd);
+        await tasksCreate(await getClient(g), {
+          ...g,
+          project: opts.project,
+          title: opts.title,
+          target: opts.target,
+          goal: opts.goal,
+          instructions: opts.instructions,
+          instructionsFile: opts.instructionsFile,
+          profile: opts.profile,
+          authorized: Boolean(opts.authorized),
+          authorizationNote: opts.authorizationNote,
+          allowStateChanges: Boolean(opts.allowStateChanges),
+          provider: opts.provider,
+          model: opts.model,
+          verifierProvider: opts.verifierProvider,
+          verifierModel: opts.verifierModel,
+          thinking: opts.thinking,
+          maxTurns: intOpt(opts.maxTurns),
+          timeout: intOpt(opts.timeout),
+          start: Boolean(opts.start),
+        });
+      }),
+    );
+  tasks
+    .command('show <id>')
+    .description('Show task details, scope, summary, checkpoints and pending approvals')
+    .action(action(async (id, _o, cmd) => tasksShow(await getClient(globals(cmd)), id, globals(cmd))));
+  for (const act of ['start', 'resume', 'stop', 'cancel'] as const) {
+    tasks
+      .command(`${act} <id>`)
+      .description(`${act[0].toUpperCase() + act.slice(1)} a task`)
+      .action(
+        action(async (id, _o, cmd) => {
+          const g = globals(cmd);
+          await tasksAction(await getClient(g), id, act, g);
+        }),
+      );
+  }
+  tasks
+    .command('pause <id>')
+    .description('Pause a running task (aborts the current agent turn, checkpoints and closes the Pi process; resume continues the session)')
+    .option('--reason <reason>', 'Pause reason')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await tasksAction(await getClient(g), id, 'pause', { ...g, reason: opts.reason });
+      }),
+    );
+  tasks
+    .command('restart <id>')
+    .description('Restart a finished task as a new linked task (retains history)')
+    .option('--no-start', 'Create the restarted task without starting it')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await tasksRestart(await getClient(g), id, { ...g, noStart: opts.start === false });
+      }),
+    );
+  tasks
+    .command('delete <id>')
+    .description('Delete a queued or finished task and its findings/evidence')
+    .option('-y, --yes', 'Skip confirmation')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await tasksDelete(await getClient(g), id, { ...g, yes: opts.yes });
+      }),
+    );
+  tasks
+    .command('logs <id>')
+    .description('Show task execution logs/events (optionally follow live)')
+    .option('-f, --follow', 'Follow live until the task reaches a terminal state')
+    .option('--limit <n>', 'Number of existing events to show')
+    .option('--level <level>', 'Filter by level: info|warn|error|success')
+    .option('--types <types>', 'Comma-separated event types')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await tasksLogs(await getClient(g), id, { ...g, follow: Boolean(opts.follow), limit: intOpt(opts.limit), level: opts.level, types: opts.types });
+      }),
+    );
+  tasks
+    .command('watch <id>')
+    .description('Live monitor a task: agent messages, tool calls, verifier verdicts, approvals, status changes')
+    .action(action(async (id, _o, cmd) => tasksWatch(await getClient(globals(cmd)), id, globals(cmd))));
+
+  // ---------------- Findings ----------------
+  const findings = program.command('findings').description('Inspect, triage, retest and export vulnerability findings');
+  findings
+    .command('list')
+    .description('List findings (filters combine)')
+    .option('--project <id>')
+    .option('--task <id>')
+    .option('--verification <status>', 'pending|confirmed|potential|inconclusive|falsified (comma-separated)')
+    .option('--status <status>', 'new|triaged|accepted|fixed|duplicate|false_positive|wontfix')
+    .option('--severity <sev>', 'critical|high|medium|low|info')
+    .option('--category <category>')
+    .option('--retest <state>', 'none|requested|running|still_present|fixed|partial|inconclusive')
+    .option('--search <text>')
+    .option('--limit <n>')
+    .action(
+      action(async (opts, cmd) => {
+        const g = globals(cmd);
+        await findingsList(await getClient(g), { ...g, project: opts.project, task: opts.task, verification: opts.verification, status: opts.status, severity: opts.severity, category: opts.category, retest: opts.retest, search: opts.search, limit: intOpt(opts.limit) });
+      }),
+    );
+  findings
+    .command('show <id>')
+    .description('Show finding details, reproduction, evidence, verification record and retest history')
+    .option('--full', 'Print longer evidence excerpts')
+    .action(action(async (id, opts, cmd) => findingsShow(await getClient(globals(cmd)), id, { ...globals(cmd), full: Boolean(opts.full) })));
+  findings
+    .command('retest <id>')
+    .description('Request an independent retest of a finding (creates a task controllable from CLI and dashboard)')
+    .option('--notes <notes>', 'Notes for the retest agent (e.g. what changed)')
+    .option('--no-start', 'Queue the retest without starting it')
+    .option('--provider <id>', 'Provider id override for the retest agent')
+    .option('--model <model>', 'Model override for the retest agent')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await findingsRetest(await getClient(g), id, { ...g, notes: opts.notes, noStart: opts.start === false, provider: opts.provider, model: opts.model });
+      }),
+    );
+  findings
+    .command('update <id>')
+    .description('Triage a finding: status, verification verdict (manual), severity, confidence, duplicate link, description/impact/remediation')
+    .option('--status <status>', 'new|triaged|accepted|fixed|duplicate|false_positive|wontfix')
+    .option('--verification <status>', 'Manual verification override: pending|confirmed|potential|inconclusive|falsified')
+    .option('--confidence <c>', 'high|medium|low')
+    .option('--severity <sev>', 'critical|high|medium|low|info')
+    .option('--duplicate-of <findingId>', 'Canonical finding id, or "none" to clear')
+    .option('--note <note>', 'Reason/note for the change (stored in audit + verification record)')
+    .option('--description <text>')
+    .option('--impact <text>')
+    .option('--remediation <text>')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await findingsUpdate(await getClient(g), id, { ...g, status: opts.status, verification: opts.verification, confidence: opts.confidence, severity: opts.severity, duplicateOf: opts.duplicateOf, note: opts.note, description: opts.description, impact: opts.impact, remediation: opts.remediation });
+      }),
+    );
+  findings
+    .command('delete <id>')
+    .description('Delete a finding (not allowed with an active retest)')
+    .option('-y, --yes', 'Skip confirmation')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await findingsDelete(await getClient(g), id, { ...g, yes: opts.yes });
+      }),
+    );
+  findings
+    .command('evidence <findingId> [evidenceId]')
+    .description('List evidence for a finding, or print/save one evidence item (--out file)')
+    .option('--out <file>', 'Save evidence content to a file (e.g. screenshot .png)')
+    .action(
+      action(async (findingId, evidenceId, opts, cmd) => {
+        const g = globals(cmd);
+        await findingsEvidence(await getClient(g), findingId, evidenceId, { ...g, out: opts.out });
+      }),
+    );
+
+  // ---------------- Retests ----------------
+  const retests = program.command('retests').description('Inspect and control retest workflows (backed by retest tasks)');
+  retests
+    .command('list')
+    .description('List retests')
+    .option('--finding <id>')
+    .option('--limit <n>')
+    .action(
+      action(async (opts, cmd) => {
+        const g = globals(cmd);
+        await retestsList(await getClient(g), { ...g, finding: opts.finding, limit: intOpt(opts.limit) });
+      }),
+    );
+  retests
+    .command('show <id>')
+    .description('Show retest verdict, comparison and evidence')
+    .action(action(async (id, _o, cmd) => retestsShow(await getClient(globals(cmd)), id, globals(cmd))));
+  for (const act of ['pause', 'resume', 'stop', 'cancel'] as const) {
+    retests
+      .command(`${act} <id>`)
+      .description(`${act[0].toUpperCase() + act.slice(1)} the retest task for a retest id`)
+      .action(
+        action(async (id, _o, cmd) => {
+          const g = globals(cmd);
+          await retestsAction(await getClient(g), id, act, g);
+        }),
+      );
+  }
+
+  // ---------------- Approvals ----------------
+  const approvals = program.command('approvals').description('Review and decide state-changing action approvals');
+  approvals
+    .command('list')
+    .description('List approvals (pending by default; --all for decided)')
+    .option('--status <status>', 'pending|approved|denied')
+    .option('--task <id>')
+    .option('--all', 'Include decided approvals')
+    .action(
+      action(async (opts, cmd) => {
+        const g = globals(cmd);
+        await approvalsList(await getClient(g), { ...g, status: opts.status, task: opts.task, all: opts.all });
+      }),
+    );
+  approvals
+    .command('approve <id>')
+    .description('Approve one specific state-changing action')
+    .option('--note <note>')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await approvalsDecide(await getClient(g), id, 'approve', { ...g, note: opts.note });
+      }),
+    );
+  approvals
+    .command('deny <id>')
+    .description('Deny one specific state-changing action')
+    .option('--note <note>')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await approvalsDecide(await getClient(g), id, 'deny', { ...g, note: opts.note });
+      }),
+    );
+
+  // ---------------- Reports ----------------
+  const reports = program.command('reports').description('Generate and export professional Markdown/HTML/JSON reports (never auto-submitted)');
+  reports
+    .command('list')
+    .description('List generated reports')
+    .option('--project <id>')
+    .option('--task <id>')
+    .option('--limit <n>')
+    .action(
+      action(async (opts, cmd) => {
+        const g = globals(cmd);
+        await reportsList(await getClient(g), { ...g, project: opts.project, task: opts.task, limit: intOpt(opts.limit) });
+      }),
+    );
+  reports
+    .command('create')
+    .description('Generate report(s) for a project or task')
+    .option('--project <id>')
+    .option('--task <id>')
+    .option('--title <title>')
+    .option('--format <formats>', 'markdown,md,html,json or all (comma-separated)', 'all')
+    .action(
+      action(async (opts, cmd) => {
+        const g = globals(cmd);
+        await reportsCreate(await getClient(g), { ...g, project: opts.project, task: opts.task, title: opts.title, format: opts.format });
+      }),
+    );
+  reports
+    .command('download <id>')
+    .description('Download a report file (default: ./<reportId>.<ext>)')
+    .option('-o, --out <file>', 'Output file path')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await reportsDownload(await getClient(g), id, { ...g, out: opts.out });
+      }),
+    );
+  reports
+    .command('show <id>')
+    .description('Show report metadata and content preview')
+    .action(action(async (id, _o, cmd) => reportsShow(await getClient(globals(cmd)), id, globals(cmd))));
+  reports
+    .command('delete <id>')
+    .description('Delete a generated report')
+    .option('-y, --yes')
+    .action(
+      action(async (id, opts, cmd) => {
+        const g = globals(cmd);
+        await reportsDelete(await getClient(g), id, { ...g, yes: opts.yes });
+      }),
+    );
+
+  // ---------------- Settings ----------------
+  const settings = program.command('settings').description('View and update platform configuration (agent role models, verification, approvals, defaults)');
+  settings
+    .command('show')
+    .description('Show current settings')
+    .action(action(async (_o, cmd) => settingsShow(await getClient(globals(cmd)), globals(cmd))));
+  settings
+    .command('set')
+    .description('Update settings non-interactively (only the flags you pass are changed)')
+    .option('--max-turns <n>', 'Default max turns for new tasks')
+    .option('--timeout <seconds>', 'Default task timeout in seconds')
+    .option('--default-profile <profile>', 'full|web|api|recon|custom')
+    .option('--auto-verify <on|off>', 'Automatically verify candidate findings')
+    .option('--auto-report <on|off>', 'Auto-generate reports on task completion')
+    .option('--require-approval <on|off>', 'Require operator approval for state-changing actions')
+    .option('--default-allow-state-changes <on|off>', 'Pre-approve state changes by default on new tasks')
+    .option('--browser <on|off>', 'Enable browser testing tools')
+    .option('--approval-timeout <seconds>', 'Approval request timeout')
+    .option('--stop-grace <seconds>', 'Graceful stop grace period')
+    .option('--assessment-provider <id|default>', 'Provider id for assessment role')
+    .option('--assessment-model <model|default>', 'Model for assessment role')
+    .option('--verifier-provider <id|default>', 'Provider id for verifier role')
+    .option('--verifier-model <model|default>', 'Model for verifier role')
+    .option('--retest-provider <id|default>', 'Provider id for retest role')
+    .option('--retest-model <model|default>', 'Model for retest role')
+    .option('--thinking <level>', 'Thinking level (applies to assessment, or verifier/retest unless overridden)')
+    .option('--verifier-thinking <level>', 'Thinking level for verifier role')
+    .option('--retest-thinking <level>', 'Thinking level for retest role')
+    .action(
+      action(async (opts, cmd) => {
+        const g = globals(cmd);
+        await settingsSet(await getClient(g), { ...g, ...opts });
+      }),
+    );
+
+  // ---------------- Audit ----------------
+  program
+    .command('audit')
+    .description('Show the operator audit log')
+    .option('--limit <n>')
+    .option('--project <id>')
+    .action(
+      action(async (opts, cmd) => {
+        const g = globals(cmd);
+        await auditList(await getClient(g), { ...g, limit: intOpt(opts.limit), project: opts.project });
+      }),
+    );
+
+  // ---------------- REPL ----------------
+  program
+    .command('repl')
+    .description('Interactive terminal console (all commands, task/finding shortcuts, live watch)')
+    .action(
+      action(async (_opts, cmd) => {
+        const g = globals(cmd);
+        const prefix: string[] = [];
+        if (g.url) prefix.push('--url', g.url);
+        if (g.dataDir) prefix.push('--data-dir', g.dataDir);
+        if (g.port) prefix.push('--port', String(g.port));
+        if (g.host) prefix.push('--host', g.host);
+        const executor = async (argv: string[]): Promise<void> => {
+          // Commands that keep running (watch/follow) cannot be interrupted without leaving the REPL awkwardly; they are allowed.
+          const savedExit = process.exitCode;
+          try {
+            await program.parseAsync([...prefix, ...argv], { from: 'user' });
+          } catch (err) {
+            if (err instanceof CommanderError) {
+              if (err.code !== 'commander.helpDisplayed' && err.code !== 'commander.version' && err.exitCode !== 0) {
+                // Commander already printed usage error; keep the REPL alive.
+              }
+            } else {
+              handleError(err);
+            }
+          } finally {
+            process.exitCode = savedExit;
+          }
+        };
+        await runRepl(executor);
+      }),
+    );
+
+  return program;
+}
+
+export async function runCli(argv: string[] = process.argv): Promise<void> {
+  const program = buildProgram();
+  program.exitOverride();
+  program.configureOutput({
+    writeErr: (str) => process.stderr.write(str),
+  });
+  try {
+    await program.parseAsync(argv);
+  } catch (err) {
+    if (err instanceof CommanderError) {
+      if (err.code === 'commander.helpDisplayed' || err.code === 'commander.version' || err.exitCode === 0) {
+        process.exitCode = 0;
+      } else {
+        process.exitCode = err.exitCode || 1;
+      }
+      return;
+    }
+    handleError(err);
+  }
+}

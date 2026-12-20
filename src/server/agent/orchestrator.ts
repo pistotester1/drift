@@ -1,0 +1,1651 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { CreateTaskInput, Finding, Project, Retest, ScopeEntry, Task, TaskEvent, TaskPhase, TaskProfile, ThinkingLevel } from '../../shared/types.js';
+import { TASK_PROFILES, TASK_STATUSES, TERMINAL_TASK_STATUSES } from '../../shared/types.js';
+import { RuntimePaths } from '../config.js';
+import { EventBus } from '../events.js';
+import { HttpError } from '../repositories/approvals.js';
+import { ApprovalService } from '../repositories/approvals.js';
+import { FindingRepo } from '../repositories/findings.js';
+import { ProjectRepo, normalizeScopeEntry } from '../repositories/projects.js';
+import { AuditRepo, SettingsRepo } from '../repositories/settings.js';
+import { TaskRepo } from '../repositories/tasks.js';
+import { TrafficRepo } from '../repositories/traffic.js';
+import { ProviderService } from '../providers/service.js';
+import { ReportService } from '../reports/service.js';
+import { parseScopeSpec } from '../scope.js';
+import { BrowserManager } from '../tools/browser.js';
+import { hashToken, newId, nowIso, randomToken, redactText } from '../crypto.js';
+import { PiRpcClient, type PiRecord } from './rpc-client.js';
+import { buildInitialUserPrompt, buildResumeUserPrompt, buildRetestResumePrompt, buildRetestUserPrompt, buildStopSteerMessage, buildSystemPrompt, buildVerifierUserPrompt, type PromptRole } from './prompts.js';
+
+export interface OrchestratorDeps {
+  paths: RuntimePaths;
+  baseUrl: () => string;
+  piCliPath: string;
+  extensionPath: string;
+  tasks: TaskRepo;
+  projects: ProjectRepo;
+  findings: FindingRepo;
+  traffic: TrafficRepo;
+  providers: ProviderService;
+  settings: SettingsRepo;
+  approvals: ApprovalService;
+  reports: ReportService;
+  browser: BrowserManager;
+  bus: EventBus;
+  audit: AuditRepo;
+}
+
+interface SettleInfo {
+  aborted: boolean;
+  crashed?: boolean;
+  code?: number | null;
+  signal?: NodeJS.Signals | null;
+  error?: string;
+}
+
+interface ActiveRun {
+  taskId: string;
+  role: PromptRole;
+  findingId?: string;
+  rpc: PiRpcClient;
+  tokenHash: string;
+  settle: Promise<SettleInfo>;
+  settled: boolean;
+  resolveSettle: (info: SettleInfo) => void;
+  resetSettle: () => void;
+  unsubs: Array<() => void>;
+  heartbeat?: NodeJS.Timeout;
+  timeout?: NodeJS.Timeout;
+  stopTimer?: NodeJS.Timeout;
+  deltaBuf: string;
+  deltaTimer?: NodeJS.Timeout;
+  lastAssistantText: string;
+  reminders: number;
+  turns: number;
+  cleanupStarted: boolean;
+  limitExceeded?: string;
+  timeoutExceeded?: string;
+  abortSent?: boolean;
+  sessionFile?: string;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function trunc(s: string, max: number): string {
+  return s.length > max ? s.slice(0, max) + '…' : s;
+}
+
+function isTerminal(status: string): boolean {
+  return (TERMINAL_TASK_STATUSES as string[]).includes(status);
+}
+
+function cleanPiEnv(baseUrl: string, apiKey: string, agentToken: string, taskId: string, role: PromptRole, agentDir: string): NodeJS.ProcessEnv {
+  const keep = ['PATH', 'Path', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'SystemRoot', 'SYSTEMROOT', 'WINDIR', 'windir', 'COMSPEC', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'TZ'];
+  const env: NodeJS.ProcessEnv = {};
+  for (const k of keep) if (process.env[k] !== undefined) env[k] = process.env[k];
+  env.PROOFHOUND_API_URL = baseUrl;
+  env.PROOFHOUND_AGENT_TOKEN = agentToken;
+  env.PROOFHOUND_TASK_ID = taskId;
+  env.PROOFHOUND_AGENT_ROLE = role;
+  env.PROOFHOUND_LLM_KEY = apiKey;
+  env.PI_CODING_AGENT_DIR = agentDir;
+  env.PI_OFFLINE = '1';
+  env.NO_COLOR = '1';
+  env.FORCE_COLOR = '0';
+  env.TERM = 'dumb';
+  return env;
+}
+
+function extractAssistantText(message: Record<string, unknown>): string {
+  const content = message.content;
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((b): b is Record<string, unknown> => Boolean(b) && typeof b === 'object' && (b as Record<string, unknown>).type === 'text')
+    .map((b) => String(b.text ?? ''))
+    .join('\n')
+    .trim();
+}
+
+export class Orchestrator {
+  private readonly runs = new Map<string, ActiveRun>();
+  private readonly controlLocks = new Map<string, Promise<void>>();
+  private shuttingDown = false;
+
+  constructor(private readonly deps: OrchestratorDeps) {}
+
+  // -------------------------------------------------------------------------
+  // Helpers
+  // -------------------------------------------------------------------------
+
+  private async withControl<T>(taskId: string, fn: () => Promise<T> | T): Promise<T> {
+    const prev = this.controlLocks.get(taskId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const chained = prev.catch(() => undefined).then(() => current);
+    this.controlLocks.set(taskId, chained);
+    await prev.catch(() => undefined);
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.controlLocks.get(taskId) === chained) {
+        // Keep the resolved promise; deleting could race with a waiter that already captured `prev`.
+        void chained.finally(() => {
+          if (this.controlLocks.get(taskId) === chained) this.controlLocks.delete(taskId);
+        });
+      }
+    }
+  }
+
+  private addEvent(taskId: string, event: Omit<TaskEvent, 'id' | 'taskId' | 'ts' | 'data'> & { data?: Record<string, unknown> | null }): TaskEvent {
+    const e = this.deps.tasks.addEvent(taskId, event);
+    this.deps.bus.emit('task.event', { taskId, event: e });
+    return e;
+  }
+
+  private emitTask(taskId: string): Task | undefined {
+    const t = this.deps.tasks.get(taskId);
+    if (t) this.deps.bus.emit('task.updated', { task: t });
+    return t;
+  }
+
+  private syncRetestStatus(taskId: string, status: string, extra: { error?: string; startedAt?: string; endedAt?: string | null } = {}): Retest | undefined {
+    const retest = this.deps.findings.getRetestByTask(taskId);
+    if (!retest) return undefined;
+    const patch: Parameters<FindingRepo['updateRetest']>[1] = { status };
+    if (extra.error !== undefined) patch.error = extra.error;
+    if (extra.startedAt) patch.startedAt = extra.startedAt;
+    if (extra.endedAt !== undefined) patch.endedAt = extra.endedAt;
+    const updated = this.deps.findings.updateRetest(retest.id, patch);
+    this.deps.bus.emit('retest.updated', { retestId: retest.id, findingId: retest.findingId, taskId, status });
+    return updated;
+  }
+
+  /** Latest completed retest verdict determines the finding's retest state after a canceled/failed attempt. */
+  private restoreRetestState(findingId: string): void {
+    const retests = this.deps.findings.listRetestsForFinding(findingId);
+    const completed = retests.find((r) => r.status === 'completed' && r.verdict);
+    const map: Record<string, string> = { still_present: 'still_present', fixed: 'fixed', partial: 'partial', inconclusive: 'inconclusive' };
+    const state = completed?.verdict ? map[completed.verdict] ?? 'none' : 'none';
+    this.deps.findings.updateFindingRetestState(findingId, state as Finding['retestState']);
+    this.deps.bus.emit('finding.updated', { findingId });
+  }
+
+  private async abortAndWait(run: ActiveRun, waitMs = 6000): Promise<void> {
+    if (run.settled) return;
+    if (!run.abortSent) {
+      run.abortSent = true;
+      try {
+        await run.rpc.abort(10000);
+      } catch {
+        /* fall through to kill */
+      }
+    }
+    const settled = await Promise.race([run.settle.then(() => true), delay(waitMs).then(() => false)]);
+    if (!settled) {
+      await run.rpc.kill();
+      await Promise.race([run.settle, delay(1500)]);
+    }
+  }
+
+  private async cleanupRun(run: ActiveRun): Promise<void> {
+    if (run.cleanupStarted) return;
+    run.cleanupStarted = true;
+    try {
+      this.flushDelta(run);
+    } catch {
+      /* ignore */
+    }
+    if (run.deltaTimer) clearTimeout(run.deltaTimer);
+    if (run.heartbeat) clearInterval(run.heartbeat);
+    if (run.timeout) clearTimeout(run.timeout);
+    if (run.stopTimer) clearTimeout(run.stopTimer);
+    for (const u of run.unsubs) {
+      try {
+        u();
+      } catch {
+        /* ignore */
+      }
+    }
+    run.unsubs = [];
+    try {
+      await run.rpc.close(1500);
+    } catch {
+      /* ignore */
+    }
+    const auth = this.deps.tasks.getAgentAuth(run.taskId);
+    if (auth && auth.tokenHash === run.tokenHash) this.deps.tasks.setAgentAuth(run.taskId, null, '');
+    if (this.runs.get(run.taskId) === run) this.runs.delete(run.taskId);
+  }
+
+  /** Wait until a Pi run has fully exited and cleaned up so a new process can safely resume its session file. */
+  private async waitForRunRemoval(taskId: string, timeoutMs = 6000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (this.runs.has(taskId) && Date.now() < deadline) {
+      await delay(40);
+    }
+    const leftover = this.runs.get(taskId);
+    if (leftover) await this.cleanupRun(leftover);
+  }
+
+  // -------------------------------------------------------------------------
+  // Startup recovery / shutdown
+  // -------------------------------------------------------------------------
+
+  /** Called once at server start: no agents are running yet, so active tasks become paused and resumable. */
+  recoverAfterRestart(): number {
+    let recovered = 0;
+    const active = this.deps.tasks.list({ status: 'running,waiting_approval,stopping', limit: 500 });
+    for (const task of active) {
+      this.deps.approvals.cancelPendingForTask(task.id, 'Interrupted by server restart');
+      this.deps.tasks.update(task.id, {
+        status: 'paused',
+        pauseReason: 'Server restarted while the task was active',
+        pausedAt: nowIso(),
+        currentAgent: '',
+        error: '',
+      });
+      this.deps.tasks.setAgentAuth(task.id, null, '');
+      if (task.kind === 'retest') {
+        this.syncRetestStatus(task.id, 'paused');
+      }
+      const e = this.deps.tasks.addEvent(task.id, {
+        type: 'task_recovered',
+        level: 'warn',
+        source: 'system',
+        message: 'Task was active when the server stopped. It has been safely paused; resume it to continue from the saved Pi session.',
+      });
+      this.deps.bus.emit('task.event', { taskId: task.id, event: e });
+      this.deps.tasks.addCheckpoint(task.id, 'recovered', { at: nowIso(), reason: 'server_restart' });
+      this.emitTask(task.id);
+      recovered++;
+    }
+    // Any remaining pending approvals belong to tasks that are no longer waiting.
+    const pending = this.deps.approvals.list({ status: 'pending', limit: 1000 });
+    for (const a of pending) this.deps.approvals.cancelPendingForTask(a.taskId, 'Interrupted by server restart');
+    return recovered;
+  }
+
+  async interruptAll(reason = 'Server shutting down'): Promise<void> {
+    this.shuttingDown = true;
+    const activeIds = new Set<string>(this.runs.keys());
+    for (const t of this.deps.tasks.list({ status: 'running,waiting_approval,stopping', limit: 500 })) activeIds.add(t.id);
+    for (const taskId of activeIds) {
+      await this.withControl(taskId, async () => {
+        const task = this.deps.tasks.get(taskId);
+        if (!task || !['running', 'waiting_approval', 'stopping'].includes(task.status)) return;
+        this.deps.tasks.update(taskId, { status: 'paused', pauseReason: reason, pausedAt: nowIso(), currentAgent: '', stopRequested: false });
+        this.deps.approvals.cancelPendingForTask(taskId, reason);
+        this.deps.tasks.setAgentAuth(taskId, null, '');
+        if (task.kind === 'retest') this.syncRetestStatus(taskId, 'paused');
+        this.addEvent(taskId, { type: 'task_interrupted', level: 'warn', source: 'system', message: `${reason}; task paused and checkpointed` });
+        this.deps.tasks.addCheckpoint(taskId, 'shutdown', { at: nowIso(), stage: task.runState.stage ?? task.agentRole });
+        this.emitTask(taskId);
+      });
+    }
+    const runs = [...this.runs.values()];
+    await Promise.allSettled(
+      runs.map(async (run) => {
+        if (!run.settled) {
+          try {
+            await run.rpc.abort(4000);
+          } catch {
+            /* ignore */
+          }
+        }
+      }),
+    );
+    await delay(400);
+    await Promise.allSettled(runs.map((r) => r.rpc.kill()));
+    await Promise.allSettled(runs.map((r) => this.cleanupRun(r)));
+    await this.deps.browser.closeAll();
+  }
+
+  // -------------------------------------------------------------------------
+  // Task creation and editing
+  // -------------------------------------------------------------------------
+
+  private buildTaskScope(input: CreateTaskInput, project: Project): { scope: ScopeEntry[]; target: string } {
+    const scope: ScopeEntry[] = [];
+    const targets = (input.targets ?? []).map((t) => String(t).trim()).filter(Boolean);
+    try {
+      if (Array.isArray(input.scope) && input.scope.length) {
+        for (const raw of input.scope as unknown[]) {
+          if (typeof raw === 'string') {
+            const text = raw.trim();
+            if (!text) continue;
+            scope.push(...parseScopeSpec(text));
+            continue;
+          }
+          const obj = raw as { value?: string; [k: string]: unknown };
+          const val = obj?.value;
+          if (!val) continue;
+          scope.push(normalizeScopeEntry(obj as import('../../shared/types.js').ScopeInput));
+        }
+      }
+      for (const target of targets) scope.push(...parseScopeSpec(target));
+      if (!scope.length) {
+        const projectScopes = this.deps.projects.listScopes(project.id);
+        for (const s of projectScopes) scope.push(normalizeScopeEntry(s));
+      }
+    } catch (err) {
+      throw new HttpError(400, `Invalid scope: ${(err as Error).message}`);
+    }
+    // dedupe
+    const seen = new Set<string>();
+    const deduped = scope.filter((s) => {
+      const key = `${s.type}|${s.value}|${s.allowSubdomains}|${s.ports}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    if (!deduped.length) throw new HttpError(400, 'At least one scope target is required. Provide targets (e.g. https://127.0.0.1:3000 or domain example.com subdomains) or configure project scope.');
+    const target = targets.length ? targets.join(', ') : deduped.map((s) => s.value).join(', ');
+    return { scope: deduped, target };
+  }
+
+  async createTask(input: CreateTaskInput, actor = 'operator'): Promise<Task> {
+    const project = this.deps.projects.resolve(String(input.projectId ?? ''));
+    if (!project) throw new HttpError(404, 'Project not found');
+    const title = String(input.title ?? '').trim();
+    if (title.length < 3) throw new HttpError(400, 'Task title must be at least 3 characters');
+    if (input.authorized !== true) throw new HttpError(400, 'Explicit authorization attestation is required: set authorized=true only when you are permitted to test the target.');
+    const authorizationNote = String(input.authorizationNote ?? '').trim();
+    if (authorizationNote.length < 5) throw new HttpError(400, 'An authorization note is required (e.g. "Owned lab", "HackerOne program scope #123").');
+    const settings = this.deps.settings.get();
+    const profile = (input.profile ?? settings.defaultProfile) as TaskProfile;
+    if (!TASK_PROFILES.includes(profile)) throw new HttpError(400, `Invalid profile. Use one of: ${TASK_PROFILES.join(', ')}`);
+    const { scope, target } = this.buildTaskScope(input, project);
+    if (input.providerId) this.deps.providers.resolveRow(input.providerId);
+    if (input.verifierProviderId) this.deps.providers.resolveRow(input.verifierProviderId);
+    const maxTurns = clampInt(input.maxTurns, 1, 500, settings.defaultMaxTurns);
+    const timeoutSeconds = clampInt(input.timeoutSeconds, 30, 86400, settings.defaultTimeoutSeconds);
+    const thinking = (input.thinking ?? 'medium') as ThinkingLevel;
+    const task = this.deps.tasks.create({
+      projectId: project.id,
+      kind: 'assessment',
+      title,
+      goal: String(input.goal ?? '').trim(),
+      target,
+      instructions: String(input.instructions ?? '').trim(),
+      profile,
+      scope,
+      authorized: true,
+      authorizationNote,
+      allowDestructive: Boolean(input.allowStateChanges),
+      maxTurns,
+      timeoutSeconds,
+      providerId: input.providerId ?? null,
+      model: String(input.model ?? '').trim(),
+      verifierProviderId: input.verifierProviderId ?? null,
+      verifierModel: String(input.verifierModel ?? '').trim(),
+      thinking,
+    });
+    this.addEvent(task.id, {
+      type: 'task_created',
+      level: 'info',
+      source: actor,
+      message: `Task created: ${task.title}`,
+      data: { projectId: project.id, target, profile, scope: scope.map((s) => `${s.type} ${s.value}`) },
+    });
+    this.deps.audit.add(actor, 'task.created', 'task', task.id, { projectId: project.id, title, profile, kind: 'assessment' });
+    this.emitTask(task.id);
+    this.deps.bus.emit('task.created', { taskId: task.id, projectId: project.id });
+    if (input.start) {
+      try {
+        return await this.startTask(task.id, actor);
+      } catch (err) {
+        const msg = redactText((err as Error).message);
+        this.deps.tasks.update(task.id, { error: msg });
+        this.addEvent(task.id, { type: 'start_failed', level: 'error', source: actor, message: `Could not start task: ${msg}` });
+        return this.emitTask(task.id)!;
+      }
+    }
+    return task;
+  }
+
+  async updateQueuedTask(idOrPrefix: string, patch: Partial<CreateTaskInput> & { title?: string; goal?: string; instructions?: string; profile?: TaskProfile; targets?: string[]; scope?: CreateTaskInput['scope']; authorized?: boolean; authorizationNote?: string; allowStateChanges?: boolean; providerId?: string; model?: string; verifierProviderId?: string; verifierModel?: string; thinking?: ThinkingLevel; maxTurns?: number; timeoutSeconds?: number }): Promise<Task> {
+    const task = this.resolveTask(idOrPrefix);
+    return this.withControl(task.id, async () => {
+      const fresh = this.deps.tasks.resolve(task.id);
+      if (!fresh) throw new HttpError(404, 'Task not found');
+      if (fresh.status !== 'queued') throw new HttpError(409, 'Only queued tasks can be edited. Pause/cancel active tasks before editing.');
+      const update: Parameters<TaskRepo['update']>[1] = {};
+      if (patch.title !== undefined) {
+        if (String(patch.title).trim().length < 3) throw new HttpError(400, 'Title too short');
+        update.title = String(patch.title).trim();
+      }
+      if (patch.goal !== undefined) update.goal = String(patch.goal).trim();
+      if (patch.instructions !== undefined) update.instructions = String(patch.instructions).trim();
+      if (patch.profile !== undefined) {
+        if (!TASK_PROFILES.includes(patch.profile)) throw new HttpError(400, 'Invalid profile');
+        update.profile = patch.profile;
+      }
+      if (patch.authorized !== undefined) {
+        if (patch.authorized !== true) throw new HttpError(400, 'Tasks cannot be saved without authorization attestation');
+        update.authorized = true;
+      }
+      if (patch.authorizationNote !== undefined) {
+        const note = String(patch.authorizationNote).trim();
+        if (note.length < 5) throw new HttpError(400, 'Authorization note is required');
+        update.authorizationNote = note;
+      }
+      if (patch.allowStateChanges !== undefined) update.allowDestructive = Boolean(patch.allowStateChanges);
+      if (patch.providerId !== undefined) {
+        if (patch.providerId) this.deps.providers.resolveRow(patch.providerId);
+        update.providerId = patch.providerId || null;
+        if (patch.model === undefined) update.model = '';
+      }
+      if (patch.model !== undefined) update.model = String(patch.model).trim();
+      if (patch.verifierProviderId !== undefined) {
+        if (patch.verifierProviderId) this.deps.providers.resolveRow(patch.verifierProviderId);
+        update.verifierProviderId = patch.verifierProviderId || null;
+        if (patch.verifierModel === undefined) update.verifierModel = '';
+      }
+      if (patch.verifierModel !== undefined) update.verifierModel = String(patch.verifierModel).trim();
+      if (patch.thinking !== undefined) update.thinking = patch.thinking;
+      if (patch.maxTurns !== undefined) update.maxTurns = clampInt(patch.maxTurns, 1, 500, fresh.maxTurns);
+      if (patch.timeoutSeconds !== undefined) update.timeoutSeconds = clampInt(patch.timeoutSeconds, 30, 86400, fresh.timeoutSeconds);
+      if (patch.targets !== undefined || patch.scope !== undefined) {
+        const project = this.deps.projects.get(fresh.projectId)!;
+        const built = this.buildTaskScope({ ...patch, projectId: fresh.projectId, title: fresh.title, authorized: true, authorizationNote: fresh.authorizationNote } as CreateTaskInput, project);
+        update.scope = built.scope;
+        update.target = built.target;
+      }
+      const updated = this.deps.tasks.update(fresh.id, update)!;
+      this.addEvent(fresh.id, { type: 'task_updated', level: 'info', source: 'operator', message: 'Queued task settings updated', data: { fields: Object.keys(patch) } });
+      this.deps.audit.add('operator', 'task.updated', 'task', fresh.id, { fields: Object.keys(patch) });
+      return this.emitTask(fresh.id)!;
+    });
+  }
+
+  async requestRetest(findingIdOrPrefix: string, opts: { notes?: string; start?: boolean; providerId?: string; model?: string; requestedBy?: string } = {}): Promise<{ task: Task; retest: Retest }> {
+    const finding = this.deps.findings.resolve(findingIdOrPrefix);
+    if (!finding) throw new HttpError(404, 'Finding not found');
+    const active = this.deps.findings.activeRetestForFinding(finding.id);
+    if (active) throw new HttpError(409, `A retest is already ${active.taskStatus ?? active.status} for this finding (${active.id}). Complete or cancel it first.`);
+    const original = this.deps.tasks.resolve(finding.taskId);
+    if (!original) throw new HttpError(409, 'Original task for this finding no longer exists; cannot inherit scope/authorization for a retest.');
+    if (!original.authorized) throw new HttpError(400, 'Original task has no authorization attestation; retest cannot proceed.');
+    if (opts.providerId) this.deps.providers.resolveRow(opts.providerId);
+    const notes = String(opts.notes ?? '').trim();
+    const maxTurns = Math.min(Math.max(original.maxTurns, 15), 30);
+    const timeoutSeconds = Math.min(Math.max(original.timeoutSeconds, 300), 1800);
+    const task = this.deps.tasks.create({
+      projectId: finding.projectId,
+      kind: 'retest',
+      findingId: finding.id,
+      title: `Retest: ${finding.title}`.slice(0, 240),
+      goal: `Independently determine whether finding ${finding.id} (${finding.title}) is still present, partially mitigated, or fixed.`,
+      target: original.target || finding.endpoint,
+      instructions: notes,
+      profile: 'custom',
+      scope: original.scope,
+      authorized: true,
+      authorizationNote: `Inherited from original task ${original.id}: ${original.authorizationNote}`,
+      allowDestructive: original.allowDestructive,
+      maxTurns,
+      timeoutSeconds,
+      providerId: opts.providerId || original.providerId,
+      model: opts.model ?? (opts.providerId ? '' : original.model),
+      thinking: original.thinking,
+    });
+    const retest = this.deps.findings.createRetest({ findingId: finding.id, taskId: task.id, requestedBy: opts.requestedBy ?? 'operator', notes });
+    this.addEvent(task.id, {
+      type: 'retest_created',
+      level: 'info',
+      source: opts.requestedBy ?? 'operator',
+      message: `Retest attempt ${retest.attempt} requested for finding ${finding.id}: ${finding.title}`,
+      data: { findingId: finding.id, retestId: retest.id, attempt: retest.attempt, notes },
+    });
+    this.addEvent(finding.taskId, {
+      type: 'finding_retest_requested',
+      level: 'info',
+      source: 'operator',
+      message: `Retest requested for ${finding.id} (retest ${retest.id}, task ${task.id})`,
+      data: { findingId: finding.id, retestId: retest.id, taskId: task.id },
+    });
+    this.deps.audit.add(opts.requestedBy ?? 'operator', 'finding.retest_requested', 'finding', finding.id, { taskId: task.id, retestId: retest.id, attempt: retest.attempt });
+    this.deps.bus.emit('retest.created', { retestId: retest.id, findingId: finding.id, taskId: task.id });
+    this.deps.bus.emit('finding.updated', { findingId: finding.id, taskId: finding.taskId, projectId: finding.projectId });
+    this.deps.bus.emit('task.created', { taskId: task.id, projectId: finding.projectId, kind: 'retest' });
+    let finalTask = task;
+    if (opts.start) {
+      try {
+        finalTask = await this.startTask(task.id, opts.requestedBy ?? 'operator');
+      } catch (err) {
+        const msg = redactText((err as Error).message);
+        this.deps.tasks.update(task.id, { error: msg });
+        this.addEvent(task.id, { type: 'start_failed', level: 'error', source: 'system', message: `Could not start retest: ${msg}` });
+        finalTask = this.emitTask(task.id)!;
+      }
+    }
+    return { task: finalTask, retest: this.deps.findings.getRetest(retest.id)! };
+  }
+
+  async restartTask(idOrPrefix: string, opts: { start?: boolean } = {}, actor = 'operator'): Promise<Task> {
+    const old = this.resolveTask(idOrPrefix);
+    if (!['completed', 'failed', 'canceled', 'stopped'].includes(old.status)) {
+      throw new HttpError(409, `Only finished tasks can be restarted (current status: ${old.status}). Pause/resume or cancel it instead.`);
+    }
+    if (old.kind === 'retest') throw new HttpError(400, 'Retest tasks are restarted by requesting a new retest on the finding.');
+    const task = this.deps.tasks.create({
+      projectId: old.projectId,
+      kind: 'assessment',
+      restartOf: old.id,
+      title: old.title,
+      goal: old.goal,
+      target: old.target,
+      instructions: old.instructions,
+      profile: old.profile,
+      scope: old.scope,
+      authorized: old.authorized,
+      authorizationNote: old.authorizationNote,
+      allowDestructive: old.allowDestructive,
+      maxTurns: old.maxTurns,
+      timeoutSeconds: old.timeoutSeconds,
+      providerId: old.providerId,
+      model: old.model,
+      verifierProviderId: old.verifierProviderId,
+      verifierModel: old.verifierModel,
+      thinking: old.thinking,
+    });
+    this.addEvent(task.id, { type: 'task_created', level: 'info', source: actor, message: `Task restarted from ${old.id}: ${task.title}`, data: { restartOf: old.id } });
+    this.addEvent(old.id, { type: 'task_restarted', level: 'info', source: actor, message: `Restarted as new task ${task.id}`, data: { newTaskId: task.id } });
+    this.deps.audit.add(actor, 'task.restarted', 'task', task.id, { restartOf: old.id });
+    this.emitTask(task.id);
+    this.emitTask(old.id);
+    this.deps.bus.emit('task.created', { taskId: task.id, projectId: task.projectId, restartOf: old.id });
+    if (opts.start) {
+      try {
+        return await this.startTask(task.id, actor);
+      } catch (err) {
+        const msg = redactText((err as Error).message);
+        this.deps.tasks.update(task.id, { error: msg });
+        this.addEvent(task.id, { type: 'start_failed', level: 'error', source: actor, message: `Could not start restarted task: ${msg}` });
+        return this.emitTask(task.id)!;
+      }
+    }
+    return task;
+  }
+
+  resolveTask(idOrPrefix: string): Task {
+    const task = this.deps.tasks.resolve(String(idOrPrefix ?? ''));
+    if (!task) throw new HttpError(404, `Task not found: ${idOrPrefix}`);
+    return task;
+  }
+
+  // -------------------------------------------------------------------------
+  // Start / resume
+  // -------------------------------------------------------------------------
+
+  private validateLaunchable(task: Task, role: PromptRole): void {
+    if (!task.authorized) throw new HttpError(400, 'Task lacks an authorization attestation and cannot run.');
+    if (!task.scope.length) throw new HttpError(400, 'Task has no scope entries and cannot run.');
+    if (task.kind === 'retest') {
+      const retest = this.deps.findings.getRetestByTask(task.id);
+      if (!retest) throw new HttpError(409, 'Retest record not found for this task.');
+      const finding = this.deps.findings.get(retest.findingId);
+      if (!finding) throw new HttpError(409, 'Finding for this retest no longer exists.');
+    }
+    try {
+      this.deps.providers.resolveForRole(role === 'verifier' ? 'verifier' : role === 'retest' ? 'retest' : 'assessment', task);
+    } catch (err) {
+      if (err instanceof HttpError) throw new HttpError(400, `Cannot start ${role} agent: ${err.message}`, 'provider_not_ready');
+      throw err;
+    }
+  }
+
+  async startTask(idOrPrefix: string, actor = 'operator'): Promise<Task> {
+    const task = this.resolveTask(idOrPrefix);
+    return this.withControl(task.id, async () => {
+      const fresh = this.deps.tasks.resolve(task.id);
+      if (!fresh) throw new HttpError(404, 'Task not found');
+      if (fresh.status !== 'queued') throw new HttpError(409, `Task is ${fresh.status}; only queued tasks can be started (use resume for paused tasks).`);
+      const role: PromptRole = fresh.kind === 'retest' ? 'retest' : 'assessment';
+      this.validateLaunchable(fresh, role);
+      const ts = nowIso();
+      this.deps.tasks.update(fresh.id, {
+        status: 'running',
+        startedAt: fresh.startedAt ?? ts,
+        pausedAt: null,
+        endedAt: null,
+        error: '',
+        pauseReason: '',
+        stopRequested: false,
+        finishCalled: false,
+        finishSummary: '',
+        currentAgent: role,
+        phase: fresh.kind === 'retest' ? 'retesting' : fresh.phase === 'planning' ? 'planning' : fresh.phase,
+        progress: fresh.kind === 'retest' ? Math.max(fresh.progress, 5) : Math.max(fresh.progress, 2),
+        runState: { ...fresh.runState, stage: role === 'retest' ? 'retest' : 'assessment' },
+        agentRole: role,
+      });
+      if (fresh.kind === 'retest') {
+        this.syncRetestStatus(fresh.id, 'running', { startedAt: ts, error: '' });
+        if (fresh.findingId) this.deps.findings.updateFindingRetestState(fresh.findingId, 'running');
+      }
+      this.addEvent(fresh.id, {
+        type: 'task_started',
+        level: 'info',
+        source: actor,
+        message: fresh.kind === 'retest' ? `Retest started (${role} agent)` : 'Assessment started',
+      });
+      this.emitTask(fresh.id);
+      let run: ActiveRun;
+      try {
+        run = await this.launchPiRun(fresh.id, role, { resume: false });
+      } catch (err) {
+        const msg = redactText((err as Error).message);
+        this.deps.tasks.update(fresh.id, { status: 'failed', endedAt: nowIso(), error: msg, currentAgent: '' });
+        this.deps.tasks.setAgentAuth(fresh.id, null, '');
+        if (fresh.kind === 'retest' && fresh.findingId) {
+          this.syncRetestStatus(fresh.id, 'failed', { error: msg, endedAt: nowIso() });
+          this.restoreRetestState(fresh.findingId);
+        }
+        this.addEvent(fresh.id, { type: 'task_failed', level: 'error', source: 'system', message: `Failed to launch agent: ${msg}` });
+        this.deps.bus.emit('task.updated', { task: this.emitTask(fresh.id) ?? fresh });
+        throw new HttpError(500, `Failed to launch Pi agent: ${msg}`);
+      }
+      if (role === 'retest') void this.afterRetestLaunch(fresh.id, run!).catch((err) => this.handleLoopCrash(fresh.id, err));
+      else void this.afterAssessmentLaunch(fresh.id, run!).catch((err) => this.handleLoopCrash(fresh.id, err));
+      return this.emitTask(fresh.id)!;
+    });
+  }
+
+  async resumeTask(idOrPrefix: string, actor = 'operator'): Promise<Task> {
+    const task = this.resolveTask(idOrPrefix);
+    return this.withControl(task.id, async () => {
+      const fresh = this.deps.tasks.resolve(task.id);
+      if (!fresh) throw new HttpError(404, 'Task not found');
+      if (fresh.status !== 'paused') throw new HttpError(409, `Task is ${fresh.status}; only paused tasks can be resumed.`);
+      const stage = String(fresh.runState.stage ?? (fresh.kind === 'retest' ? 'retest' : 'assessment'));
+      const role: PromptRole = fresh.kind === 'retest' || stage === 'retest' ? 'retest' : stage === 'verification' ? 'verifier' : 'assessment';
+      this.validateLaunchable(fresh, role === 'verifier' ? 'assessment' : role);
+      if (role === 'verifier') {
+        // Verifier uses its own provider/model resolution; validate it explicitly.
+        try {
+          this.deps.providers.resolveForRole('verifier', fresh);
+        } catch (err) {
+          throw new HttpError(400, `Cannot resume verification: ${(err as Error).message}`, 'provider_not_ready');
+        }
+      }
+      this.deps.tasks.update(fresh.id, { status: 'running', pausedAt: null, pauseReason: '', stopRequested: false, error: '', currentAgent: role, agentRole: role });
+      if (fresh.kind === 'retest') this.syncRetestStatus(fresh.id, 'running');
+      if (this.runs.has(fresh.id)) await this.waitForRunRemoval(fresh.id, 6000);
+      this.addEvent(fresh.id, { type: 'task_resumed', level: 'info', source: actor, message: `Task resumed (${role} stage)` });
+      this.emitTask(fresh.id);
+      if (role === 'assessment' || role === 'retest') {
+        let run: ActiveRun;
+        try {
+          run = await this.launchPiRun(fresh.id, role, { resume: true });
+        } catch (err) {
+          const msg = redactText((err as Error).message);
+          this.deps.tasks.update(fresh.id, { status: 'failed', endedAt: nowIso(), error: msg, currentAgent: '' });
+          this.deps.tasks.setAgentAuth(fresh.id, null, '');
+          if (fresh.kind === 'retest' && fresh.findingId) {
+            this.syncRetestStatus(fresh.id, 'failed', { error: msg, endedAt: nowIso() });
+            this.restoreRetestState(fresh.findingId);
+          }
+          this.addEvent(fresh.id, { type: 'task_failed', level: 'error', source: 'system', message: `Failed to resume agent: ${msg}` });
+          this.emitTask(fresh.id);
+          throw new HttpError(500, `Failed to resume Pi agent: ${msg}`);
+        }
+        if (role === 'retest') void this.afterRetestLaunch(fresh.id, run!).catch((err) => this.handleLoopCrash(fresh.id, err));
+        else void this.afterAssessmentLaunch(fresh.id, run!).catch((err) => this.handleLoopCrash(fresh.id, err));
+      } else {
+        void this.runVerificationLoop(fresh.id).catch((err) => this.handleLoopCrash(fresh.id, err));
+      }
+      return this.emitTask(fresh.id)!;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Pause / stop / cancel
+  // -------------------------------------------------------------------------
+
+  async pauseTask(idOrPrefix: string, actor = 'operator', reason = 'Paused by operator'): Promise<Task> {
+    const task = this.resolveTask(idOrPrefix);
+    return this.withControl(task.id, async () => {
+      const fresh = this.deps.tasks.resolve(task.id);
+      if (!fresh) throw new HttpError(404, 'Task not found');
+      if (!['running', 'waiting_approval'].includes(fresh.status)) throw new HttpError(409, `Task is ${fresh.status}; only running or waiting-approval tasks can be paused.`);
+      const activeRole = (this.runs.get(fresh.id)?.role ?? fresh.agentRole ?? '') as string;
+      this.deps.tasks.update(fresh.id, { status: 'paused', pauseReason: reason, pausedAt: nowIso(), currentAgent: '', runState: { ...fresh.runState, pausedFrom: fresh.status } });
+      this.deps.approvals.cancelPendingForTask(fresh.id, 'Task paused by operator');
+      this.deps.tasks.setAgentAuth(fresh.id, null, '');
+      if (fresh.kind === 'retest') this.syncRetestStatus(fresh.id, 'paused');
+      this.addEvent(fresh.id, { type: 'task_paused', level: 'warn', source: actor, message: `${reason} — checkpoint saved` });
+      this.deps.tasks.addCheckpoint(fresh.id, 'pause', { at: nowIso(), reason, stage: fresh.runState.stage ?? fresh.agentRole });
+      this.emitTask(fresh.id);
+      const run = this.runs.get(fresh.id);
+      if (run) {
+        await this.abortAndWait(run, 6000);
+        await this.waitForRunRemoval(fresh.id, 6000);
+        if (activeRole === 'verifier') await this.deps.browser.closeRole(fresh.id, 'verifier', { wipeProfile: true });
+        else if (activeRole === 'assessment') await this.deps.browser.closeRole(fresh.id, 'assessment', { wipeProfile: false });
+        else await this.deps.browser.closeRole(fresh.id, 'retest', { wipeProfile: false });
+      }
+      const out = this.deps.tasks.get(fresh.id)!;
+      this.emitTask(fresh.id);
+      return out;
+    });
+  }
+
+  async stopTask(idOrPrefix: string, actor = 'operator'): Promise<Task> {
+    const task = this.resolveTask(idOrPrefix);
+    return this.withControl(task.id, async () => {
+      const fresh = this.deps.tasks.resolve(task.id);
+      if (!fresh) throw new HttpError(404, 'Task not found');
+      if (fresh.status === 'stopping') return fresh;
+      if (!['running', 'waiting_approval'].includes(fresh.status)) throw new HttpError(409, `Task is ${fresh.status}; only running or waiting-approval tasks can be stopped gracefully. Use cancel for paused/queued tasks.`);
+      this.deps.tasks.update(fresh.id, { status: 'stopping', stopRequested: true, pauseReason: 'Graceful stop requested by operator' });
+      this.deps.approvals.cancelPendingForTask(fresh.id, 'Graceful stop requested by operator');
+      this.addEvent(fresh.id, { type: 'stop_requested', level: 'warn', source: actor, message: 'Graceful stop requested; waiting for agent to checkpoint and finish' });
+      this.emitTask(fresh.id);
+      const run = this.runs.get(fresh.id);
+      if (!run) {
+        setImmediate(() => {
+          void this.finalizeStopped(fresh.id, 'Stopped by operator (no active agent run)').catch(() => undefined);
+        });
+        return this.deps.tasks.get(fresh.id)!;
+      }
+      if (run.role === 'assessment') {
+        try {
+          await run.rpc.steer(buildStopSteerMessage(), 10000);
+        } catch {
+          // If steering fails, abort immediately and let the loop finalize as stopped.
+          setImmediate(() => {
+            void this.forceStop(fresh.id).catch(() => undefined);
+          });
+        }
+        const graceMs = Math.max(5, this.deps.settings.get().stopGraceSeconds) * 1000;
+        run.stopTimer = setTimeout(() => {
+          void this.forceStop(fresh.id).catch(() => undefined);
+        }, graceMs);
+        run.stopTimer.unref?.();
+        this.deps.audit.add(actor, 'task.stop_requested', 'task', fresh.id);
+        return this.deps.tasks.get(fresh.id)!;
+      }
+      // Verifier/retest agents have no graceful finish tool; abort promptly and mark stopped.
+      setImmediate(() => {
+        void (async () => {
+          await this.abortAndWait(run, 5000);
+          await this.finalizeStopped(fresh.id, 'Stopped by operator').catch(() => undefined);
+        })();
+      });
+      return this.deps.tasks.get(fresh.id)!;
+    });
+  }
+
+  private async forceStop(taskId: string): Promise<void> {
+    const run = this.runs.get(taskId);
+    if (!run) {
+      await this.finalizeStopped(taskId, 'Stopped by operator');
+      return;
+    }
+    this.addEvent(taskId, { type: 'stop_forced', level: 'warn', source: 'system', message: 'Grace period elapsed; aborting agent and marking task stopped' });
+    await this.abortAndWait(run, 8000);
+    // The running loop will normally finalize; ensure it happens even if the loop has exited.
+    setTimeout(() => {
+      void this.finalizeStopped(taskId, 'Stopped by operator').catch(() => undefined);
+    }, 250);
+  }
+
+  async cancelTask(idOrPrefix: string, actor = 'operator'): Promise<Task> {
+    const task = this.resolveTask(idOrPrefix);
+    return this.withControl(task.id, async () => {
+      const fresh = this.deps.tasks.resolve(task.id);
+      if (!fresh) throw new HttpError(404, 'Task not found');
+      if (fresh.status === 'canceled') return fresh;
+      if (isTerminal(fresh.status)) throw new HttpError(409, `Task is already ${fresh.status}; nothing to cancel.`);
+      const activeRun = this.runs.get(fresh.id);
+      const role = activeRun?.role;
+      this.deps.tasks.update(fresh.id, { status: 'canceled', stopRequested: false, pauseReason: '', currentAgent: '', endedAt: nowIso() });
+      this.deps.approvals.cancelPendingForTask(fresh.id, 'Task canceled by operator');
+      this.deps.tasks.setAgentAuth(fresh.id, null, '');
+      this.addEvent(fresh.id, { type: 'task_canceled', level: 'warn', source: actor, message: 'Task canceled by operator; partial work and evidence preserved' });
+      this.deps.tasks.addCheckpoint(fresh.id, 'cancel', { at: nowIso(), stage: fresh.runState.stage ?? fresh.agentRole });
+      if (fresh.kind === 'retest') {
+        const retest = this.deps.findings.getRetestByTask(fresh.id);
+        if (retest) {
+          this.deps.findings.updateRetest(retest.id, { status: 'canceled', error: 'Canceled by operator', endedAt: nowIso() });
+          this.restoreRetestState(retest.findingId);
+          this.deps.bus.emit('retest.updated', { retestId: retest.id, findingId: retest.findingId, taskId: fresh.id, status: 'canceled' });
+        }
+      }
+      this.deps.audit.add(actor, 'task.canceled', 'task', fresh.id);
+      this.emitTask(fresh.id);
+      if (activeRun) {
+        void (async () => {
+          await this.abortAndWait(activeRun, 4000);
+          await this.deps.browser.closeRole(fresh.id, role ?? 'assessment', { wipeProfile: true }).catch(() => undefined);
+        })();
+      }
+      return this.deps.tasks.get(fresh.id)!;
+    });
+  }
+
+  async deleteTask(idOrPrefix: string, actor = 'operator'): Promise<void> {
+    const task = this.resolveTask(idOrPrefix);
+    await this.withControl(task.id, async () => {
+      const fresh = this.deps.tasks.resolve(task.id);
+      if (!fresh) return;
+      if (fresh.status !== 'queued' && !isTerminal(fresh.status)) throw new HttpError(409, `Task is ${fresh.status}. Cancel it first; only queued or finished tasks can be deleted.`);
+      if (this.runs.has(fresh.id)) throw new HttpError(409, 'Task still has an active agent process. Wait for cleanup and retry.');
+      const artifactRows = this.deps.tasks.listArtifacts(fresh.id);
+      const retest = fresh.kind === 'retest' ? this.deps.findings.getRetestByTask(fresh.id) : undefined;
+      const findingId = fresh.findingId;
+      this.deps.tasks.delete(fresh.id);
+      this.deps.bus.emit('task.deleted', { taskId: fresh.id, projectId: fresh.projectId });
+      if (retest && findingId) this.restoreRetestState(findingId);
+      // Clean up files and directories owned by the task.
+      try {
+        fs.rmSync(path.join(this.deps.paths.workspaceDir, fresh.id), { recursive: true, force: true });
+        fs.rmSync(path.join(this.deps.paths.tasksDir, fresh.id), { recursive: true, force: true });
+        fs.rmSync(path.join(this.deps.paths.browserProfilesDir, fresh.id), { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+      for (const a of artifactRows) {
+        try {
+          fs.rmSync(path.join(this.deps.paths.evidenceDir, `${a.id}.png`), { force: true });
+        } catch {
+          /* ignore */
+        }
+      }
+      this.deps.audit.add(actor, 'task.deleted', 'task', fresh.id, { title: fresh.title, status: fresh.status });
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Pi process launch
+  // -------------------------------------------------------------------------
+
+  private async launchPiRun(taskId: string, role: PromptRole, opts: { finding?: Finding; retest?: Retest; resume?: boolean } = {}): Promise<ActiveRun> {
+    const task = this.deps.tasks.get(taskId);
+    if (!task) throw new Error('Task not found');
+    if (task.status !== 'running') throw new Error(`Task is ${task.status}; cannot launch agent`);
+    const project = this.deps.projects.get(task.projectId);
+    if (!project) throw new Error('Project not found');
+
+    // Validate/find finding context before spawning.
+    let finding = opts.finding;
+    let retest = opts.retest;
+    if (role === 'verifier') {
+      if (!finding) throw new Error('Verifier launch requires a finding');
+      finding = this.deps.findings.get(finding.id) ?? finding;
+    }
+    if (role === 'retest') {
+      retest = retest ?? this.deps.findings.getRetestByTask(taskId);
+      if (!retest) throw new Error('Retest record not found');
+      finding = this.deps.findings.get(retest.findingId) ?? finding;
+      if (!finding) throw new Error('Finding not found for retest');
+    }
+
+    const resolved = this.deps.providers.resolveForRole(role === 'verifier' ? 'verifier' : role === 'retest' ? 'retest' : 'assessment', task);
+    // Persist the resolved provider/model selection for visibility and reports.
+    const persist: Parameters<TaskRepo['update']>[1] = {};
+    if (role === 'verifier') {
+      if (task.verifierProviderId !== resolved.provider.id) persist.verifierProviderId = resolved.provider.id;
+      if (!task.verifierModel) persist.verifierModel = resolved.model;
+    } else {
+      if (task.providerId !== resolved.provider.id) persist.providerId = resolved.provider.id;
+      if (task.model !== resolved.model) persist.model = resolved.model;
+      if (task.thinking !== resolved.thinking) persist.thinking = resolved.thinking as ThinkingLevel;
+    }
+    if (Object.keys(persist).length) this.deps.tasks.update(taskId, persist);
+    const effectiveTask = this.deps.tasks.get(taskId)!;
+
+    const runId = newId('run').slice(4);
+    const taskRoot = path.join(this.deps.paths.tasksDir, taskId);
+    const agentDir = role === 'verifier' ? path.join(taskRoot, 'pi', 'agents', `verifier-${runId}`) : path.join(taskRoot, 'pi', 'agents', role);
+    const sessionsDir = path.join(taskRoot, 'pi', 'sessions', role);
+    const promptsDir = path.join(taskRoot, 'prompts');
+    const workspace = path.join(this.deps.paths.workspaceDir, taskId);
+    for (const d of [agentDir, sessionsDir, promptsDir, workspace]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+
+    fs.writeFileSync(path.join(agentDir, 'models.json'), JSON.stringify(this.deps.providers.piModelsConfig(resolved), null, 2), { mode: 0o600 });
+    fs.writeFileSync(
+      path.join(agentDir, 'settings.json'),
+      JSON.stringify({ quietStartup: true, defaultProjectTrust: 'never', defaultThinkingLevel: resolved.thinking, compaction: { enabled: true }, retry: { enabled: true, maxRetries: 3, baseDelayMs: 1500 } }, null, 2),
+      { mode: 0o600 },
+    );
+
+    const systemPrompt = buildSystemPrompt(role, effectiveTask, { finding, retest });
+    const promptFile = path.join(promptsDir, `${role}-${runId}.md`);
+    fs.writeFileSync(promptFile, systemPrompt, { mode: 0o600 });
+
+    // Resume an existing Pi session only for assessment/retest roles.
+    let resumeFile: string | null = null;
+    if (role !== 'verifier' && opts.resume && effectiveTask.sessionFile && fs.existsSync(effectiveTask.sessionFile)) {
+      resumeFile = effectiveTask.sessionFile;
+    } else if (role !== 'verifier' && opts.resume && effectiveTask.sessionFile && !fs.existsSync(effectiveTask.sessionFile)) {
+      this.addEvent(taskId, { type: 'session_missing', level: 'warn', source: 'system', message: 'Saved Pi session file was missing; starting a fresh agent session for this stage.' });
+    }
+
+    let userPrompt: string;
+    if (role === 'verifier') userPrompt = buildVerifierUserPrompt(effectiveTask, finding!);
+    else if (role === 'retest') userPrompt = resumeFile ? buildRetestResumePrompt(effectiveTask, finding!, retest!) : buildRetestUserPrompt(effectiveTask, finding!, retest!);
+    else userPrompt = resumeFile ? buildResumeUserPrompt(effectiveTask) : buildInitialUserPrompt(effectiveTask, project);
+
+    const token = randomToken(24);
+    const tokenHash = hashToken(token);
+    this.deps.tasks.setAgentAuth(taskId, tokenHash, role);
+    this.deps.tasks.update(taskId, { currentAgent: role, agentRole: role });
+
+    const thinking = (['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as string[]).includes(resolved.thinking) ? resolved.thinking : 'medium';
+    const args = [
+      '--mode', 'rpc',
+      '--no-builtin-tools',
+      '--no-extensions',
+      '--no-mcp',
+      '--no-skills',
+      '--no-prompt-templates',
+      '--no-context-files',
+      '--no-approve',
+      '--offline',
+      '-e', this.deps.extensionPath,
+      '--system-prompt', promptFile,
+      '--provider', resolved.piProvider,
+      '--model', resolved.model,
+      '--thinking', thinking,
+      '--agent-dir', agentDir,
+      '--session-dir', sessionsDir,
+      '--name', trunc(effectiveTask.title, 80),
+      ...(resumeFile ? ['--session', resumeFile] : []),
+    ];
+    const env = cleanPiEnv(this.deps.baseUrl(), resolved.apiKey, token, taskId, role, agentDir);
+    const stderrLog = path.join(this.deps.paths.logsDir, `pi-${taskId}-${role}.log`);
+    const rpc = new PiRpcClient({ piCliPath: this.deps.piCliPath, args, cwd: workspace, env, stderrLogFile: stderrLog, secrets: [resolved.apiKey, token] });
+
+    let resolveSettle!: (info: SettleInfo) => void;
+    const makeSettle = () => new Promise<SettleInfo>((resolve) => {
+      resolveSettle = resolve;
+    });
+    const run: ActiveRun = {
+      taskId,
+      role,
+      findingId: finding?.id,
+      rpc,
+      tokenHash,
+      settle: makeSettle(),
+      settled: false,
+      resolveSettle: (info) => resolveSettle(info),
+      resetSettle: () => {
+        run.settled = false;
+        run.settle = makeSettle();
+        run.resolveSettle = (info) => resolveSettle(info);
+      },
+      unsubs: [],
+      deltaBuf: '',
+      lastAssistantText: '',
+      reminders: 0,
+      turns: 0,
+      cleanupStarted: false,
+    };
+
+    const onEvent = (event: PiRecord) => this.handlePiEvent(run, event);
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (run.cleanupStarted) return;
+      if (!run.settled) {
+        run.settled = true;
+        run.resolveSettle({ aborted: false, crashed: true, code, signal, error: run.abortSent ? 'Agent process was terminated' : `Agent process exited unexpectedly (code ${code ?? 'n/a'}${signal ? `, signal ${signal}` : ''})` });
+      }
+    };
+    run.unsubs.push(rpc.onEvent(onEvent), rpc.onExit(onExit));
+
+    await rpc.start();
+    let sessionFile: string | undefined;
+    try {
+      const state = await rpc.getState(30000);
+      sessionFile = typeof state.sessionFile === 'string' ? state.sessionFile : undefined;
+    } catch (err) {
+      run.unsubs.forEach((u) => u());
+      const auth = this.deps.tasks.getAgentAuth(taskId);
+      if (auth?.tokenHash === tokenHash) this.deps.tasks.setAgentAuth(taskId, null, '');
+      await rpc.kill();
+      throw new Error(`Pi failed to initialise RPC session: ${(err as Error).message}. Check the provider configuration and server log.`);
+    }
+    run.sessionFile = sessionFile;
+    if (role !== 'verifier' && sessionFile && effectiveTask.sessionFile !== sessionFile) {
+      this.deps.tasks.update(taskId, { sessionFile });
+    }
+
+    // Heartbeat + task timeout.
+    run.heartbeat = setInterval(() => {
+      if (!run.settled) {
+        try {
+          this.deps.tasks.update(taskId, { lastHeartbeat: nowIso() });
+        } catch {
+          /* ignore */
+        }
+      }
+    }, 10000);
+    run.heartbeat.unref?.();
+    const startedAtMs = effectiveTask.startedAt ? new Date(effectiveTask.startedAt).getTime() : Date.now();
+    const remaining = effectiveTask.timeoutSeconds * 1000 - (Date.now() - startedAtMs);
+    if (remaining <= 0) {
+      run.timeoutExceeded = `Task exceeded its timeout of ${effectiveTask.timeoutSeconds}s`;
+      setImmediate(() => {
+        void rpc.abort().catch(() => undefined);
+      });
+    } else {
+      run.timeout = setTimeout(() => {
+        if (run.settled) return;
+        run.timeoutExceeded = `Task exceeded its timeout of ${effectiveTask.timeoutSeconds}s`;
+        this.addEvent(taskId, { type: 'timeout_exceeded', level: 'error', source: 'system', message: run.timeoutExceeded });
+        void (async () => {
+          try {
+            await rpc.abort(10000);
+          } catch {
+            /* ignore */
+          }
+          await delay(6000);
+          if (!run.settled) await rpc.kill();
+        })();
+      }, remaining);
+      run.timeout.unref?.();
+    }
+
+    this.runs.set(taskId, run);
+    this.addEvent(taskId, {
+      type: 'agent_started',
+      level: 'info',
+      source: role,
+      message:
+        role === 'assessment'
+          ? `Assessment agent started (${resolved.provider.name} / ${resolved.model}${resumeFile ? ', resumed session' : ''})`
+          : role === 'verifier'
+            ? `Independent verifier started for ${finding!.id} (${resolved.provider.name} / ${resolved.model})`
+            : `Independent retest agent started (attempt ${retest!.attempt}, ${resolved.provider.name} / ${resolved.model})`,
+      data: { role, providerId: resolved.provider.id, model: resolved.model, findingId: finding?.id, resumed: Boolean(resumeFile) },
+    });
+    this.emitTask(taskId);
+
+    try {
+      const res = await rpc.prompt(userPrompt, 30000);
+      if (res.disposition === 'handled') {
+        if (!run.settled) {
+          run.settled = true;
+          run.resolveSettle({ aborted: false, error: 'Prompt was handled without starting an agent run' });
+        }
+      }
+    } catch (err) {
+      if (!run.settled) {
+        run.settled = true;
+        run.resolveSettle({ aborted: false, crashed: true, error: `Pi prompt failed: ${(err as Error).message}` });
+      }
+    }
+    return run;
+  }
+
+  private flushDelta(run: ActiveRun): void {
+    if (run.deltaTimer) {
+      clearTimeout(run.deltaTimer);
+      run.deltaTimer = undefined;
+    }
+    if (run.deltaBuf) {
+      const delta = run.deltaBuf;
+      run.deltaBuf = '';
+      this.deps.bus.emit('agent.delta', { taskId: run.taskId, role: run.role, findingId: run.findingId, delta });
+    }
+  }
+
+  private handlePiEvent(run: ActiveRun, event: PiRecord): void {
+    const type = String(event.type ?? '');
+    const taskId = run.taskId;
+    if (process.env.PH_DEBUG_RPC === '1') console.error('[rpc-event]', taskId, run.role, JSON.stringify(event).slice(0, 500));
+    const task = this.deps.tasks.get(taskId);
+    if (!task) return;
+    switch (type) {
+      case 'message_update': {
+        const ame = event.assistantMessageEvent as Record<string, unknown> | undefined;
+        if (ame?.type === 'text_delta' && typeof ame.delta === 'string') {
+          run.deltaBuf += ame.delta;
+          if (!run.deltaTimer) {
+            run.deltaTimer = setTimeout(() => {
+              run.deltaTimer = undefined;
+              this.flushDelta(run);
+            }, 60);
+          }
+        }
+        break;
+      }
+      case 'message_end': {
+        const msg = event.message as Record<string, unknown> | undefined;
+        if (!msg || msg.role !== 'assistant') break;
+        this.flushDelta(run);
+        const usage = (msg.usage ?? {}) as Record<string, unknown>;
+        const cost = (usage.cost ?? {}) as Record<string, unknown>;
+        const addIn = Number(usage.input ?? 0) + Number(usage.cacheRead ?? 0) + Number(usage.cacheWrite ?? 0);
+        const addOut = Number(usage.output ?? 0);
+        const addCost = Number(cost.total ?? 0);
+        const fresh = this.deps.tasks.get(taskId);
+        if (fresh) {
+          this.deps.tasks.update(taskId, {
+            tokensIn: fresh.tokensIn + (Number.isFinite(addIn) ? addIn : 0),
+            tokensOut: fresh.tokensOut + (Number.isFinite(addOut) ? addOut : 0),
+            cost: fresh.cost + (Number.isFinite(addCost) ? addCost : 0),
+          });
+        }
+        const text = extractAssistantText(msg);
+        if (text) {
+          run.lastAssistantText = text;
+          this.addEvent(taskId, {
+            type: 'agent_message',
+            level: 'info',
+            source: run.role,
+            message: trunc(text, 20000),
+            data: { role: run.role, findingId: run.findingId, chars: text.length, stopReason: msg.stopReason ?? null },
+          });
+        }
+        break;
+      }
+      case 'turn_end': {
+        const fresh = this.deps.tasks.get(taskId);
+        if (!fresh) break;
+        const turns = fresh.turns + 1;
+        run.turns += 1;
+        this.deps.tasks.update(taskId, { turns });
+        this.deps.bus.emit('task.updated', { task: this.deps.tasks.get(taskId) });
+        const turnLimit = run.role === 'verifier' ? Math.min(Math.max(12, Math.floor(fresh.maxTurns / 2)), 30) : fresh.maxTurns;
+        if (run.turns >= turnLimit) {
+          const submitted =
+            fresh.finishCalled ||
+            (run.role === 'verifier' && run.findingId && this.deps.findings.get(run.findingId)?.verificationStatus !== 'pending') ||
+            (run.role === 'retest' && Boolean(this.deps.findings.getRetestByTask(taskId)?.verdict));
+          if (!submitted) {
+            run.limitExceeded = `Turn limit reached (${turnLimit} ${run.role} turns) before the ${run.role} agent finished. Increase max_turns and restart, or inspect partial results.`;
+            this.addEvent(taskId, { type: 'turn_limit_reached', level: 'error', source: 'system', message: run.limitExceeded });
+            if (!run.abortSent) {
+              run.abortSent = true;
+              void run.rpc.abort(10000).catch(() => undefined);
+              setTimeout(() => {
+                if (!run.settled) void run.rpc.kill();
+              }, 7000).unref?.();
+            }
+          }
+        }
+        break;
+      }
+      case 'agent_settled': {
+        this.flushDelta(run);
+        if (!run.settled) {
+          run.settled = true;
+          run.resolveSettle({ aborted: Boolean(event.aborted) });
+        }
+        break;
+      }
+      case 'auto_retry_start': {
+        this.addEvent(taskId, { type: 'provider_retry', level: 'warn', source: run.role, message: `Provider request failed; automatic retry ${event.attempt}/${event.maxAttempts} in ${event.delayMs}ms: ${trunc(String(event.errorMessage ?? ''), 300)}` });
+        break;
+      }
+      case 'auto_retry_end': {
+        if (event.success === false) {
+          this.addEvent(taskId, { type: 'provider_retry_exhausted', level: 'error', source: run.role, message: `Provider retries exhausted: ${trunc(String(event.finalError ?? 'unknown error'), 500)}` });
+        }
+        break;
+      }
+      case 'compaction_start': {
+        this.addEvent(taskId, { type: 'context_compaction', level: 'info', source: run.role, message: `Context compaction started (${String(event.reason ?? 'auto')})` });
+        break;
+      }
+      case 'compaction_end': {
+        this.addEvent(taskId, { type: 'context_compaction', level: 'info', source: run.role, message: event.aborted ? 'Context compaction aborted' : 'Context compaction completed' });
+        break;
+      }
+      case 'extension_error': {
+        this.addEvent(taskId, { type: 'extension_error', level: 'error', source: run.role, message: `Pi extension error: ${trunc(String(event.error ?? ''), 500)}` });
+        break;
+      }
+      case 'tool_execution_start': {
+        const toolName = String(event.toolName ?? '');
+        if (toolName && !toolName.startsWith('proofhound_')) {
+          this.addEvent(taskId, { type: 'blocked_tool_attempt', level: 'warn', source: run.role, message: `Blocked non-gateway tool attempt: ${toolName}` });
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  private async promptAgain(run: ActiveRun, message: string): Promise<SettleInfo> {
+    run.reminders++;
+    run.resetSettle();
+    if (run.abortSent) {
+      if (!run.settled) {
+        run.settled = true;
+        run.resolveSettle({ aborted: false, error: 'Run already aborted' });
+      }
+      return run.settle;
+    }
+    try {
+      await run.rpc.prompt(message, 30000);
+      return await run.settle;
+    } catch (err) {
+      if (!run.settled) {
+        run.settled = true;
+        run.resolveSettle({ aborted: false, crashed: true, error: `Reminder prompt failed: ${(err as Error).message}` });
+      }
+      return run.settle;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Assessment flow
+  // -------------------------------------------------------------------------
+
+  private async afterAssessmentLaunch(taskId: string, run: ActiveRun): Promise<void> {
+    let info: SettleInfo = await run.settle;
+    let task = this.deps.tasks.get(taskId);
+    // One reminder if the agent stopped without calling finish and is still active.
+    if (task && task.status === 'running' && !task.finishCalled && !info.crashed && !info.aborted && !run.limitExceeded && !run.timeoutExceeded) {
+      this.addEvent(taskId, { type: 'finish_reminder', level: 'warn', source: 'system', message: 'Agent settled without proofhound_finish; requesting one completion attempt' });
+      info = await this.promptAgain(
+        run,
+        'You ended your turn without calling proofhound_finish. If testing is complete, call proofhound_finish now with summary, coverage and unresolved limitations. If testing is not complete, continue from where you stopped and make sure to call proofhound_finish when done.',
+      );
+      task = this.deps.tasks.get(taskId);
+    }
+    await this.cleanupRun(run);
+    await this.handleAssessmentSettled(taskId, info, run);
+  }
+
+  private async handleAssessmentSettled(taskId: string, info: SettleInfo, run: ActiveRun): Promise<void> {
+    const task = this.deps.tasks.get(taskId);
+    if (!task) return;
+    if (task.status === 'paused' || task.status === 'canceled' || task.status === 'stopped' || task.status === 'failed' || task.status === 'completed') return;
+    if (task.status === 'stopping' || task.stopRequested) {
+      await this.finalizeStopped(taskId, task.finishCalled ? 'Stopped by operator after agent completion' : 'Stopped by operator');
+      return;
+    }
+    if (run.limitExceeded) {
+      await this.finalizeFailed(taskId, run.limitExceeded);
+      return;
+    }
+    if (run.timeoutExceeded) {
+      await this.finalizeFailed(taskId, run.timeoutExceeded);
+      return;
+    }
+    if (info.crashed || (info.aborted && !task.finishCalled)) {
+      await this.finalizeFailed(taskId, info.error || `Agent process ended unexpectedly (code ${info.code ?? 'n/a'}${info.signal ? `, signal ${info.signal}` : ''})`);
+      return;
+    }
+    if (!task.finishCalled) {
+      const summary = `Agent ended without calling proofhound_finish after a reminder. Last assistant message: ${trunc(run.lastAssistantText || '(none)', 1500)}`;
+      this.deps.tasks.update(taskId, { finishCalled: true, finishSummary: summary });
+      this.addEvent(taskId, { type: 'finish_missing', level: 'warn', source: 'system', message: 'Agent did not call proofhound_finish; assessment auto-finalized and findings will still be verified' });
+    }
+    const settings = this.deps.settings.get();
+    const pending = this.deps.findings.list({ taskId, verificationStatus: 'pending', limit: 1000 });
+    if (!settings.autoVerify) {
+      await this.finalizeCompleted(taskId, 'Completed without automatic verification (disabled in settings); findings remain pending review.');
+      return;
+    }
+    if (!pending.length) {
+      await this.finalizeCompleted(taskId);
+      return;
+    }
+    await this.withControl(taskId, async () => {
+      const t = this.deps.tasks.get(taskId);
+      if (!t || t.status !== 'running') return;
+      this.deps.tasks.update(taskId, {
+        phase: 'verification',
+        progress: Math.max(t.progress, 90),
+        progressNote: `Independent verification: 0/${pending.length} pending finding(s) processed`,
+        currentAgent: '',
+        runState: { ...t.runState, stage: 'verification', verificationTotal: pending.length },
+      });
+      this.addEvent(taskId, { type: 'verification_phase_started', level: 'info', source: 'verifier', message: `Starting independent verification of ${pending.length} pending finding(s)` });
+      this.emitTask(taskId);
+    });
+    await this.runVerificationLoop(taskId);
+  }
+
+  private async markFindingInconclusiveBySystem(taskId: string, findingId: string, reason: string): Promise<void> {
+    const finding = this.deps.findings.get(findingId);
+    if (!finding || finding.verificationStatus !== 'pending') return;
+    const ts = nowIso();
+    const verification = { verdict: 'inconclusive', confidence: 'low', reasoning: reason, evidence: {}, verifiedByTaskId: taskId, role: 'system', submittedAt: ts };
+    const round = this.deps.findings.nextVerificationRound(findingId, 'initial');
+    this.deps.findings.addVerification({ findingId, taskId, round, kind: 'initial', verdict: 'inconclusive', confidence: 'low', reasoning: reason, evidence: {}, trafficIds: [] });
+    this.deps.findings.update(findingId, { verificationStatus: 'inconclusive', confidence: 'low', verification, verifiedAt: ts });
+    this.addEvent(taskId, {
+      type: 'verification_result',
+      level: 'warn',
+      source: 'system',
+      message: `Verifier could not complete for ${findingId}; marked INCONCLUSIVE: ${trunc(reason, 220)}`,
+      data: { findingId, verdict: 'inconclusive', confidence: 'low', reasoning: reason, automatic: true },
+    });
+    this.deps.bus.emit('finding.updated', { findingId, taskId, projectId: finding.projectId });
+  }
+
+  private async runVerificationLoop(taskId: string): Promise<void> {
+    try {
+      while (true) {
+        const task = this.deps.tasks.get(taskId);
+        if (!task || task.kind === 'retest' || task.status !== 'running') return;
+        const pending = this.deps.findings.list({ taskId, verificationStatus: 'pending', limit: 1000 });
+        const all = this.deps.findings.list({ taskId, limit: 1000 });
+        if (!pending.length) break;
+        const finding = pending[0];
+        this.addEvent(taskId, {
+          type: 'verification_started',
+          level: 'info',
+          source: 'verifier',
+          message: `Independent verification started for ${finding.id}: ${finding.title}`,
+          data: { findingId: finding.id, severity: finding.severity, pending: pending.length },
+        });
+        const holder: { run: ActiveRun | null } = { run: null };
+        await this.withControl(taskId, async () => {
+          const t = this.deps.tasks.get(taskId);
+          if (!t || t.status !== 'running') return;
+          await this.deps.browser.closeRole(taskId, 'verifier', { wipeProfile: true });
+          holder.run = await this.launchPiRun(taskId, 'verifier', { finding });
+        });
+        const run = holder.run;
+        if (!run) return;
+        let info = await run.settle;
+        let fresh = this.deps.findings.get(finding.id);
+        if (fresh && fresh.verificationStatus === 'pending' && !info.crashed && !info.aborted && !run.limitExceeded && !run.timeoutExceeded) {
+          const cur = this.deps.tasks.get(taskId);
+          if (cur && cur.status === 'running') {
+            this.addEvent(taskId, { type: 'verifier_reminder', level: 'warn', source: 'system', message: `Verifier settled without a verdict for ${finding.id}; requesting one attempt to submit` });
+            info = await this.promptAgain(run, `You ended without submitting a verification verdict for finding ${finding.id}. Call proofhound_submit_verdict now with your verdict, reasoning and fresh evidence IDs from this run. If you still need evidence, capture it first.`);
+          }
+        }
+        await this.cleanupRun(run);
+        await this.deps.browser.closeRole(taskId, 'verifier', { wipeProfile: true }).catch(() => undefined);
+        const cur = this.deps.tasks.get(taskId);
+        if (!cur || cur.status !== 'running') return;
+        fresh = this.deps.findings.get(finding.id);
+        if (fresh && fresh.verificationStatus === 'pending') {
+          const reason = run.limitExceeded || run.timeoutExceeded || (info.crashed ? info.error || 'Verifier process ended unexpectedly' : info.error || `Verifier settled without submitting a verdict for ${finding.id} after a reminder.`) || 'Verifier produced no verdict';
+          await this.markFindingInconclusiveBySystem(taskId, finding.id, `${reason} Marked inconclusive automatically; manual review is recommended.`);
+        }
+        const stillPending = this.deps.findings.list({ taskId, verificationStatus: 'pending', limit: 1000 });
+        const resolved = all.length - stillPending.length;
+        const latest = this.deps.tasks.get(taskId);
+        if (latest && latest.status === 'running') {
+          this.deps.tasks.update(taskId, {
+            progress: Math.min(98, 90 + Math.round((resolved / Math.max(all.length, 1)) * 8)),
+            progressNote: `Independent verification: ${resolved}/${all.length} finding(s) processed`,
+          });
+          this.emitTask(taskId);
+        }
+      }
+      const finalTask = this.deps.tasks.get(taskId);
+      if (finalTask && finalTask.status === 'running') {
+        await this.finalizeCompleted(taskId);
+      }
+    } catch (err) {
+      const t = this.deps.tasks.get(taskId);
+      if (t && t.status === 'running') await this.finalizeFailed(taskId, `Verification pipeline error: ${(err as Error).message}`);
+      else throw err;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Retest flow
+  // -------------------------------------------------------------------------
+
+  private async afterRetestLaunch(taskId: string, run: ActiveRun): Promise<void> {
+    let info = await run.settle;
+    let retest = this.deps.findings.getRetestByTask(taskId);
+    let task = this.deps.tasks.get(taskId);
+    if (task && task.status === 'running' && retest && !retest.verdict && !info.crashed && !info.aborted && !run.limitExceeded && !run.timeoutExceeded) {
+      this.addEvent(taskId, { type: 'retest_reminder', level: 'warn', source: 'system', message: 'Retest agent settled without a verdict; requesting one attempt to submit' });
+      info = await this.promptAgain(run, 'You ended without submitting a retest verdict. Call proofhound_submit_retest_verdict now with verdict, summary, reasoning and fresh evidence IDs from this run, or continue testing first.');
+      retest = this.deps.findings.getRetestByTask(taskId);
+      task = this.deps.tasks.get(taskId);
+    }
+    await this.cleanupRun(run);
+    const current = this.deps.tasks.get(taskId);
+    if (!current || current.status !== 'running') {
+      if (current && ['completed', 'failed', 'canceled', 'stopped'].includes(current.status)) {
+        await this.deps.browser.closeRole(taskId, 'retest', { wipeProfile: true }).catch(() => undefined);
+      }
+      return;
+    }
+    if (current.stopRequested) {
+      await this.finalizeStopped(taskId, 'Stopped by operator');
+      return;
+    }
+    if (run.limitExceeded) return await this.finalizeFailed(taskId, run.limitExceeded);
+    if (run.timeoutExceeded) return await this.finalizeFailed(taskId, run.timeoutExceeded);
+    if (info.crashed || info.aborted) return await this.finalizeFailed(taskId, info.error || `Retest agent process ended unexpectedly (code ${info.code ?? 'n/a'})`);
+    retest = this.deps.findings.getRetestByTask(taskId);
+    if (retest?.verdict) {
+      await this.finalizeRetestCompleted(taskId);
+      return;
+    }
+    await this.finalizeFailed(taskId, 'Retest agent ended without submitting a verdict after a reminder. Findings/evidence captured so far are preserved.');
+  }
+
+  // -------------------------------------------------------------------------
+  // Finalization
+  // -------------------------------------------------------------------------
+
+  private async generateAutoReport(taskId: string): Promise<void> {
+    try {
+      const settings = this.deps.settings.get();
+      if (!settings.autoReportOnComplete) return;
+      const task = this.deps.tasks.get(taskId);
+      if (!task || task.kind !== 'assessment') return;
+      await this.deps.reports.autoReportForTask(taskId);
+      this.addEvent(taskId, { type: 'report_generated', level: 'info', source: 'system', message: 'Automatic report generated (Markdown, HTML, JSON)' });
+    } catch (err) {
+      this.addEvent(taskId, { type: 'report_failed', level: 'warn', source: 'system', message: `Automatic report generation failed: ${(err as Error).message}` });
+    }
+  }
+
+  private async finalizeCompleted(taskId: string, note?: string): Promise<void> {
+    let shouldReport = false;
+    await this.withControl(taskId, async () => {
+      const task = this.deps.tasks.get(taskId);
+      if (!task || task.status !== 'running') return;
+      const counts = this.deps.findings.counts();
+      const taskFindings = this.deps.findings.list({ taskId, limit: 1000 });
+      const byV: Record<string, number> = {};
+      for (const f of taskFindings) byV[f.verificationStatus] = (byV[f.verificationStatus] ?? 0) + 1;
+      void counts;
+      const ts = nowIso();
+      const summary = `${taskFindings.length} finding(s): ${byV.confirmed ?? 0} confirmed, ${byV.potential ?? 0} potential, ${byV.inconclusive ?? 0} inconclusive, ${byV.falsified ?? 0} falsified, ${byV.pending ?? 0} pending`;
+      const fresh = this.deps.tasks.update(taskId, {
+        status: 'completed',
+        phase: 'complete',
+        progress: 100,
+        progressNote: note ? `${summary}. ${note}` : summary,
+        endedAt: ts,
+        currentAgent: '',
+        error: '',
+        stopRequested: false,
+        runState: { ...task.runState, stage: 'complete', verificationDone: true },
+      })!;
+      this.deps.tasks.setAgentAuth(taskId, null, '');
+      this.deps.tasks.addCheckpoint(taskId, 'complete', { at: ts, counts: byV, summary });
+      this.addEvent(taskId, { type: 'task_completed', level: 'success', source: 'system', message: `Task completed — ${summary}`, data: { counts: byV, note: note ?? null } });
+      this.deps.audit.add('system', 'task.completed', 'task', taskId, { counts: byV });
+      this.deps.bus.emit('task.completed', { taskId, projectId: task.projectId });
+      this.emitTask(taskId);
+      shouldReport = true;
+    });
+    await this.deps.browser.closeRole(taskId, 'assessment', { wipeProfile: false }).catch(() => undefined);
+    if (shouldReport) {
+      await this.generateAutoReport(taskId);
+      this.emitTask(taskId);
+    }
+  }
+
+  private async finalizeRetestCompleted(taskId: string): Promise<void> {
+    await this.withControl(taskId, async () => {
+      const task = this.deps.tasks.get(taskId);
+      if (!task || task.status !== 'running') return;
+      const retest = this.deps.findings.getRetestByTask(taskId);
+      if (!retest || !retest.verdict) {
+        // Cannot complete without a verdict.
+        const ts = nowIso();
+        this.deps.tasks.update(taskId, { status: 'failed', endedAt: ts, error: 'Retest finished without a verdict', currentAgent: '', runState: { ...task.runState, stage: 'complete' } });
+        this.deps.tasks.setAgentAuth(taskId, null, '');
+        this.addEvent(taskId, { type: 'task_failed', level: 'error', source: 'system', message: 'Retest finished without a verdict' });
+        this.emitTask(taskId);
+        return;
+      }
+      const ts = nowIso();
+      const summary = `Retest attempt ${retest.attempt}: ${retest.verdict.toUpperCase()} — ${trunc(retest.summary, 200)}`;
+      this.deps.tasks.update(taskId, {
+        status: 'completed',
+        phase: 'complete',
+        progress: 100,
+        progressNote: summary,
+        endedAt: ts,
+        currentAgent: '',
+        finishCalled: true,
+        finishSummary: retest.reasoning || retest.summary,
+        runState: { ...task.runState, stage: 'complete' },
+      });
+      this.deps.tasks.setAgentAuth(taskId, null, '');
+      this.deps.findings.updateRetest(retest.id, { status: 'completed', endedAt: ts, error: '' });
+      this.deps.findings.updateFindingRetestState(retest.findingId, retest.verdict === 'still_present' ? 'still_present' : retest.verdict === 'fixed' ? 'fixed' : retest.verdict === 'partial' ? 'partial' : 'inconclusive');
+      this.deps.tasks.addCheckpoint(taskId, 'retest_complete', { at: ts, verdict: retest.verdict, retestId: retest.id, summary });
+      this.addEvent(taskId, { type: 'task_completed', level: 'success', source: 'system', message: `Retest completed — ${summary}`, data: { verdict: retest.verdict, retestId: retest.id } });
+      this.deps.audit.add('system', 'retest.completed', 'finding', retest.findingId, { taskId, retestId: retest.id, verdict: retest.verdict });
+      this.deps.bus.emit('retest.updated', { retestId: retest.id, findingId: retest.findingId, taskId, verdict: retest.verdict, status: 'completed' });
+      this.deps.bus.emit('finding.updated', { findingId: retest.findingId, taskId, projectId: task.projectId });
+      this.deps.bus.emit('task.completed', { taskId, projectId: task.projectId });
+      this.emitTask(taskId);
+    });
+    await this.deps.browser.closeRole(taskId, 'retest', { wipeProfile: true }).catch(() => undefined);
+  }
+
+  private async finalizeStopped(taskId: string, reason: string): Promise<void> {
+    await this.withControl(taskId, async () => {
+      const task = this.deps.tasks.get(taskId);
+      if (!task || !['running', 'waiting_approval', 'stopping'].includes(task.status)) return;
+      const ts = nowIso();
+      if (task.kind === 'retest') {
+        const retest = this.deps.findings.getRetestByTask(taskId);
+        if (retest?.verdict) {
+          // Verdict already submitted before stop took effect — complete rather than discard it.
+          this.deps.tasks.update(taskId, { status: 'running' });
+          await this.finalizeRetestCompletedUnlocked(taskId);
+          return;
+        }
+        if (retest) {
+          this.deps.findings.updateRetest(retest.id, { status: 'canceled', error: reason, endedAt: ts });
+          this.restoreRetestState(retest.findingId);
+          this.deps.bus.emit('retest.updated', { retestId: retest.id, findingId: retest.findingId, taskId, status: 'canceled' });
+        }
+      }
+      this.deps.tasks.update(taskId, {
+        status: 'stopped',
+        endedAt: ts,
+        currentAgent: '',
+        stopRequested: false,
+        pauseReason: '',
+        error: '',
+        progressNote: 'Stopped by operator (graceful stop); partial work preserved',
+        runState: { ...task.runState, stage: task.runState.stage === 'complete' ? 'complete' : task.runState.stage ?? task.agentRole },
+      });
+      this.deps.approvals.cancelPendingForTask(taskId, reason);
+      this.deps.tasks.setAgentAuth(taskId, null, '');
+      this.deps.tasks.addCheckpoint(taskId, 'stopped', { at: ts, reason });
+      this.addEvent(taskId, { type: 'task_stopped', level: 'warn', source: 'system', message: `${reason}; partial work, findings and evidence preserved` });
+      this.deps.audit.add('operator', 'task.stopped', 'task', taskId, { reason });
+      this.deps.bus.emit('task.stopped', { taskId, projectId: task.projectId });
+      this.emitTask(taskId);
+    });
+    const task = this.deps.tasks.get(taskId);
+    if (task) await this.deps.browser.closeTask(taskId, { wipeProfiles: task.kind === 'retest' }).catch(() => undefined);
+  }
+
+  private async finalizeRetestCompletedUnlocked(taskId: string): Promise<void> {
+    const task = this.deps.tasks.get(taskId);
+    if (!task) return;
+    const retest = this.deps.findings.getRetestByTask(taskId);
+    if (!retest?.verdict) return;
+    const ts = nowIso();
+    this.deps.tasks.update(taskId, { status: 'completed', phase: 'complete', progress: 100, progressNote: `Retest attempt ${retest.attempt}: ${retest.verdict.toUpperCase()}`, endedAt: ts, currentAgent: '', finishCalled: true, finishSummary: retest.reasoning || retest.summary, runState: { ...task.runState, stage: 'complete' } });
+    this.deps.findings.updateRetest(retest.id, { status: 'completed', endedAt: ts, error: '' });
+    this.deps.findings.updateFindingRetestState(retest.findingId, retest.verdict === 'still_present' ? 'still_present' : retest.verdict === 'fixed' ? 'fixed' : retest.verdict === 'partial' ? 'partial' : 'inconclusive');
+    this.addEvent(taskId, { type: 'task_completed', level: 'success', source: 'system', message: `Retest completed — ${retest.verdict.toUpperCase()}` });
+    this.deps.bus.emit('retest.updated', { retestId: retest.id, findingId: retest.findingId, taskId, verdict: retest.verdict, status: 'completed' });
+    this.deps.bus.emit('finding.updated', { findingId: retest.findingId, taskId, projectId: task.projectId });
+    this.deps.bus.emit('task.completed', { taskId, projectId: task.projectId });
+    this.emitTask(taskId);
+  }
+
+  private async finalizeFailed(taskId: string, error: string): Promise<void> {
+    let finalError = error;
+    await this.withControl(taskId, async () => {
+      const task = this.deps.tasks.get(taskId);
+      if (!task || !['running', 'waiting_approval', 'stopping'].includes(task.status)) return;
+      const ts = nowIso();
+      finalError = redactText(error);
+      if (task.kind === 'retest') {
+        const retest = this.deps.findings.getRetestByTask(taskId);
+        if (retest) {
+          this.deps.findings.updateRetest(retest.id, { status: 'failed', error: finalError, endedAt: ts });
+          this.restoreRetestState(retest.findingId);
+          this.deps.bus.emit('retest.updated', { retestId: retest.id, findingId: retest.findingId, taskId, status: 'failed' });
+        }
+      }
+      this.deps.tasks.update(taskId, {
+        status: 'failed',
+        endedAt: ts,
+        currentAgent: '',
+        error: finalError,
+        stopRequested: false,
+        progressNote: `Failed: ${trunc(finalError, 200)}`,
+        runState: { ...task.runState },
+      });
+      this.deps.approvals.cancelPendingForTask(taskId, `Task failed: ${trunc(finalError, 120)}`);
+      this.deps.tasks.setAgentAuth(taskId, null, '');
+      this.deps.tasks.addCheckpoint(taskId, 'failed', { at: ts, error: finalError });
+      this.addEvent(taskId, { type: 'task_failed', level: 'error', source: 'system', message: `Task failed: ${finalError}`, data: { error: finalError } });
+      this.deps.audit.add('system', 'task.failed', 'task', taskId, { error: finalError });
+      this.deps.bus.emit('task.failed', { taskId, projectId: task.projectId, error: finalError });
+      this.emitTask(taskId);
+    });
+    const task = this.deps.tasks.get(taskId);
+    if (task) await this.deps.browser.closeTask(taskId, { wipeProfiles: false }).catch(() => undefined);
+  }
+
+  private async handleLoopCrash(taskId: string, err: unknown): Promise<void> {
+    try {
+      const task = this.deps.tasks.get(taskId);
+      if (!task) return;
+      const msg = (err as Error)?.message ?? String(err);
+      if (['running', 'waiting_approval', 'stopping'].includes(task.status)) {
+        await this.finalizeFailed(taskId, `Orchestrator error: ${msg}`);
+      }
+      const run = this.runs.get(taskId);
+      if (run) await this.cleanupRun(run);
+    } catch {
+      /* never throw from background error handler */
+    }
+  }
+
+  /** Exposed for API cancel that races with a finishing task; returns live task count. */
+  activeRunCount(): number {
+    return this.runs.size;
+  }
+}
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  const n = value === undefined || value === null || value === '' ? NaN : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+export { TASK_STATUSES };
+export type { Finding, Project, TaskPhase };

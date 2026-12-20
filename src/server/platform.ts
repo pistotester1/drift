@@ -1,0 +1,136 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DEFAULT_HOST, DEFAULT_PORT, piCliPath, extensionPath, runtimePaths, ensureRuntimeDirs, type RuntimePaths, type ServerConfig } from './config.js';
+import { Database } from './db.js';
+import { EventBus } from './events.js';
+import { loadOrCreateFileSecret, SecretBox } from './crypto.js';
+import { AuditRepo, SettingsRepo } from './repositories/settings.js';
+import { ProjectRepo } from './repositories/projects.js';
+import { TaskRepo } from './repositories/tasks.js';
+import { TrafficRepo } from './repositories/traffic.js';
+import { FindingRepo } from './repositories/findings.js';
+import { ApprovalService } from './repositories/approvals.js';
+import { ReportRepo } from './repositories/reports.js';
+import { ProviderService } from './providers/service.js';
+import { BrowserManager } from './tools/browser.js';
+import { ToolGateway } from './tools/gateway.js';
+import { ReportService } from './reports/service.js';
+import { Orchestrator } from './agent/orchestrator.js';
+
+export interface Platform {
+  config: ServerConfig;
+  paths: RuntimePaths;
+  db: Database;
+  bus: EventBus;
+  settings: SettingsRepo;
+  audit: AuditRepo;
+  projects: ProjectRepo;
+  tasks: TaskRepo;
+  traffic: TrafficRepo;
+  findings: FindingRepo;
+  approvals: ApprovalService;
+  reportsRepo: ReportRepo;
+  providers: ProviderService;
+  browser: BrowserManager;
+  gateway: ToolGateway;
+  reports: ReportService;
+  orchestrator: Orchestrator;
+  apiToken: string;
+  secretBox: SecretBox;
+  close(): Promise<void>;
+}
+
+export interface CreatePlatformOptions {
+  dataDir: string;
+  host?: string;
+  port?: number;
+}
+
+/**
+ * Compose the platform object graph. No network listener is opened here;
+ * the HTTP server updates config.baseUrl/port after binding.
+ */
+export function createPlatform(opts: CreatePlatformOptions): Platform {
+  const host = opts.host ?? DEFAULT_HOST;
+  const port = opts.port ?? DEFAULT_PORT;
+  const paths = runtimePaths(path.resolve(opts.dataDir));
+  ensureRuntimeDirs(paths);
+  const db = new Database(paths.dbFile);
+  db.migrate();
+  const masterKeyHex = loadOrCreateFileSecret(paths.masterKeyFile, 32);
+  const secretBox = new SecretBox(masterKeyHex);
+  const apiToken = loadOrCreateFileSecret(paths.apiTokenFile, 32);
+  const bus = new EventBus();
+  const settings = new SettingsRepo(db);
+  const audit = new AuditRepo(db);
+  const projects = new ProjectRepo(db);
+  const tasks = new TaskRepo(db);
+  const traffic = new TrafficRepo(db);
+  const findings = new FindingRepo(db);
+  const approvals = new ApprovalService(db, tasks, bus, settings);
+  const reportsRepo = new ReportRepo(db);
+  const providers = new ProviderService(db, masterKeyHex, bus, settings, tasks, audit);
+  providers.seedDefaults();
+  const browser = new BrowserManager(paths.browserProfilesDir, tasks, paths.evidenceDir, () => settings.get().browserEnabled);
+  const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus });
+  const reports = new ReportService({ paths, reports: reportsRepo, projects, tasks, findings, bus, audit });
+  const config: ServerConfig = {
+    host,
+    port,
+    dataDir: paths.dataDir,
+    piCliPath: piCliPath(),
+    extensionPath: extensionPath(),
+    baseUrl: `http://${host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host}:${port}`,
+    isLoopbackHost: host === '127.0.0.1' || host === 'localhost' || host === '::1',
+  };
+  const orchestrator = new Orchestrator({
+    paths,
+    baseUrl: () => config.baseUrl,
+    piCliPath: config.piCliPath,
+    extensionPath: config.extensionPath,
+    tasks,
+    projects,
+    findings,
+    traffic,
+    providers,
+    settings,
+    approvals,
+    reports,
+    browser,
+    bus,
+    audit,
+  });
+
+  const platform: Platform = {
+    config,
+    paths,
+    db,
+    bus,
+    settings,
+    audit,
+    projects,
+    tasks,
+    traffic,
+    findings,
+    approvals,
+    reportsRepo,
+    providers,
+    browser,
+    gateway,
+    reports,
+    orchestrator,
+    apiToken,
+    secretBox,
+    async close() {
+      await orchestrator.interruptAll('Server shutting down');
+      await browser.closeAll();
+      db.close();
+      try {
+        fs.rmSync(paths.pidFile, { force: true });
+      } catch {
+        /* ignore */
+      }
+    },
+  };
+  return platform;
+}

@@ -1,0 +1,455 @@
+/**
+ * Shared domain types used by the server, CLI and dashboard.
+ * No Node-only imports here: this file is bundled into the browser app.
+ */
+
+export const VERSION = '1.0.0';
+
+export const TASK_STATUSES = [
+  'queued',
+  'running',
+  'paused',
+  'waiting_approval',
+  'stopping',
+  'stopped',
+  'completed',
+  'failed',
+  'canceled',
+] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+export const ACTIVE_TASK_STATUSES: TaskStatus[] = ['running', 'waiting_approval', 'stopping'];
+export const TERMINAL_TASK_STATUSES: TaskStatus[] = ['stopped', 'completed', 'failed', 'canceled'];
+
+export const TASK_KINDS = ['assessment', 'retest'] as const;
+export type TaskKind = (typeof TASK_KINDS)[number];
+
+export const TASK_PROFILES = ['full', 'web', 'api', 'recon', 'custom'] as const;
+export type TaskProfile = (typeof TASK_PROFILES)[number];
+
+export const TASK_PHASES = [
+  'planning',
+  'recon',
+  'enumeration',
+  'testing',
+  'verification',
+  'retesting',
+  'reporting',
+  'complete',
+] as const;
+export type TaskPhase = (typeof TASK_PHASES)[number];
+
+export const SEVERITIES = ['critical', 'high', 'medium', 'low', 'info'] as const;
+export type Severity = (typeof SEVERITIES)[number];
+
+export const CONFIDENCES = ['high', 'medium', 'low'] as const;
+export type Confidence = (typeof CONFIDENCES)[number];
+
+export const VERIFICATION_STATUSES = ['pending', 'confirmed', 'potential', 'inconclusive', 'falsified'] as const;
+export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
+
+export const FINDING_STATUSES = ['new', 'triaged', 'accepted', 'fixed', 'duplicate', 'false_positive', 'wontfix'] as const;
+export type FindingStatus = (typeof FINDING_STATUSES)[number];
+
+export const RETEST_STATES = ['none', 'requested', 'running', 'still_present', 'fixed', 'partial', 'inconclusive'] as const;
+export type RetestState = (typeof RETEST_STATES)[number];
+
+export const RETEST_VERDICTS = ['still_present', 'fixed', 'partial', 'inconclusive'] as const;
+export type RetestVerdict = (typeof RETEST_VERDICTS)[number];
+
+export const RETEST_STATUSES = ['queued', 'running', 'paused', 'waiting_approval', 'stopping', 'completed', 'failed', 'canceled'] as const;
+export type RetestStatus = (typeof RETEST_STATUSES)[number];
+
+export const VERDICTS = ['confirmed', 'potential', 'inconclusive', 'falsified'] as const;
+export type Verdict = (typeof VERDICTS)[number];
+
+export const FINDING_CATEGORIES = [
+  'idor',
+  'bola',
+  'bfla',
+  'privilege_escalation',
+  'auth',
+  'session',
+  'oauth',
+  'business_logic',
+  'xss',
+  'sqli',
+  'nosqli',
+  'command_injection',
+  'ssti',
+  'xxe',
+  'ssrf',
+  'csrf',
+  'open_redirect',
+  'file_upload',
+  'path_traversal',
+  'lfi',
+  'info_disclosure',
+  'cors',
+  'security_misconfiguration',
+  'tls',
+  'subdomain_takeover',
+  'api',
+  'other',
+] as const;
+export type FindingCategory = (typeof FINDING_CATEGORIES)[number];
+
+export const PROVIDER_KINDS = ['tokenrouter', 'openai-compatible', 'openai', 'anthropic', 'google', 'openrouter'] as const;
+export type ProviderKind = (typeof PROVIDER_KINDS)[number];
+
+export const API_TYPES = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'] as const;
+export type ApiType = (typeof API_TYPES)[number];
+
+export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+export const AGENT_ROLES = ['assessment', 'verifier', 'retest'] as const;
+export type AgentRole = (typeof AGENT_ROLES)[number];
+
+export const SCOPE_TYPES = ['domain', 'url', 'ip', 'cidr'] as const;
+export type ScopeType = (typeof SCOPE_TYPES)[number];
+
+export interface ModelInfo {
+  id: string;
+  name?: string;
+  contextWindow?: number;
+  maxTokens?: number;
+  reasoning?: boolean;
+  input?: ('text' | 'image')[];
+  source?: string;
+}
+
+export interface ProviderPublic {
+  id: string;
+  name: string;
+  kind: ProviderKind;
+  baseUrl: string;
+  apiType: ApiType;
+  hasKey: boolean;
+  keyHint: string;
+  models: ModelInfo[];
+  defaultModel: string;
+  isDefault: boolean;
+  lastTestedAt: string | null;
+  lastTestOk: boolean | null;
+  lastTestMessage: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProviderTestResult {
+  ok: boolean;
+  message: string;
+  modelCount?: number;
+  latencyMs?: number;
+  models?: ModelInfo[];
+  testedAt: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  client: string;
+  createdAt: string;
+  updatedAt: string;
+  counts?: {
+    tasks: number;
+    findings: number;
+    confirmed: number;
+    scopes: number;
+  };
+}
+
+export interface ScopeEntry {
+  id?: string;
+  type: ScopeType;
+  value: string;
+  allowSubdomains: boolean;
+  ports: string;
+  notes: string;
+}
+
+export interface ScopeInput {
+  type?: ScopeType | string;
+  value?: string;
+  allowSubdomains?: boolean;
+  allow_subdomains?: boolean;
+  ports?: string | null;
+  notes?: string;
+}
+
+export interface AgentModelConfig {
+  providerId: string;
+  model: string;
+  thinking?: ThinkingLevel;
+}
+
+export interface AppSettings {
+  agentRoles: Record<AgentRole, AgentModelConfig>;
+  defaultMaxTurns: number;
+  defaultTimeoutSeconds: number;
+  defaultProfile: TaskProfile;
+  autoVerify: boolean;
+  autoReportOnComplete: boolean;
+  requireApprovalForStateChanges: boolean;
+  approvalTimeoutSeconds: number;
+  stopGraceSeconds: number;
+  browserEnabled: boolean;
+  defaultAllowStateChanges: boolean;
+}
+
+export interface Task {
+  id: string;
+  projectId: string;
+  projectName?: string;
+  kind: TaskKind;
+  restartOf: string | null;
+  findingId: string | null;
+  retestId: string | null;
+  title: string;
+  goal: string;
+  target: string;
+  instructions: string;
+  profile: TaskProfile;
+  scope: ScopeEntry[];
+  authorized: boolean;
+  authorizationNote: string;
+  allowDestructive: boolean;
+  maxTurns: number;
+  timeoutSeconds: number;
+  status: TaskStatus;
+  phase: TaskPhase;
+  progress: number;
+  progressNote: string;
+  providerId: string | null;
+  model: string;
+  verifierProviderId: string | null;
+  verifierModel: string;
+  thinking: ThinkingLevel;
+  currentAgent: string;
+  turns: number;
+  tokensIn: number;
+  tokensOut: number;
+  cost: number;
+  sessionFile: string | null;
+  agentRole: string;
+  finishCalled: boolean;
+  finishSummary: string;
+  error: string;
+  pauseReason: string;
+  stopRequested: boolean;
+  runState: Record<string, unknown>;
+  findingsCount?: number;
+  confirmedCount?: number;
+  pendingApprovals?: number;
+  createdAt: string;
+  startedAt: string | null;
+  updatedAt: string;
+  pausedAt: string | null;
+  endedAt: string | null;
+  lastHeartbeat: string | null;
+}
+
+export interface TaskEvent {
+  id: number;
+  taskId: string;
+  ts: string;
+  type: string;
+  level: 'debug' | 'info' | 'warn' | 'error' | 'success';
+  source: string;
+  message: string;
+  data: Record<string, unknown> | null;
+}
+
+export interface HttpTraffic {
+  id: string;
+  taskId: string;
+  role: string;
+  method: string;
+  url: string;
+  requestHeaders: Record<string, string>;
+  requestBody: string | null;
+  status: number | null;
+  responseHeaders: Record<string, string>;
+  responseBody: string | null;
+  responseTruncated: boolean;
+  durationMs: number;
+  error: string | null;
+  ts: string;
+}
+
+export interface TaskArtifact {
+  id: string;
+  taskId: string;
+  kind: string;
+  title: string;
+  contentType: string;
+  sha256: string;
+  size: number;
+  url?: string;
+  createdAt: string;
+}
+
+export interface FindingEvidence {
+  id: string;
+  findingId: string;
+  taskId: string;
+  kind: 'traffic' | 'screenshot' | 'artifact' | 'note';
+  title: string;
+  contentType: string;
+  contentText: string | null;
+  trafficId: string | null;
+  artifactId: string | null;
+  sha256: string;
+  size: number;
+  createdAt: string;
+  traffic?: HttpTraffic | null;
+}
+
+export interface Finding {
+  id: string;
+  taskId: string;
+  taskTitle?: string;
+  projectId: string;
+  projectName?: string;
+  title: string;
+  category: string;
+  severity: Severity;
+  confidence: Confidence;
+  verificationStatus: VerificationStatus;
+  status: FindingStatus;
+  retestState: RetestState;
+  description: string;
+  impact: string;
+  remediation: string;
+  endpoint: string;
+  method: string;
+  parameter: string;
+  cvssVector: string;
+  cvssScore: number | null;
+  reproductionSteps: string[];
+  evidence: FindingEvidence[];
+  request: Record<string, unknown> | null;
+  response: Record<string, unknown> | null;
+  verification: Record<string, unknown> | null;
+  fingerprint: string;
+  duplicateOf: string | null;
+  duplicateCandidates?: { id: string; title: string; verificationStatus: string; severity: string; endpoint: string }[];
+  verifications?: FindingVerification[];
+  retests?: Retest[];
+  source: string;
+  createdAt: string;
+  updatedAt: string;
+  verifiedAt: string | null;
+}
+
+export interface FindingVerification {
+  id: string;
+  findingId: string;
+  taskId: string | null;
+  round: number;
+  kind: string;
+  verdict: string;
+  confidence: string;
+  reasoning: string;
+  evidence: Record<string, unknown>;
+  trafficIds: string[];
+  createdAt: string;
+}
+
+export interface Retest {
+  id: string;
+  findingId: string;
+  taskId: string;
+  attempt: number;
+  status: string;
+  verdict: RetestVerdict | null;
+  summary: string;
+  reasoning: string;
+  evidence: Record<string, unknown>;
+  comparison: Record<string, unknown> | null;
+  requestedBy: string;
+  notes: string;
+  error: string;
+  createdAt: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  taskStatus?: TaskStatus;
+  taskProgress?: number;
+  taskPhase?: string;
+}
+
+export interface Approval {
+  id: string;
+  taskId: string;
+  taskTitle?: string;
+  action: string;
+  reason: string;
+  details: Record<string, unknown> | null;
+  status: 'pending' | 'approved' | 'denied';
+  decisionNote: string;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+export interface Report {
+  id: string;
+  projectId: string;
+  projectName?: string;
+  taskId: string | null;
+  taskTitle?: string;
+  title: string;
+  format: 'markdown' | 'html' | 'json';
+  sha256: string;
+  findingCount: number;
+  createdAt: string;
+}
+
+export interface AuditEntry {
+  id: number;
+  ts: string;
+  actor: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  detail: Record<string, unknown> | null;
+}
+
+export interface DashboardSummary {
+  projects: number;
+  tasks: Record<string, number>;
+  tasksTotal: number;
+  findings: {
+    total: number;
+    byVerification: Record<string, number>;
+    bySeverity: Record<string, number>;
+    byStatus: Record<string, number>;
+  };
+  pendingApprovals: number;
+  recentTasks: Task[];
+  recentFindings: Finding[];
+  providers: { total: number; configured: number };
+  reports: number;
+}
+
+export interface CreateTaskInput {
+  projectId: string;
+  title: string;
+  goal?: string;
+  targets?: string[];
+  scope?: ScopeInput[];
+  instructions?: string;
+  profile?: TaskProfile;
+  authorized: boolean;
+  authorizationNote: string;
+  allowStateChanges?: boolean;
+  providerId?: string;
+  model?: string;
+  verifierProviderId?: string;
+  verifierModel?: string;
+  thinking?: ThinkingLevel;
+  maxTurns?: number;
+  timeoutSeconds?: number;
+  start?: boolean;
+  restartOf?: string;
+}

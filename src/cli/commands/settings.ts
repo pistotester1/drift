@@ -1,0 +1,85 @@
+import { ApiClient, type CliOptions } from '../client.js';
+import type { AgentModelConfig, AppSettings } from '../../../src/shared/types.js';
+import { TASK_PROFILES, THINKING_LEVELS } from '../../../src/shared/types.js';
+import { pc, printJson } from '../render.js';
+
+export async function settingsShow(client: ApiClient, opts: CliOptions): Promise<void> {
+  const s = await client.get<AppSettings>('/api/settings');
+  if (opts.json) {
+    printJson(s);
+    return;
+  }
+  process.stdout.write(`\n${pc.bold('Agent role models')}\n`);
+  for (const role of ['assessment', 'verifier', 'retest'] as const) {
+    const r = s.agentRoles[role];
+    process.stdout.write(`  ${role.padEnd(11)} provider=${r.providerId || '(default)'}  model=${r.model || '(default)'}  thinking=${r.thinking ?? 'medium'}\n`);
+  }
+  process.stdout.write(`\n${pc.bold('Workflow & safety')}\n`);
+  process.stdout.write(`  autoVerify=${s.autoVerify}  autoReportOnComplete=${s.autoReportOnComplete}  requireApprovalForStateChanges=${s.requireApprovalForStateChanges}\n`);
+  process.stdout.write(`  defaultAllowStateChanges=${s.defaultAllowStateChanges}  browserEnabled=${s.browserEnabled}\n`);
+  process.stdout.write(`  approvalTimeoutSeconds=${s.approvalTimeoutSeconds}  stopGraceSeconds=${s.stopGraceSeconds}\n`);
+  process.stdout.write(`\n${pc.bold('New task defaults')}\n  defaultProfile=${s.defaultProfile}  defaultMaxTurns=${s.defaultMaxTurns}  defaultTimeoutSeconds=${s.defaultTimeoutSeconds}\n\n`);
+}
+
+function parseOnOff(name: string, value: string): boolean {
+  const v = value.toLowerCase();
+  if (['on', 'true', '1', 'yes'].includes(v)) return true;
+  if (['off', 'false', '0', 'no'].includes(v)) return false;
+  throw new Error(`--${name} expects on|off (or true|false)`);
+}
+
+export async function settingsSet(client: ApiClient, opts: CliOptions & Record<string, string | undefined>): Promise<void> {
+  const cur = await client.get<AppSettings>('/api/settings');
+  const body: Record<string, unknown> = {};
+  const num = (key: string, opt: string) => {
+    if (opts[opt] === undefined) return;
+    const n = Number(opts[opt]);
+    if (!Number.isFinite(n)) throw new Error(`--${opt} must be a number`);
+    body[key] = n;
+  };
+  num('defaultMaxTurns', 'maxTurns');
+  num('defaultTimeoutSeconds', 'timeout');
+  num('approvalTimeoutSeconds', 'approvalTimeout');
+  num('stopGraceSeconds', 'stopGrace');
+  if (opts.defaultProfile !== undefined) {
+    if (!TASK_PROFILES.includes(opts.defaultProfile as AppSettings['defaultProfile'])) throw new Error(`--default-profile must be one of: ${TASK_PROFILES.join(', ')}`);
+    body.defaultProfile = opts.defaultProfile;
+  }
+  for (const [key, opt] of [['autoVerify', 'autoVerify'], ['autoReportOnComplete', 'autoReport'], ['requireApprovalForStateChanges', 'requireApproval'], ['browserEnabled', 'browser'], ['defaultAllowStateChanges', 'defaultAllowStateChanges']] as const) {
+    if (opts[opt] !== undefined) body[key] = parseOnOff(opt, opts[opt]!);
+  }
+  const roles: Partial<Record<'assessment' | 'verifier' | 'retest', AgentModelConfig>> = {};
+  for (const role of ['assessment', 'verifier', 'retest'] as const) {
+    const prefix = role;
+    const provider = opts[`${prefix}Provider`];
+    const model = opts[`${prefix}Model`];
+    const thinkingOpt = role === 'assessment' ? opts.thinking : opts[`${role}Thinking`] ?? opts.thinking;
+    if (provider === undefined && model === undefined && thinkingOpt === undefined) continue;
+    const next: AgentModelConfig = { ...cur.agentRoles[role] };
+    if (provider !== undefined) {
+      next.providerId = provider === 'default' || provider === 'none' ? '' : provider;
+      next.model = model ?? '';
+    } else if (model !== undefined) {
+      next.model = model === 'default' || model === 'none' ? '' : model;
+    }
+    if (thinkingOpt !== undefined) {
+      if (!THINKING_LEVELS.includes(thinkingOpt as NonNullable<AppSettings['agentRoles']['assessment']['thinking']>)) throw new Error(`Invalid thinking level: ${thinkingOpt}`);
+      next.thinking = thinkingOpt as NonNullable<AppSettings['agentRoles']['assessment']['thinking']>;
+    }
+    roles[role] = next;
+  }
+  if (Object.keys(roles).length) body.agentRoles = { ...cur.agentRoles, ...roles };
+  if (!Object.keys(body).length) {
+    throw new Error('Nothing to change. Use flags like --max-turns, --default-profile, --verifier-provider, --auto-verify on|off, etc. Run "proofhound settings set --help".');
+  }
+  const saved = await client.put<AppSettings>('/api/settings', body);
+  if (opts.json) {
+    printJson(saved);
+    return;
+  }
+  process.stdout.write(`${pc.green('Settings updated')}: ${Object.keys(body).join(', ')}\n`);
+  process.stdout.write(`  assessment model: ${saved.agentRoles.assessment.providerId || 'default'} / ${saved.agentRoles.assessment.model || 'default'} (${saved.agentRoles.assessment.thinking ?? 'medium'})\n`);
+  process.stdout.write(`  verifier model:   ${saved.agentRoles.verifier.providerId || 'default'} / ${saved.agentRoles.verifier.model || 'default'} (${saved.agentRoles.verifier.thinking ?? 'medium'})\n`);
+  process.stdout.write(`  retest model:     ${saved.agentRoles.retest.providerId || 'default'} / ${saved.agentRoles.retest.model || 'default'} (${saved.agentRoles.retest.thinking ?? 'medium'})\n`);
+  process.stdout.write(`  defaults: profile=${saved.defaultProfile} maxTurns=${saved.defaultMaxTurns} timeout=${saved.defaultTimeoutSeconds} autoVerify=${saved.autoVerify} autoReport=${saved.autoReportOnComplete} requireApproval=${saved.requireApprovalForStateChanges}\n`);
+}

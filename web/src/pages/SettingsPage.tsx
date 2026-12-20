@@ -1,0 +1,159 @@
+import { useEffect, useState } from 'react';
+import { errorMessage, get, put } from '../api';
+import type { AppSettings, AgentModelConfig, ProviderPublic } from '../../../src/shared/types';
+import { TASK_PROFILES, THINKING_LEVELS } from '../../../src/shared/types';
+import { Link } from '../router';
+import { Icon } from '../components/Icon';
+import { CopyButton, ErrorBanner, InfoBanner, LoadingBlock, Toggle } from '../components/ui';
+import { useToast } from '../live';
+import { titleCase } from '../format';
+
+interface SystemStatus { version: string; platform: string; arch: string; node: string; uptimeSeconds: number; host: string; port: number; baseUrl: string; dataDir: string; apiTokenFile: string; piVersion: string; activeRuns: number; pendingApprovals: number; browser: { available: boolean; enabled: boolean; executable: string | null }; providers: { total: number; configured: number } }
+
+const ROLE_INFO: Array<{ key: 'assessment' | 'verifier' | 'retest'; label: string; hint: string }> = [
+  { key: 'assessment', label: 'Assessment', hint: 'Runs recon, testing and saves candidate findings with evidence.' },
+  { key: 'verifier', label: 'Verifier', hint: 'Fresh-context agent that independently reproduces every candidate.' },
+  { key: 'retest', label: 'Retest', hint: 'Independent agent for requested retests. Falls back to assessment/default model.' },
+];
+
+export function SettingsPage() {
+  const toast = useToast();
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [providers, setProviders] = useState<ProviderPublic[]>([]);
+  const [system, setSystem] = useState<SystemStatus | null>(null);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    Promise.all([get<AppSettings>('/api/settings'), get<ProviderPublic[]>('/api/providers'), get<SystemStatus>('/api/system/status')])
+      .then(([s, p, sys]) => { setSettings(s); setProviders(p); setSystem(sys); })
+      .catch((e) => setError(errorMessage(e)));
+  }, []);
+
+  if (error && !settings) return <div className="page"><ErrorBanner message={error} /></div>;
+  if (!settings) return <div className="page"><LoadingBlock label="Loading settings…" /></div>;
+
+  const patchRole = (role: 'assessment' | 'verifier' | 'retest', patch: Partial<AgentModelConfig>) => {
+    setSettings((prev) => prev ? { ...prev, agentRoles: { ...prev.agentRoles, [role]: { ...prev.agentRoles[role], ...patch } } } : prev);
+  };
+  const setValue = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => setSettings((prev) => (prev ? { ...prev, [key]: value } : prev));
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const saved = await put<AppSettings>('/api/settings', settings);
+      setSettings(saved);
+      toast.push('Settings saved', 'success');
+    } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setSaving(false); }
+  };
+
+  return (
+    <div className="page">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title"><Icon name="settings" size={23} /> Settings</h1>
+          <p className="page-sub">Configure default agent models, verification workflow, approval gates and limits. Per-task overrides can be set when creating a task.</p>
+        </div>
+        <div className="header-actions"><button className="btn btn-primary" onClick={save} disabled={saving}>{saving ? <span className="spinner" /> : <Icon name="check" size={15} />}Save settings</button></div>
+      </div>
+
+      <div className="settings-grid">
+        <div className="stack">
+          <div className="card card-pad">
+            <div className="section-title"><Icon name="cpu" size={14} /> Default agent models</div>
+            <div className="role-row" style={{ color: 'var(--faint)', fontSize: 11, textTransform: 'uppercase', letterSpacing: '.07em', fontWeight: 700, marginBottom: 6 }}><span>Role</span><span>Provider</span><span>Model</span><span>Thinking</span></div>
+            {ROLE_INFO.map((r) => {
+              const cfg = settings.agentRoles[r.key];
+              const prov = providers.find((p) => p.id === cfg.providerId);
+              const models = prov?.models ?? [];
+              return (
+                <div key={r.key}>
+                  <div className="role-row">
+                    <div><b>{r.label}</b></div>
+                    <select className="input" value={cfg.providerId} onChange={(e) => { const pid = e.target.value; const p = providers.find((x) => x.id === pid); patchRole(r.key, { providerId: pid, model: p ? p.defaultModel || p.models[0]?.id || '' : '' }); }} aria-label={`${r.label} provider`}>
+                      <option value="">{r.key === 'retest' ? 'Default (assessment/default)' : 'Default provider'}</option>
+                      {providers.map((p) => <option key={p.id} value={p.id}>{p.name}{p.hasKey ? '' : ' (no key)'}</option>)}
+                    </select>
+                    {prov ? (
+                      models.length ? (
+                        <select className="input" value={cfg.model} onChange={(e) => patchRole(r.key, { model: e.target.value })} aria-label={`${r.label} model`}>
+                          <option value="">Provider default{prov.defaultModel ? ` (${prov.defaultModel})` : ''}</option>
+                          {models.map((m) => <option key={m.id} value={m.id}>{m.id}</option>)}
+                          {cfg.model && !models.some((m) => m.id === cfg.model) && <option value={cfg.model}>{cfg.model}</option>}
+                        </select>
+                      ) : <input className="input input-mono" value={cfg.model} onChange={(e) => patchRole(r.key, { model: e.target.value })} placeholder="Model id" aria-label={`${r.label} model`} />
+                    ) : <input className="input" value="" disabled placeholder="Resolved from default provider" />}
+                    <select className="input" value={cfg.thinking ?? 'medium'} onChange={(e) => patchRole(r.key, { thinking: e.target.value as AppSettings['agentRoles']['assessment']['thinking'] })} aria-label={`${r.label} thinking`}>{THINKING_LEVELS.map((t) => <option key={t} value={t}>{t}</option>)}</select>
+                  </div>
+                  <div className="tiny muted" style={{ marginTop: -5, marginBottom: 10 }}>{r.hint}</div>
+                </div>
+              );
+            })}
+            <div className="banner banner-info small mt-8"><Icon name="info" size={15} style={{ flex: '0 0 15px', marginTop: 2 }} /><div>For strongest verification independence, set the <b>Verifier</b> role to a different model (or provider) than Assessment. If left on default, verification still runs in a fresh Pi session with fresh context and a fresh browser profile.</div></div>
+          </div>
+
+          <div className="card card-pad">
+            <div className="section-title"><Icon name="shield" size={14} /> Workflow, approvals &amp; safety gates</div>
+            <div className="toggle-row"><div><div className="t-label">Automatically verify candidate findings</div><div className="t-hint">Run an independent verifier agent for every pending finding before completing an assessment. Strongly recommended.</div></div><Toggle checked={settings.autoVerify} onChange={(v) => setValue('autoVerify', v)} label="Auto verify" /></div>
+            <div className="toggle-row"><div><div className="t-label">Auto-generate reports on completion</div><div className="t-hint">Create Markdown, HTML and JSON reports automatically when an assessment completes.</div></div><Toggle checked={settings.autoReportOnComplete} onChange={(v) => setValue('autoReportOnComplete', v)} label="Auto report" /></div>
+            <div className="toggle-row"><div><div className="t-label">Require operator approval for state-changing actions</div><div className="t-hint">When enabled (recommended), POST/PUT/PATCH/DELETE requests and browser click/press/JS actions pause the task until an operator approves or denies each action — unless the task explicitly pre-approves state changes.</div></div><Toggle checked={settings.requireApprovalForStateChanges} onChange={(v) => setValue('requireApprovalForStateChanges', v)} label="Require approvals" /></div>
+            <div className="toggle-row"><div><div className="t-label">Pre-approve state changes by default on new tasks</div><div className="t-hint">Only for tightly controlled labs. Leave off so each state-changing action needs explicit approval.</div></div><Toggle checked={settings.defaultAllowStateChanges} onChange={(v) => setValue('defaultAllowStateChanges', v)} label="Default allow state changes" /></div>
+            <div className="toggle-row"><div><div className="t-label">Enable browser testing tools</div><div className="t-hint">Allow agents to launch headless Chromium/Chrome/Edge through Playwright for SPA, DOM XSS and UI flows. All browser requests are scope-filtered.</div></div><Toggle checked={settings.browserEnabled} onChange={(v) => setValue('browserEnabled', v)} label="Browser tools" /></div>
+            <div className="form-grid mt-16">
+              <div className="field"><label>Approval timeout (seconds)</label><input className="input" type="number" min={5} max={3600} value={settings.approvalTimeoutSeconds} onChange={(e) => setValue('approvalTimeoutSeconds', Number(e.target.value))} /><span className="field-hint">Unanswered approval requests are denied after this period (default 900s).</span></div>
+              <div className="field"><label>Graceful stop grace period (seconds)</label><input className="input" type="number" min={5} max={600} value={settings.stopGraceSeconds} onChange={(e) => setValue('stopGraceSeconds', Number(e.target.value))} /><span className="field-hint">How long an agent has to finish and checkpoint after Stop before being aborted.</span></div>
+            </div>
+          </div>
+
+          <div className="card card-pad">
+            <div className="section-title"><Icon name="sliders" size={14} /> Defaults for new tasks</div>
+            <div className="form-grid">
+              <div className="field"><label>Default profile</label><select className="input" value={settings.defaultProfile} onChange={(e) => setValue('defaultProfile', e.target.value as AppSettings['defaultProfile'])}>{TASK_PROFILES.map((p) => <option key={p} value={p}>{p}</option>)}</select></div>
+              <div className="field"><label>Default max turns</label><input className="input" type="number" min={1} max={500} value={settings.defaultMaxTurns} onChange={(e) => setValue('defaultMaxTurns', Number(e.target.value))} /></div>
+              <div className="field"><label>Default timeout (seconds)</label><input className="input" type="number" min={30} max={86400} value={settings.defaultTimeoutSeconds} onChange={(e) => setValue('defaultTimeoutSeconds', Number(e.target.value))} /></div>
+            </div>
+            <div className="row mt-16"><button className="btn btn-primary" onClick={save} disabled={saving}>{saving ? <span className="spinner" /> : <Icon name="check" size={15} />}Save settings</button></div>
+          </div>
+        </div>
+
+        <div className="stack">
+          <div className="card card-pad">
+            <div className="section-title"><Icon name="info" size={14} /> Server &amp; runtime</div>
+            {system ? (
+              <dl className="kv">
+                <dt>Version</dt><dd>ProofHound v{system.version}</dd>
+                <dt>Server URL</dt><dd className="mono small break">{system.baseUrl}</dd>
+                <dt>Platform</dt><dd>{system.platform}/{system.arch} · Node {system.node}</dd>
+                <dt>Pi harness</dt><dd>v{system.piVersion} (MIT) — spawned per agent role</dd>
+                <dt>Data directory</dt><dd className="mono tiny break">{system.dataDir}</dd>
+                <dt>Browser</dt><dd>{system.browser.available ? <span style={{ color: 'var(--green)' }}>available</span> : <span style={{ color: 'var(--accent)' }}>not found</span>}<div className="mono tiny break muted">{system.browser.executable ?? 'Install Chromium/Chrome/Edge or set PROOFHOUND_BROWSER_PATH'}</div></dd>
+                <dt>Providers</dt><dd>{system.providers.configured}/{system.providers.total} configured</dd>
+                <dt>Active agents</dt><dd>{system.activeRuns}</dd>
+                <dt>Pending approvals</dt><dd>{system.pendingApprovals}</dd>
+                <dt>Uptime</dt><dd>{Math.floor(system.uptimeSeconds / 60)}m {system.uptimeSeconds % 60}s</dd>
+              </dl>
+            ) : <LoadingBlock />}
+            <div className="divider" />
+            <div className="small muted">API token file (CLI reads it automatically; never exposed to agents or reports):</div>
+            <div className="code-block mt-8">{system?.apiTokenFile ?? '—'}</div>
+            <div className="row wrap mt-12"><Link to="/providers" className="btn btn-secondary btn-sm"><Icon name="providers" size={14} />Manage providers</Link><Link to="/audit" className="btn btn-ghost btn-sm"><Icon name="audit" size={14} />Audit log</Link></div>
+          </div>
+          <div className="card card-pad">
+            <div className="section-title"><Icon name="terminal" size={14} /> CLI equivalents</div>
+            <div className="code-block">proofhound providers set-key &lt;id&gt;{'\n'}proofhound providers test &lt;id&gt;{'\n'}proofhound doctor{'\n'}proofhound status</div>
+            <div className="small muted mt-8">Settings, provider keys, tasks and findings are shared instantly between this dashboard and the terminal.</div>
+          </div>
+          <div className="card card-pad">
+            <div className="section-title"><Icon name="lock" size={14} /> Security posture</div>
+            <ul className="small muted" style={{ paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <li>Server binds to {system?.host ?? '127.0.0.1'} by default; API requires a bearer token or same-site session cookie plus CSRF header.</li>
+              <li>Provider keys are encrypted with AES-256-GCM; the master key lives in the private data directory.</li>
+              <li>Agents never receive a shell; all network access runs through the scope-enforcing gateway.</li>
+              <li>Reports are never auto-submitted to external platforms.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

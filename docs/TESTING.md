@@ -1,4 +1,4 @@
-# DRIFT v3 — Testing Guide
+# DRIFT v4 — Testing Guide
 
 ## Commands
 
@@ -8,9 +8,10 @@ npm run typecheck        # server + web TS checks (no emit)
 npm test                 # build + full Linux suite; requires Chromium/Chrome/Edge for browser & dashboard tests
 npm run test:unit        # unit tests only (no browser/LLM)
 npm run test:core        # API, gateway, browser, agent E2E, lifecycle, CLI, v2 capabilities
-node scripts/benchmark-v3.mjs --repeats 3 --out docs/BENCHMARK_V3.json  # reproducible v3 benchmark
+node scripts/benchmark-v4.mjs --repeats 3 --out docs/BENCHMARK_V4.json  # reproducible v4 benchmark (deterministic/lifecycle/mock/live separated)
+node scripts/benchmark-v3.mjs --repeats 3 --out docs/BENCHMARK_V3.json  # historical v3 benchmark
 # full v3 targeted suites (after npm run build):
-node --test --test-concurrency=1 dist/tests/v3-*.test.js
+node --test --test-concurrency=1 dist/tests/v3-*.test.js dist/tests/v4-*.test.js
 npm run test:dashboard   # Playwright dashboard E2E (v1 flows + v2 pages/command palette/responsive)
 npm run test:wine        # optional real win32 Node under Wine (env required)
 ```
@@ -60,3 +61,21 @@ Environment hints:
 ## Recent test evidence
 
 See [TEST_REPORT.md](TEST_REPORT.md) for the final counts and logs from the completed run, and [WINDOWS_TESTING.md](WINDOWS_TESTING.md) for Windows/Wine details.
+
+
+## v4 test suites
+
+| File | Type | Coverage |
+| --- | --- | --- |
+| `tests/v4-prompts.test.ts` | Unit | 17 distinct/versioned role prompts, core+dynamic composition sections/hashes, verifier/retester/chain/impact independence boundaries, 26 structured playbooks (17 required sections) + related links, role/signal-aware recommendation, 14 specialists, v4 tool catalog roles |
+| `tests/v4-lifecycle.test.ts` | Unit/API | Happy-path verify→auto-retest→quality gate→promotion; 15+ rejection cases (unverified, missing/fixed/inconclusive/failed auto-retest, controls, weak hygiene, scope, policy excluded host/category/partial/narrow, duplicate, completeness, CVSS, evidence hashes); main findings/candidates/counts/task/report separation |
+| `tests/v4-chat-policy.test.ts` | Unit/E2E | Policy parser/authorization/exclusion override/private fetch refusal/injected discovery sanitization/ScopeEngine; Chat no-auth ask→manual authorization→task completion→prompts/impact/retest/chain/status/steer/pause/resume/isolation; policies API + gateway enforcement |
+| `tests/v4-planner-chains-impact.test.ts` | Integration/E2E | Planner tool/graph/frontier/collab/validator/role restrictions/multi-load; autonomous dispatch bounded; chain engine + fresh chain verification/rejection; impact demonstrated/not demonstrated no severity inflation; automatic post-promotion chain stage via mock Pi pipeline |
+| `tests/v4-platform.test.ts` | Integration | 8 role routing/fallbacks, per-role model ledger/cost, settings validation, system health v4 counts, prompt usage |
+| `tests/v4-cli.test.ts` | CLI E2E | chat, policies, findings promoted-only, candidates, prompts, exploration, chains, impacts, steer/cancel, benchmark |
+| `tests/v4-benchmark.test.ts` | Benchmark | 36 scenarios/18 classes deterministic engine + lifecycle assurance + chain/impact/policy/prompt-injection + scripted mock pipeline + honest live status + confidence intervals |
+| `tests/dashboard.test.ts` (flow 3) | Browser E2E | Chat workspace, Candidates, Chains, Impacts, Policies, Prompts, Benchmarks, promoted-only Findings, task v4 tabs/Coverage dims, steer active task; zero console/page/HTTP errors; screenshots 24–32 |
+
+To regenerate screenshots: `npm run build && DRIFT_SCREENSHOT_DIR=docs/screenshots node --test --test-concurrency=1 dist/tests/dashboard.test.js`.
+
+Windows/Wine test is updated for v4 (version 4.0.0, 14 specialists) but requires `DRIFT_WINE_TEST=1`, `DRIFT_WINE_PREFIX`, `DRIFT_WIN_NODE`; it skips cleanly when unavailable. Live TokenRouter test skips unless `TOKENROUTER_API_KEY` is set (never commit keys).

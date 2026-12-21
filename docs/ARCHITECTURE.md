@@ -1,4 +1,4 @@
-# DRIFT v3 — Architecture
+# DRIFT v4 — Architecture
 
 ## 1. Overview
 
@@ -228,3 +228,48 @@ Browser → BrowserManager (per-role profile) → BrowserEgressProxy (scope/pin/
 External tool → AdapterService (argv allowlist, no shell, workspace/env, pre/post scope filter, artifact/ledger)
 Volumes: task_runs/cost · test_coverage · evidence_manifests · SSE events
 ```
+
+
+## v4 architecture additions
+
+```
+Chat workspace ──► ChatService ──► PolicyDiscoveryService (public-only safe fetch) / PolicyRepo
+   │                    │
+   │                    ├─► ProjectRepo + Orchestrator.createTask(policyId, conversationId, autonomy)
+   │                    └─► steer/pause/resume/stop/cancel/restart/retest/chain controls
+   ▼
+ToolGateway (Pi extension tools, role+session+purpose enforcement)
+   ├─ drift_planner / drift_collab ──► ExplorationRepo + PlannerService (frontier, seed, bounded dispatch)
+   ├─ drift_save_finding ──► FindingRepo (lifecycle candidate) + evidence hashes + coverage
+   ├─ drift_submit_verdict ──► independent verifier evidence gate ──► LifecycleService verification
+   ├─ drift_submit_retest_verdict (auto-retest) ──► PromotionRetestRepo
+   ├─ drift_submit_chain ──► ChainRepo (fresh chain-analyst evidence + combined impact)
+   ├─ drift_submit_impact ──► ImpactRepo (fresh evidence; advisory severity)
+   └─ drift_validate ──► LifecycleEventRepo + CollabRepo (pre-verification triage)
+   ▼
+Orchestrator pipeline
+  lead assessment (dynamic prompt) → planner.seed → [autonomous: ≤2 specialist dispatches]
+  → verification loop (fresh verifier session per candidate)
+  → auto-retest + deterministic QualityGateService (promote or internal reject)
+  → duplicate prescreen → chain analysis stage (fresh chain_analyst sessions)
+  → impact/escalation stage (fresh impact_escalation sessions)
+  → finalize + promoted-only reports
+   ▼
+SQLite v4 schema: prompt_versions, exploration_nodes/edges, collab_messages,
+  promotion_retests, finding_lifecycle_events, chains/chain_components,
+  impact_assessments, conversations/conversation_messages, policies + v4 columns
+   ▼
+REST API v4 + CLI v4 + Dashboard v4 (Chat, Candidates, Chains, Impacts, Policies,
+  Prompts, Benchmarks, task v4 tabs, coverage dimensions, 14 specialists/17 prompt roles/26 playbooks)
+```
+
+### Prompt composition
+
+`src/server/agent/prompting/core.ts` holds the global core prompt (scope/policy, evidence, honesty, content trust boundary). `roles.ts` holds 17 versioned role definitions (`lead`, `planner`, `recon`, `web`, `api`, `auth`, `authz`, `business_logic`, `injection`, `browser`, `validator`, `verifier`, `retester`, `chain_analyst`, `impact_escalation`, `reviewer`, `reporter`). `composer.ts` composes core + role + dynamic engagement context (target profile, coverage gaps, exploration frontier, findings/plan/memory/policy/playbook/model blocks) with independence gating for verifier/retester/chain/impact. Each render is hashed/versioned and persisted via `PromptRepo` (`prompt_versions`) with run/task/role/skill/context metadata.
+
+### Data & lifecycle
+
+- New repositories: `prompts`, `exploration`, `collab`, `promotion`, `chains`, `impact`, `conversations`, `policies`.
+- New services: `lifecycle` (QualityGateService + LifecycleService/candidate queue), `planner`, `chains` (ChainEngine), `impact` (ImpactEngine), `policy` (parser/discovery/enforcement), `chat`.
+- Existing repositories extended: findings lifecycle/CWE/qualityGate/policy/chainIds/promotedAt, tasks autonomy/policyId/conversationId/candidatesCount, agent_sessions purpose/promptVersion, runs promptVersion/agentRole, coverage multi-dimensional fields.
+- DB schema version 4 migration includes lifecycle backfill for existing findings.

@@ -1,4 +1,4 @@
-# DRIFT v3 — CLI Reference
+# DRIFT v4 — CLI Reference
 
 The terminal is a primary control center. DRIFT's CLI (`drift`) and interactive REPL share the same REST API, SQLite database and live event stream as the dashboard.
 
@@ -176,9 +176,9 @@ Knowledge entries with the same non-empty `key` within a project/category update
 ## Agents, tools, skills, integrations & health (v2)
 
 ```bash
-drift agents [--json]                  # lead/verifier/retest models from settings + 6 specialists
+drift agents [--json]                  # 8 role model configs + 14 specialists
 drift tools [--json]                   # 18 gateway tools, role access, risk class, optional binaries
-drift skills [--json]                  # 8 playbook summaries
+drift skills [--json]                  # 26 structured playbook summaries
 drift skills show <name> [--json]      # full playbook markdown/JSON (e.g. authz-testing)
 
 drift integrations list
@@ -261,3 +261,77 @@ drift settings set   --max-requests-per-task 1500 --max-requests-per-host 1000  
 ```
 
 `drift settings show` displays resource limits. `tasks runs` and `tasks tools` show token/cost/tool execution provenance. The REPL `findings` shortcut now preserves explicit subcommands (`findings list`, `findings show <id>`, `findings retest <id>`, ...) while still scoping bare `findings [filters]` to the selected task.
+
+
+## v4 command groups
+
+### Chat / conversations (Chat-to-Hunt)
+
+```bash
+drift chat list [--json]
+drift chat new [--title "Acme hunt"] [--project <id>]
+drift chat show <conversation-id>
+drift chat send <conversation-id> "Start hunting on https://staging.example.com"
+drift chat send <conversation-id> "Target https://staging.example.com. Scope includes https://staging.example.com. This is my authorized lab; out of scope: none. Allow state changes: yes."
+drift chat send <conversation-id> "Focus more on API authorization"
+drift chat send <conversation-id> "Pause"
+drift chat send <conversation-id> "Continue where you stopped"
+drift chat send <conversation-id> "Status"
+drift chat send <conversation-id> "Retest finding fnd_…"
+drift chat send <conversation-id> "Check whether findings fnd_… and fnd_… can be chained"
+drift chat delete <conversation-id>
+```
+`chat` aliases `conversations`. Send returns JSON with `status`, `taskId`, `policy`, `assistantMessage`, `messages`, `context`; no-auth targets return `awaiting_authorization` without creating a task.
+
+### Candidate queue, lifecycle & findings
+
+```bash
+drift candidates list [--project <id>] [--task <id>] [--lifecycle <state>] [--limit N]
+drift candidates show <finding-id>          # quality gate checks, auto-retests, lifecycle events, chains/impacts
+drift findings list [--task <id>]           # promoted reportable findings only
+drift findings list --task <id> --include-candidates   # internal view
+drift findings list --lifecycle rejected --task <id>    # lifecycle filter
+drift findings show <id>
+drift findings retest <id> [--notes "…"]
+```
+
+### Policies
+
+```bash
+drift policies list [--project <id>] [--target <text>]
+drift policies add --target app.example.com --text "In scope: app.example.com" [--file policy.txt] [--project <id>]
+drift policies discover --target https://app.example.com [--no-platforms]
+drift policies show <policy-id>
+drift policies update <policy-id> --status verified|partial|unverified
+drift policies delete <policy-id>
+```
+Manual policy is authoritative; discovery is public-only and never infers authorization. Unrelated assets in target content are ignored.
+
+### Chains, impacts, prompts, exploration, benchmark
+
+```bash
+drift chains list [--task <id>] [--project <id>] [--status <s>]
+drift chains show <chain-id>
+drift chains propose <task-id>
+drift chains graph <task-id>
+drift impacts list [--task <id>] [--project <id>] [--status <s>]
+drift impacts show <assessment-id>
+drift impacts propose <task-id>
+drift prompts list
+drift prompts show <role-or-rendered-id>
+drift prompts history [--task <id>] [--role <role>] [--limit N]
+drift exploration show <task-id>
+drift exploration seed <task-id>
+drift exploration update <task-id> <node-id> --status open|in_progress|done|blocked|dead|superseded
+drift benchmark [--json]
+```
+
+### Task, settings & coverage v4 options
+
+```bash
+drift tasks create ... [--autonomy guided|autonomous] [--policy <id>] [--conversation <id>]
+drift tasks steer <task-id> "Focus more on API authorization and tenant isolation"
+drift tasks coverage <task-id> --record --endpoint /api/users/1 --method GET   --vuln-class authz --identity alice --auth-state authenticated --role-name admin   --asset api --parameter id --methodology authz_matrix --verification-state verified --status candidate
+drift settings set --planner-provider <id|default> --planner-model <model|default>   --validator-provider ... --chain-analyst-provider ... --impact-escalation-provider ... --reporter-provider ...   --default-autonomy guided|autonomous --autonomous-planning on|off
+```
+`tasks create --policy` attaches a structured policy enforced server-side by ScopeEngine and the quality gate. `tasks steer` works only on active tasks and persists the instruction/event/checkpoint/collab message.

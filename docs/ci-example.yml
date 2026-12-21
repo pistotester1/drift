@@ -31,8 +31,10 @@ jobs:
         run: npm test
         env:
           DRIFT_BROWSER_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+      - name: Reproducible v4 benchmark
+        run: node scripts/benchmark-v4.mjs --repeats 1 --out benchmark-v4-ci.json
       - name: Reproducible v3 benchmark
-        run: node scripts/benchmark-v3.mjs --repeats 1 --out benchmark-ci.json
+        run: node scripts/benchmark-v3.mjs --repeats 1 --out benchmark-v3-ci.json
       - name: Doctor
         run: node bin/drift.js doctor --json
         env:

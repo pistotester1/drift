@@ -1,4 +1,4 @@
-# DRIFT v3 — HTTP API Reference
+# DRIFT v4 — HTTP API Reference
 
 Base URL defaults to `http://127.0.0.1:4310`. Responses are JSON unless noted. Errors use `{"error":{"code":"...","message":"...","details":...}}` with standard 4xx/5xx status. IDs may be full IDs (`tsk_…`, `fnd_…`, …) or unambiguous prefixes on most `/:id` routes.
 
@@ -192,7 +192,7 @@ Finding fields: `verificationStatus` (`pending|confirmed|potential|inconclusive|
 
 `POST /internal/agent/tools/:toolName` with header `x-agent-token`; body `{taskId, role, toolName, args}`. Returns `{ok, text, data?, error?}`. Tokens are validated against `agent_sessions` (specialists) or the task's active agent auth (lead/verifier/retest); role must match and task must be running/waiting_approval/stopping. Operator tokens are rejected.
 
-Tools (18): `drift_scope`, `drift_http`, `drift_browser`, `drift_recon`, `drift_traffic`, `drift_list_findings`, `drift_get_finding`, `drift_save_finding`, `drift_update_finding`, `drift_note`, `drift_finish`, `drift_submit_verdict`, `drift_submit_retest_verdict`, `drift_delegate`, `drift_memory`, `drift_plan`, `drift_assets`, `drift_skill`.
+Tools: `drift_scope`, `drift_http`, `drift_browser`, `drift_recon`, `drift_traffic`, `drift_list_findings`, `drift_get_finding`, `drift_save_finding`, `drift_update_finding`, `drift_note`, `drift_finish`, `drift_submit_verdict`, `drift_submit_retest_verdict`, `drift_delegate`, `drift_memory`, `drift_plan`, `drift_assets`, `drift_skill`, `drift_test`, `drift_coverage`, `drift_tool`, `drift_planner`, `drift_collab`, `drift_chain`, `drift_submit_chain`, `drift_impact`, `drift_submit_impact`, `drift_validate` (v4 additions; role allowlists enforced server-side).
 
 Role tool matrices (server-enforced):
 - **assessment:** scope, http, browser, recon, traffic, list/get finding, save/update finding, note, finish, memory, plan, assets, skill, delegate.
@@ -236,3 +236,71 @@ Role tool matrices (server-enforced):
 ### Finding save requirements (v3 gateway)
 
 `drift_save_finding` requires a valid `category` from `FINDING_CATEGORIES` and at least one machine-verifiable evidence item (`traffic_id` or `artifact_id`); note-only candidates are rejected. Evidence provenance (role/agent/session/run/tool) is stored and returned.
+
+
+## v4 endpoints (lifecycle, chat, policies, prompts, chains, impacts, planner, benchmark)
+
+### Findings lifecycle & candidate queue
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/findings` | Default returns **promoted reportable findings only** (`promotedOnly`). Query `include_candidates=1` or `view=all` shows internal items; `lifecycle=` filters lifecycle states; verification/severity/status/category/retest/search filters supported |
+| GET | `/api/findings/counts` | Promoted counts by verification/severity/status plus internal `candidates` count |
+| GET | `/api/candidates?project_id=&task_id=&limit=` | Internal candidate verification queue `{total, byLifecycle, byStage, floors, items}`; never includes promoted findings |
+| GET | `/api/findings/:id/lifecycle` | Finding plus `lifecycleEvents`, `promotionRetests`, quality gate, `impacts`, `chains` |
+| GET | `/api/findings/:id` | Detail includes lifecycle/CWE/qualityGate/policy fields, lifecycle events, promotion retests, impacts/chains |
+| POST | `/api/tasks/:id/report` | Reports only include promoted findings |
+
+Lifecycle states: `candidate → verified → retest_pending → retested → promoted`, plus `rejected`, `potential`, `inconclusive`, `falsified`. Quality gate decisions and automatic retest records are exposed in detail/lifecycle APIs. Only `retest_pending → retested` with completed `promotion_retests.verdict='still_present'` + fresh evidence can pass the gate.
+
+### Chat / conversations
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET/POST | `/api/conversations` | List / create conversation `{title?, projectId?}` |
+| GET/PATCH/DELETE | `/api/conversations/:id` | Detail/messages/context, rename, delete (cascades messages) |
+| POST | `/api/conversations/:id/messages` (alias `/actions`) | `{content}` natural-language action: start hunt/policy authorization, status, steer focus, pause/resume/continue/stop/cancel/restart, retest finding, chain check. Returns `{conversation, userMessage, assistantMessage, messages, context, status, ...data}` |
+
+No verified policy covering the target → `status: awaiting_authorization`, no task created. Manual operator authorization/scope creates a verified manual policy/project/scope/task (autonomous by default, guided if requested). Conversation memory/context is isolated per conversation.
+
+### Policies
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/policies?project_id=&target=&limit=` | List policies |
+| POST | `/api/policies` | `{mode:'manual'\|'discover', target, text?, sourceUrl?, title?, projectId?, lookupPlatforms?}`; manual creates authoritative structured policy; discover performs public-only bounded fetch of security.txt/policy/program pages and returns parsed rules/citations/status |
+| GET | `/api/policies/:id` | Policy, summary, authorized targets, parsed rules, citations |
+| PATCH | `/api/policies/:id` | Operator status update `{status:'verified'\|'partial'\|'unverified'}` and/or partial `rules` merge |
+| DELETE | `/api/policies/:id` | Delete policy |
+
+Discovery never infers authorization from DNS/public access; unrelated assets in retrieved content are ignored; policy exclusions override scope.
+
+### Prompts, exploration, collab, chains, impacts
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/prompts` | Core version, 17 versioned role definitions, render usage statistics |
+| GET | `/api/prompts/history?task_id=&agent_role=&limit=` | Rendered prompt version/hash summary list |
+| GET | `/api/prompts/:id` | Full rendered system/user prompt + dynamic context |
+| GET | `/api/tasks/:id/prompts` | Rendered prompt versions for a task |
+| GET/POST | `/api/tasks/:id/exploration` | Graph + frontier/summary/targetProfile; POST `{action:'seed'}` or create node |
+| PATCH | `/api/tasks/:id/exploration/:nodeId` | Update exploration node status/title/description/priority/assignment/metadata |
+| GET/POST | `/api/tasks/:id/collab` | List/post collaboration messages |
+| GET | `/api/tasks/:id/chains` | `{chains, graph}` |
+| POST | `/api/tasks/:id/chains/propose` | Derive rule-based chain proposals from promoted findings |
+| GET | `/api/chains?task_id=&project_id=&status=` | List chains |
+| GET | `/api/chains/:id` | Chain detail with component findings |
+| GET | `/api/tasks/:id/impacts` | Impact assessments for task |
+| POST | `/api/tasks/:id/impacts/propose` | Propose controlled impact hypotheses from promoted findings |
+| GET | `/api/impact-assessments?task_id=&project_id=&finding_id=&status=` (alias `/api/impacts`) | List impact assessments |
+| GET | `/api/impact-assessments/:id` | Impact assessment detail with finding |
+| GET | `/api/benchmark` | Latest benchmark artifact (`docs/BENCHMARK_V4.json` with v3 fallback) for dashboard/CLI |
+
+### Task, settings, catalog & coverage additions
+
+- `POST /api/tasks/:id/steer` `{message}` delivers persisted operator steer to an active task (running/waiting_approval); also creates collab request + event/checkpoint and updates task instructions.
+- `POST /api/tasks` accepts `autonomy: 'guided'|'autonomous'`, `policyId`, `conversationId`; settings accepts all 8 `agentRoles` keys, `autonomousPlanning`, `defaultAutonomy`.
+- `GET /api/catalog` includes `promptRoles`, `promptCoreVersion`, `autonomyModes`, 26 skills, 14 specialists, v4 tools.
+- `POST /api/tasks/:id/coverage` accepts rich dimensions `asset`, `parameter`, `authState`, `roleName`/`role`, `methodology`, `verificationState` in addition to endpoint/method/vulnClass/identity/status/result/notes/evidenceTrafficIds.
+- `GET /api/findings/:id` / `/lifecycle` expose chainIds, quality gate, CWE, CVSS, policy eligibility/reason and events.
+- Chain verdicts require fresh chain-analyst session evidence + combined impact for `verified`; impact `demonstrated` requires fresh evidence + demonstrated impact. Session purposes bind `chain:<id>` and `impact:<id>` to their assigned item.

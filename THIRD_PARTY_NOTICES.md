@@ -16,6 +16,10 @@ DRIFT's original source code (everything in `src/`, `web/src/`, `tests/`, `bin/`
 | `acorn` | 8.x | MIT | JavaScript AST parsing for endpoint/parameter/GraphQL/source-map analysis (`src/server/tools/recon-intel.ts`) |
 | `acorn-walk` | 8.x | MIT | AST traversal for JavaScript analysis |
 
+## v4 dependency note
+
+DRIFT v4 adds **no new npm/runtime dependencies** and vendors no reference-project code. The existing dependencies and external adapter licenses above remain unchanged. Reference repositories (ARTEX, Strix, Shannon, PentAGI, CAI) were consulted for architecture/research ideas only; no source code was copied (see `docs/V4_RESEARCH_MATRIX.md`).
+
 ## Development dependencies (not required at runtime unless running tests/build)
 
 | Package | License | Use |

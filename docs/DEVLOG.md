@@ -126,3 +126,41 @@ Branch: `v3-deep-engine` (from v2 `3f85ffb`). Date: 2026-12-20.
 - [x] Full Linux suite + Wine v3 validation; screenshots regenerated; package version 3.0.0; no secrets committed.
 - [ ] Live TokenRouter full probe/assessment: blocked in this session because `TOKENROUTER_API_KEY` is not present in the environment. Earlier live `/v1/models` validation was done with the user-supplied key; `tests/tokenrouter-live.test.ts` is ready and skipped until the env var is set. Do not commit the key.
 - [ ] `.github/workflows/ci.yml` upload to GitHub: workflow authored (also at `docs/ci-example.yml`) but push rejected because current OAuth token lacks `workflow` scope (`gist, read:org, repo`). Local untracked copy remains at `.github/workflows/ci.yml`; run `gh auth refresh -h github.com -s workflow` and commit/push it to enable hosted CI. Hosted execution not run here.
+
+---
+
+# v4 Next Generation of Autonomous Security Research (v4.0.0)
+
+Branch: `v4-autonomous-intelligence` (from pushed v3 `main` `e4804a6`). Date: 2026-12-21.
+
+## v4 delivery checklist
+
+- [x] Shared v4 types (`VERSION='4.0.0'`, phases, roles, autonomy, lifecycle, chain/impact/policy/chat/prompt/exploration types) and schema v4 tables/columns (prompt_versions, exploration_nodes/edges, collab_messages, promotion_retests, finding_lifecycle_events, chains/chain_components, impact_assessments, conversations/messages, policies; enriched findings/tasks/sessions/runs/coverage).
+- [x] Repositories/services: prompts, exploration, collab, promotion retests/lifecycle events, chains, impact, conversations, policies, quality-gate/lifecycle service, planner/exploration frontier, chain engine, impact engine, policy parser/discovery/enforcement, ChatService.
+- [x] Dual prompt ecosystem: global core + 17 versioned role prompts, dynamic composer with target/phase/coverage/exploration/findings/plan/memory/policy/playbooks/model/capabilities context, independence exclusions, prompt render version/hash persisted per run and exposed via API/CLI/UI.
+- [x] 26 structured playbooks with all 17 required sections, related-playbook links, role/recon-aware recommendation and multi-load (`drift_skill`); 14 specialist presets; catalog/tool additions (`drift_planner`, `drift_collab`, `drift_chain`, `drift_submit_chain`, `drift_impact`, `drift_submit_impact`, `drift_validate`).
+- [x] Strict promoted-findings lifecycle: candidate → independent fresh-evidence verifier → mandatory automatic pre-promotion retest (fresh retester session) → deterministic quality gate → promoted; main findings/counts/reports filtered promoted-only; candidate verification queue internal with lifecycle detail/events/quality-gate checks/auto-retests.
+- [x] Pipeline orchestration: planner seed, autonomous dispatch only for autonomous tasks (≤2 high-value specialist nodes), verification loop, auto-retest + quality gate per confirmed candidate, duplicate prescreen, chain analysis stage (fresh chain-analyst) for proposed chains, impact/escalation stage (fresh impact_escalation) for promoted findings, finalize/report; steering support; pause/cancel cleanup of stage/ephemeral sessions.
+- [x] Chat-to-Hunt workspace + API/CLI/UI: persistent conversations/messages/context, no-auth ask, manual operator policy/authorization creation, safe official policy discovery (public-only), project/task creation with policy/scope/approval/autonomy, steering focus, pause/resume/continue/stop/cancel/restart, retest, chain check, status summary, conversation isolation/deletion.
+- [x] Policy/scope intelligence: conservative structured parsing, manual authority, target-content scope-expansion prevention, excluded-asset override in ScopeEngine, policy eligibility in quality gate, policy API/CLI/UI, audit trail.
+- [x] Chain & impact engines + gateway/API/CLI/UI: rule-based proposals only from promoted findings, fresh chain-analyst verification, combined impact requirement, unrelated rejection, single-shot verdicts; controlled impact hypotheses with demonstrated/not_demonstrated/inconclusive/blocked, advisory severity only, never inflates finding severity.
+- [x] Model routing/reliability: 8 role configs with verifier/assessment fallbacks, settings API/CLI/UI (incl. defaultAutonomy/autonomousPlanning), per-role runs ledger/cost verification; v4 system health counts; benchmark endpoint `/api/benchmark`.
+- [x] Dashboard v4 preserving Carbon & Signal: Chat workspace, Candidate verification queue, Chains, Impacts, Policies & scope, Prompts, Benchmarks; Findings promoted-only + candidates link; Task tabs Candidates/Exploration/Chains/Impacts/Prompts + richer Coverage dimensions + steer input; Settings 8 roles/autonomy; Agents 14 specialists/17 prompt roles; Tools & skills 26 playbooks with related links; layout/command palette updates.
+- [x] CLI v4 parity: chat (alias conversations), candidates, chains, impacts, policies, prompts, exploration/planner, benchmark; tasks steer + create autonomy/policy/conversation + coverage rich dims; findings --lifecycle/--include-candidates; settings stage-role/default-autonomy/autonomous-planning flags; `benchmark` view.
+- [x] Tests v4: prompts/playbooks/catalog, lifecycle/quality gate unit+API, policy/chat E2E, planner/chain/impact/autonomous dispatch/automatic chain stage, model routing/cost/health, CLI parity, dashboard v4 flow; updated existing v3 expectations for version/counts/promoted lifecycle. Full Linux suite **83 tests · 81 passed · 0 failed · 2 skipped** (tokenrouter-live, windows-wine).
+- [x] Expanded v4 benchmark: 36 scenarios/18 classes ×3 repeats deterministic engine, lifecycle assurance (18 verified/promoted, auto-retest 18/18 + fixed blocked, 0 unpromoted visible in main API, internal queue 20), chain/impact/policy/prompt-injection checks, scripted mock-LLM pipeline tokens 7530/850 cost $0.0504, live LLM honesty section, Wilson CIs/limitations; `docs/BENCHMARK_V4.{json,md}`, `scripts/benchmark-v4.mjs`, npm script.
+- [x] Docs: AUDIT_V4, V4_RESEARCH_MATRIX, BENCHMARK_V4, README, FEATURE_MATRIX, ARCHITECTURE, API, CLI, USER_GUIDE, SECURITY, TESTING, TEST_REPORT, DEVLOG, CI example/workflow; package version 4.0.0 synced.
+- [x] Screenshots regenerated for v4 pages (01–32) by real Playwright E2E.
+- [ ] Live TokenRouter/LLM end-to-end benchmark: not executed because `TOKENROUTER_API_KEY` is absent in the environment; no key was written to files/logs/commits. Optional `tests/tokenrouter-live.test.ts` ready/skipped.
+- [ ] Wine/win32 validation in v4: Wine/win32 Node not installed in this environment; Windows test updated for v4 and skip-gated. Historical v3 Wine run remains prior evidence.
+- [ ] Hosted CI workflow push/execution: `.github/workflows/ci.yml` updated locally (and `docs/ci-example.yml` tracked), but GitHub token lacks `workflow` scope; hosted CI was not executed.
+
+## v4 iterative fixes captured during delivery
+
+- Fixed duplicate rule scope for restarted/multi-task project findings; fixed auto-retest single-shot record handling.
+- Fixed policy parser negative lookbehind (`Not accepted...` no longer allowed), out-of-scope override, injected unrelated asset scope expansion, host:port scope duplication, platform lookup skip for IP targets.
+- Fixed planner seed return/idempotency and coverage-gap specialist inference; fixed finding list hydration in chain engine and chain proposal dedupe.
+- Fixed policy/exploration repository patch merge undefined overwrites; fixed conversation message `rowid` subquery.
+- Fixed chat status/authorization intent collision and empty-state composer; fixed status summary without linked task.
+- Fixed quality-gate policy-aware scope/included-asset validation; fixed gateway role allowlist for `drift_impact` and extension schemas.
+- Fixed dashboard base tests for v4 counts/version and case-sensitive text assertions.

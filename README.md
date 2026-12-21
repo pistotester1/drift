@@ -1,8 +1,8 @@
 # DRIFT
 
-**Proof over noise.** DRIFT is a unified, local-first AI penetration testing and bug-hunting platform: a multi-agent assessment team on the [Pi](https://github.com/badlogic/pi-mono) harness, deterministic controlled vulnerability tests, advanced parser-based recon, confined external tool adapters, independent fresh-evidence verification, signed hash-chained evidence manifests, an automatically built attack-surface graph, durable project memory, retests, professional reports, and a complete terminal + web control plane.
+**Proof over noise.** DRIFT is a unified, local-first AI penetration testing and bug-hunting platform: a multi-agent assessment team on the [Pi](https://github.com/badlogic/pi-mono) harness, deterministic controlled vulnerability tests, advanced parser-based recon, confined external tool adapters, independent fresh-evidence verification, mandatory automatic pre-promotion retesting, a deterministic quality gate, dual versioned prompt system, persistent exploration graph, conversational Chat-to-Hunt with structured program-policy discovery/enforcement, independent chain and impact/escalation analysis, signed hash-chained evidence manifests, an automatically built attack-surface graph, durable project memory, retests, professional reports, and a complete terminal + web control plane.
 
-**Version 3.0.0** · Apache-2.0 · Node.js ≥ 22.19 · Linux / Windows / macOS · built-in SQLite · no Docker, Temporal or external database required.
+**Version 4.0.0** · Apache-2.0 · Node.js ≥ 22.19 · Linux / Windows / macOS · built-in SQLite · no Docker, Temporal or external database required.
 
 ![DRIFT operations overview](docs/screenshots/01-overview-empty.png)
 
@@ -23,7 +23,20 @@ Most AI security tools optimize for finding volume. DRIFT is built around a diff
 
 ---
 
-## What is in DRIFT v3
+
+## What is new in DRIFT v4
+
+- **Dual prompt system + traceability:** a shared global core prompt composed dynamically with **17 versioned specialist role prompts** (`lead`, `planner`, `recon`, `web`, `api`, `auth`, `authz`, `business_logic`, `injection`, `browser`, `validator`, `verifier`, `retester`, `chain_analyst`, `impact_escalation`, `reviewer`, `reporter`) plus live engagement context (target profile, phase, coverage gaps, exploration frontier, existing findings, plan, memory, policy, selected playbooks, model capabilities). Every rendered prompt is versioned, hashed and persisted per run (`prompt_versions`) and inspectable in the dashboard/API/CLI. Verifier/retester prompts exclude prior candidate claims; chain/impact subject specialists operate only on promoted findings.
+- **Strict promoted-findings lifecycle:** candidate → independent fresh-session/fresh-evidence verifier → mandatory fresh-session **automatic pre-promotion retest** → deterministic **quality gate** (verification fields, negative control, impact, machine evidence + hashes, scope, policy eligibility, duplicate freedom, report completeness, weak/hygiene rejection, CWE/CVSS consistency) → **promoted**. Only promoted findings appear in the main Findings list, counts, reports and impact/chain inputs. Candidates, potential/inconclusive/falsified, duplicates and policy-ineligible items stay in the internal **Candidate verification queue** (`/candidates`, `drift candidates`, `/api/candidates`).
+- **Specialized agent fleet (14 presets):** planner, recon, web, api, auth, authz, business-logic, injection, browser, validator, chain-analyst, impact-escalation, review, reporter. **26 structured methodology playbooks** (every playbook documents purpose, when-to-use, knowledge, recon, preconditions, methodology, test cases, positive/negative controls, evidence, false positives, impact, validation, retesting, tools, related playbooks and completion criteria) with dynamic role/recon/signal-aware recommendations and multi-playbook loading.
+- **Persistent exploration graph & autonomous planning:** `drift_planner` + `exploration_nodes`/`edges` + collaboration messages (`drift_collab`). The planner seeds hypotheses from coverage gaps/high-value assets, prioritizes a frontier, and autonomous tasks dispatch up to two bounded specialist hypotheses before verification. Guided mode remains the default for manual task creation; Chat hunts default to autonomous.
+- **Chat-to-Hunt conversational workspace:** persistent conversation history/memory, natural-language policy-aware hunt creation, official policy discovery (public-only safe fetch of `security.txt`, linked policy pages and bounded platform pages; never infers authorization from DNS/public accessibility), explicit authorization/scope requests when no verified policy exists, structured policy parsing and server-side enforcement, project/task creation, steering focus, pause/resume/continue/stop/cancel/restart, finding retests, chain checks and status summaries. CLI parity: `drift chat ...`.
+- **Policy & scope intelligence:** manual operator policies are authoritative; discovered policies are parsed conservatively into included/excluded assets, categories, ports, paths, restrictions, rate/auth/reporting requirements and safe-harbor flags. Unrelated assets injected by target content are ignored so target content cannot expand scope; policy exclusions override task scope in `ScopeEngine`; policy eligibility gates promotion.
+- **Chain analysis & impact/escalation engines:** independently verified multi-step chains (`drift_chain`/`drift_submit_chain`, fresh chain-analyst sessions, combined-impact requirement, honest rejection/inconclusive, never fabricated) and controlled impact/escalation assessments for promoted findings (`drift_impact`/`drift_submit_impact`; demonstrated vs not_demonstrated/inconclusive/blocked, advisory severity only, never inflates finding severity for hypothetical escalation).
+- **Validator triage, artifact/chain/impact transparency & v4 dashboard:** Chat workspace, Candidate verification queue, Chains, Impact assessments, Policies & scope, Prompt system, Benchmarks pages; task tabs for Candidates/Exploration/Chains/Impacts/Prompts/Coverage dimensions; expanded Settings for all 8 model-routed roles, autonomy, and new CLI/API surfaces.
+- **Expanded, honest v4 benchmarks:** **18 classes / 36 scenarios** (v3 12 classes + tenant isolation, mass assignment, JWT trust, cache poisoning, HPP, prototype pollution, each with matched negative control) plus full lifecycle assurance (verification, automatic retest, fixed-vuln blocking, quality gate, candidate queue separation, chain/impact/policy/prompt-injection resistance), separate deterministic vs scripted mock-LLM vs optional live-LLM status, Wilson confidence intervals and limitations. See [docs/BENCHMARK_V4.md](docs/BENCHMARK_V4.md). Live LLM end-to-end is not claimed when no provider key is present.
+
+## What is in DRIFT (v3 foundation + v4 additions)
 
 ### Hunting engine, recon & external adapters (v3)
 - **Controlled differential test engine** (`drift_test`): `diff`, `xss_scan`, `sqli_scan`, `nosqli_scan`, `ssti_scan`, `command_injection`, `path_traversal`, `open_redirect`, `cors`, `host_header`, `cache_probe`, `hpp`, `prototype_pollution`, `ssrf_probe` (harmless loopback callback or authorized callback URL), `authz_matrix` (identity comparison using status/body/JSON/sensitive-field signals), `workflow` and `race`. Returns candidate/negative observations with baseline controls, evidence traffic IDs and coverage cells. State-changing actions require approval unless pre-approved.
@@ -37,11 +50,11 @@ Most AI security tools optimize for finding volume. DRIFT is built around a diff
 - **Execution ledger, coverage, tool ledger & cost accounting**: `task_runs`, `test_coverage`, `tool_executions`, `evidence_manifests` tables; per-run tokens/cache/cost/costBasis (`reported`/`estimated`/`free`/`unknown`), interrupted-run recovery, agent message redaction, provider pricing/free/endpoint parsing and a live model probe (`providers probe` / Providers UI) for streaming, tool calling, structured JSON, reasoning parameter, retries/timeout and usage extraction.
 
 ### Multi-agent assessment & intelligence
-- **Lead → specialist delegation** via `drift_delegate`, with eight specialist presets: recon, web, API, auth, authz (IDOR/BOLA/BFLA), injection, business logic, review. Specialists cannot delegate recursively, submit verdicts or finish assessments. Session tokens are random, stored only as SHA-256 hashes, role-scoped and revoked when the process exits.
+- **Lead → specialist delegation** via `drift_delegate`, with 14 specialist presets (v4: planner, recon, web, API, auth, authz, business logic, injection, browser, validator, chain-analyst, impact-escalation, review, reporter). Specialists cannot delegate recursively, submit verdicts or finish assessments. Session tokens are random, stored only as SHA-256 hashes, role-scoped and revoked when the process exits.
 - **Durable project memory** (`knowledge_entries`, agent tool `drift_memory`): technologies, targets, endpoints, auth behavior, dead ends and verified findings are shared across tasks in a project. Verifier and retest prompts exclude candidate finding claims from injected memory to reduce anchoring.
 - **Automatic attack-surface graph** (`assets` + `asset_edges`): domains, IPs, services, endpoints, parameters, technologies and certificates are ingested from targets, HTTP requests, recon actions, findings and adapters; relationships (`loads-script`, `form-submits-to`, `links-to`, `references-endpoint`, `exposes-endpoint`, `accepts-parameter`) are recorded and exposed via API/CLI. Agents query it via `drift_assets`.
 - **Engagement plan / coverage checklist** (`task_plan_items`, `drift_plan`): the lead and specialists add and complete workstreams; operators can curate the plan in the dashboard Plan tab or with `drift plan`.
-- **Security playbooks** (8 built-in skills: recon, web, API, authz, injection, business logic, browser, verification) loaded on demand with `drift_skill`, with metadata exposed in the UI and CLI.
+- **Security playbooks** (26 built-in structured playbooks covering web/API/auth/authz/business logic/injection/browser/chains/impact/reporting/technology stacks) loaded on demand or recommended by `drift_skill`, with metadata exposed in the UI and CLI.
 - **Advanced recon toolkit**: HTTP gateway with traffic capture and cookie jars, real Chromium browser tools, DNS/TLS/scope-filtered port probes/subdomains/fingerprinting/robots/CORS/headers/methods/sensitive paths, plus v2 crawl, JavaScript analysis, OpenAPI/Swagger (JSON/YAML), GraphQL introspection, JWT analysis and baseline content discovery.
 - **No shell, ever.** Pi launches with all built-in tools disabled (`--no-builtin-tools --no-extensions ... -e src/agent/extension.mjs`); only `drift_*` gateway tools are exposed, with per-role allowlists and server-side scope checks.
 
@@ -75,7 +88,7 @@ A concise view of how DRIFT combines and improves on capabilities studied in ART
 
 | Capability | DRIFT v2 | ARTEX | Strix | Shannon | PentAGI | CAI | Pi |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Multi-agent orchestration | Lead + 8 on-demand specialists + verifier + retest | Specialized roles | Multi-agent graph | Fixed 5-phase pipeline | Broad agent teams | Configurable agents | Harness primitives only |
+| Multi-agent orchestration | Lead + 14 on-demand specialists + verifier + retester/auto-retester + planner/validator/chain/impact/reporter stages (17 versioned prompt roles) | Specialized roles | Multi-agent graph | Fixed 5-phase pipeline | Broad agent teams | Configurable agents | Harness primitives only |
 | Persistent memory / knowledge | Project-scoped knowledge with agent read/write + prompt digests | Partial | Partial | Limited | Knowledge graph | Agent memory patterns | Session files |
 | Attack-surface asset graph | Auto-ingested domains/IPs/services/endpoints/params/tech | Evidence-focused | Coverage/output storage | Partial | Research/memory | Tool taxonomy | — |
 | Engagement plan / coverage | Task checklist written by lead/specialists, curated by operator | Goals/proof gates | Coverage ledger | Phase pipeline | Task flows | Goal patterns | — |
@@ -85,7 +98,7 @@ A concise view of how DRIFT combines and improves on capabilities studied in ART
 | Evidence integrity hashing | SHA-256 per item + signed hash-chained manifests + live verification | Strong hashed evidence | Output storage | Report artifacts | Partial | Partial | — |
 | Browser automation | Real Chromium + scope-enforcing HTTP/CONNECT/WS proxy + per-role profiles + approvals | External/browser tooling | Container tools | — | Docker browser tools | Tool integrations | Optional tools |
 | Recon depth | HTML parser crawl + acorn AST JS/source maps, OpenAPI, GraphQL, JWT, auth surface, API inventory, parameters, content discovery | Recon tools | Recon toolset | Source/recon pipeline | 20+ pentest tools | Broad tool taxonomy | — |
-| Skills / playbooks | 8 built-in playbooks, on-demand loader | Prompt/goal library | Skills library | Methodology prompts | Prompt templates | Agent configs | User skills (disabled for safety) |
+| Skills / playbooks | 26 structured playbooks, dynamic recommendation, multi-load | Prompt/goal library | Skills library | Methodology prompts | Prompt templates | Agent configs | User skills (disabled for safety) |
 | SARIF 2.1.0 reporting | Yes, plus HTML/MD/JSON | Reports | Report/SARIF | Deterministic reports | Reporting | Reports | — |
 | Webhook / integrations | HMAC-signed outbound webhooks + UI/CLI | Notifications | Notifications | Delivery UX | Integrations | API integrations | — |
 | Local-first single process | Node + built-in SQLite, no Docker/DB server | Go+PG+Next+Docker | Docker/Python ecosystem | TS+Temporal+Docker | Go+PG+Docker | Python host tools | Node library |
@@ -179,8 +192,12 @@ drift tasks watch <tsk_id>
 drift plan show <tsk_id>
 drift assets summary --project <prj_id>
 drift knowledge list --project <prj_id>
-drift findings list --task <tsk_id>
+drift findings list --task <tsk_id>          # promoted reportable findings only
+drift candidates list --task <tsk_id>       # internal verification queue
 drift findings integrity <fnd_id>
+drift chains list && drift impacts list
+drift chat new --title "Acme hunt" && drift chat send <cnv_id> "Start hunting on https://staging.example.com"
+drift policies add --target staging.example.com --text "In scope: staging.example.com"
 drift tasks coverage <tsk_id>
 drift evidence create <tsk_id> && drift evidence verify <manifest_id> --live
 drift reports create --task <tsk_id> --format all
@@ -203,6 +220,15 @@ The same actions — and everything else — are available in the dashboard, syn
 | ![Agents](docs/screenshots/17-agents.png) | ![Tools & skills](docs/screenshots/18-tools-skills.png) |
 | **Integrations & signed webhooks** | **System health** |
 | ![Integrations](docs/screenshots/19-integrations.png) | ![System health](docs/screenshots/20-system-health.png) |
+
+| **Chat workspace (Chat-to-Hunt)** | **Candidate verification queue** |
+| ![Chat](docs/screenshots/25-chat-engaged.png) | ![Candidates](docs/screenshots/26-candidates-queue.png) |
+| **Chains & independent verification** | **Impact & escalation assessments** |
+| ![Chains](docs/screenshots/27-chains.png) | ![Impacts](docs/screenshots/28-impacts.png) |
+| **Policy & scope intelligence** | **Prompt system & traceability** |
+| ![Policies](docs/screenshots/29-policies.png) | ![Prompts](docs/screenshots/30-prompts.png) |
+| **Honest v4 benchmarks** | **Task v4 tabs (candidates/exploration/chains/impacts/prompts/coverage)** |
+| ![Benchmarks](docs/screenshots/31-benchmarks.png) | ![Task v4](docs/screenshots/32-task-v4-tabs.png) |
 
 More screenshots (projects, providers, reports, approvals, settings, audit, task plan, command palette) are in [docs/screenshots/](docs/screenshots). All screenshots are captured by the Playwright E2E suite against the real dashboard, real server, real Pi agent processes and a local authorized test lab (with a deterministic mock LLM endpoint).
 
@@ -257,13 +283,14 @@ Full threat model, limitations and operational guidance: [docs/SECURITY.md](docs
 npm run typecheck
 npm run test:unit
 npm run test:core       # API, gateway, browser, real Pi E2E, lifecycle, CLI, v2/v3 capabilities
-npm run test:dashboard  # Playwright E2E (incl. v3 coverage/runs/manifests/limits controls)
-node scripts/benchmark-v3.mjs --repeats 3 --out docs/BENCHMARK_V3.json  # reproducible benchmark
+npm run typecheck       # server + web TypeScript
+npm run test:dashboard  # Playwright E2E (v1/v2/v3/v4 flows incl. Chat, candidates, chains, impacts, policies, prompts, benchmarks)
+node scripts/benchmark-v4.mjs --repeats 3 --out docs/BENCHMARK_V4.json  # measurable v4 benchmark (deterministic/mock/live separated)
 npm test                # build + full Linux suite
 npm run test:wine       # optional Windows Node under Wine (env required)
 ```
 
-The suite covers unit, integration, security, API, real-Pi agent E2E (normal + multi-agent delegation), lifecycle (pause/restart/resume/cancel/stop/retest/max-turn), browser tools, CLI/REPL, v2 capabilities (catalog, recon v2, assets, knowledge/plan, evidence integrity, SARIF, webhooks, health), dashboard E2E with zero browser errors, v3 security/engine/adapters/browser/API/CLI/benchmark suites, and an optional live TokenRouter probe check (`TOKENROUTER_API_KEY`). See [docs/TESTING.md](docs/TESTING.md) and the latest [docs/TEST_REPORT.md](docs/TEST_REPORT.md), plus [docs/WINDOWS_TESTING.md](docs/WINDOWS_TESTING.md).
+The suite covers unit, integration, security, API, real-Pi agent E2E (normal + multi-agent delegation), lifecycle (pause/restart/resume/cancel/stop/retest/max-turn), browser tools, CLI/REPL, v2 capabilities, dashboard E2E with zero browser errors, v3 security/engine/adapters/browser/API/CLI/benchmark suites, **v4 prompt/playbook, lifecycle/quality-gate, policy/chat, planner/chain/impact, model-routing, CLI, dashboard and benchmark suites**, and an optional live TokenRouter probe check (`TOKENROUTER_API_KEY`). See [docs/TESTING.md](docs/TESTING.md), [docs/TEST_REPORT.md](docs/TEST_REPORT.md) and [docs/WINDOWS_TESTING.md](docs/WINDOWS_TESTING.md).
 
 ---
 
@@ -278,7 +305,7 @@ The suite covers unit, integration, security, API, real-Pi agent E2E (normal + m
 - [Testing guide](docs/TESTING.md) · [Test report](docs/TEST_REPORT.md) · [Windows testing](docs/WINDOWS_TESTING.md)
 - [Development log](docs/DEVLOG.md) · [Research summary](docs/RESEARCH_SUMMARY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 - [CI workflow example](docs/ci-example.yml) — GitHub Actions for Ubuntu + Windows (typecheck, tests, benchmark, doctor). The ready workflow file is also at `.github/workflows/ci.yml` locally, but uploading `.github/workflows/*` is blocked by the current GitHub OAuth token lacking the `workflow` scope; see TEST_REPORT/Windows notes
-- [v3 benchmark results](docs/BENCHMARK_V3.md) · [v3 audit](docs/AUDIT_V3.md) · [v3 research matrix](docs/V3_RESEARCH_MATRIX.md)
+- [v4 benchmark results](docs/BENCHMARK_V4.md) · [v4 audit](docs/AUDIT_V4.md) · [v4 research matrix](docs/V4_RESEARCH_MATRIX.md) · [v3 benchmark](docs/BENCHMARK_V3.md) · [v3 audit](docs/AUDIT_V3.md)
 
 ---
 

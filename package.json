@@ -1,7 +1,7 @@
 {
   "name": "drift-security",
-  "version": "3.0.0",
-  "description": "DRIFT \u2014 unified AI-powered penetration testing and bug hunting platform with independent verification",
+  "version": "4.0.0",
+  "description": "DRIFT v4 \u2014 autonomous, evidence-verified AI penetration testing platform with dual prompts, specialized agents, chat-to-hunt policy enforcement and strict finding lifecycle",
   "type": "module",
   "bin": {
     "drift": "bin/drift.js"
@@ -20,7 +20,9 @@
     "test:core": "npm run build && node --test --test-concurrency=1 dist/tests/unit-*.test.js dist/tests/api.test.js dist/tests/gateway.test.js dist/tests/browser-tools.test.js dist/tests/e2e-agents.test.js dist/tests/e2e-lifecycle.test.js dist/tests/cli.test.js dist/tests/v2-capabilities.test.js",
     "test:dashboard": "npm run build && node --test --test-concurrency=1 dist/tests/dashboard.test.js",
     "test:wine": "node --test --test-concurrency=1 dist/tests/windows-wine.test.js",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
+    "benchmark:v4": "npm run build:server && node scripts/benchmark-v4.mjs --repeats 3 --out docs/BENCHMARK_V4.json",
+    "benchmark:v3": "npm run build:server && node scripts/benchmark-v3.mjs --repeats 3 --out docs/BENCHMARK_V3.json"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",

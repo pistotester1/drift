@@ -10,12 +10,14 @@ export async function settingsShow(client: ApiClient, opts: CliOptions): Promise
     return;
   }
   process.stdout.write(`\n${pc.bold('Agent role models')}\n`);
-  for (const role of ['assessment', 'verifier', 'retest'] as const) {
-    const r = s.agentRoles[role];
-    process.stdout.write(`  ${role.padEnd(11)} provider=${r.providerId || '(default)'}  model=${r.model || '(default)'}  thinking=${r.thinking ?? 'medium'}\n`);
+  for (const role of Object.keys(s.agentRoles)) {
+    const r = s.agentRoles[role as keyof typeof s.agentRoles];
+    if (!r) continue;
+    process.stdout.write(`  ${role.padEnd(18)} provider=${r.providerId || '(default)'}  model=${r.model || '(default)'}  thinking=${r.thinking ?? 'medium'}\n`);
   }
   process.stdout.write(`\n${pc.bold('Workflow & safety')}\n`);
   process.stdout.write(`  autoVerify=${s.autoVerify}  autoReportOnComplete=${s.autoReportOnComplete}  requireApprovalForStateChanges=${s.requireApprovalForStateChanges}\n`);
+  process.stdout.write(`  defaultAutonomy=${s.defaultAutonomy ?? 'guided'}  autonomousPlanning=${s.autonomousPlanning ?? true}\n`);
   process.stdout.write(`  defaultAllowStateChanges=${s.defaultAllowStateChanges}  browserEnabled=${s.browserEnabled}\n`);
   process.stdout.write(`  approvalTimeoutSeconds=${s.approvalTimeoutSeconds}  stopGraceSeconds=${s.stopGraceSeconds}\n`);
   process.stdout.write(`\n${pc.bold('Resource limits (per task)')}\n`);
@@ -63,14 +65,24 @@ export async function settingsSet(client: ApiClient, opts: CliOptions & Record<s
   for (const [key, opt] of [['autoVerify', 'autoVerify'], ['autoReportOnComplete', 'autoReport'], ['requireApprovalForStateChanges', 'requireApproval'], ['browserEnabled', 'browser'], ['defaultAllowStateChanges', 'defaultAllowStateChanges']] as const) {
     if (opts[opt] !== undefined) body[key] = parseOnOff(opt, opts[opt]!);
   }
-  const roles: Partial<Record<'assessment' | 'verifier' | 'retest', AgentModelConfig>> = {};
-  for (const role of ['assessment', 'verifier', 'retest'] as const) {
-    const prefix = role;
+  for (const [key, opt] of [['autonomousPlanning', 'autonomousPlanning']] as const) {
+    if (opts[opt] !== undefined) body[key] = parseOnOff(opt, opts[opt]!);
+  }
+  if (opts.defaultAutonomy !== undefined) {
+    if (!['guided', 'autonomous'].includes(opts.defaultAutonomy)) throw new Error('--default-autonomy must be guided or autonomous');
+    body.defaultAutonomy = opts.defaultAutonomy;
+  }
+  const roleFlagMap: Array<[keyof AppSettings['agentRoles'] & string, string]> = [
+    ['assessment', 'assessment'], ['verifier', 'verifier'], ['retest', 'retest'], ['planner', 'planner'], ['validator', 'validator'],
+    ['chain_analyst', 'chainAnalyst'], ['impact_escalation', 'impactEscalation'], ['reporter', 'reporter'],
+  ];
+  const roles: Partial<Record<string, AgentModelConfig>> = {};
+  for (const [role, prefix] of roleFlagMap) {
     const provider = opts[`${prefix}Provider`];
     const model = opts[`${prefix}Model`];
-    const thinkingOpt = role === 'assessment' ? opts.thinking : opts[`${role}Thinking`] ?? opts.thinking;
+    const thinkingOpt = role === 'assessment' ? opts.thinking : opts[`${prefix}Thinking`] ?? (!['verifier', 'retest'].includes(role) ? undefined : opts.thinking);
     if (provider === undefined && model === undefined && thinkingOpt === undefined) continue;
-    const next: AgentModelConfig = { ...cur.agentRoles[role] };
+    const next: AgentModelConfig = { ...(cur.agentRoles[role as keyof AppSettings['agentRoles']] ?? { providerId: '', model: '', thinking: 'medium' }) };
     if (provider !== undefined) {
       next.providerId = provider === 'default' || provider === 'none' ? '' : provider;
       next.model = model ?? '';
@@ -96,5 +108,6 @@ export async function settingsSet(client: ApiClient, opts: CliOptions & Record<s
   process.stdout.write(`  assessment model: ${saved.agentRoles.assessment.providerId || 'default'} / ${saved.agentRoles.assessment.model || 'default'} (${saved.agentRoles.assessment.thinking ?? 'medium'})\n`);
   process.stdout.write(`  verifier model:   ${saved.agentRoles.verifier.providerId || 'default'} / ${saved.agentRoles.verifier.model || 'default'} (${saved.agentRoles.verifier.thinking ?? 'medium'})\n`);
   process.stdout.write(`  retest model:     ${saved.agentRoles.retest.providerId || 'default'} / ${saved.agentRoles.retest.model || 'default'} (${saved.agentRoles.retest.thinking ?? 'medium'})\n`);
+  process.stdout.write(`  stage models:     planner=${saved.agentRoles.planner?.providerId || 'default'}/${saved.agentRoles.planner?.model || 'default'} validator=${saved.agentRoles.validator?.providerId || 'default'}/${saved.agentRoles.validator?.model || 'default'} chain=${saved.agentRoles.chain_analyst?.providerId || 'default'}/${saved.agentRoles.chain_analyst?.model || 'default'} impact=${saved.agentRoles.impact_escalation?.providerId || 'default'}/${saved.agentRoles.impact_escalation?.model || 'default'} reporter=${saved.agentRoles.reporter?.providerId || 'default'}/${saved.agentRoles.reporter?.model || 'default'}\n`);
   process.stdout.write(`  defaults: profile=${saved.defaultProfile} maxTurns=${saved.defaultMaxTurns} timeout=${saved.defaultTimeoutSeconds} autoVerify=${saved.autoVerify} autoReport=${saved.autoReportOnComplete} requireApproval=${saved.requireApprovalForStateChanges}\n`);
 }

@@ -21,6 +21,13 @@ import { AgentsPage } from './pages/AgentsPage';
 import { ToolsSkillsPage } from './pages/ToolsSkillsPage';
 import { IntegrationsPage } from './pages/IntegrationsPage';
 import { SystemHealthPage } from './pages/SystemHealthPage';
+import { ChatPage } from './pages/ChatPage';
+import { CandidatesPage } from './pages/CandidatesPage';
+import { ChainsPage } from './pages/ChainsPage';
+import { ImpactsPage } from './pages/ImpactsPage';
+import { PoliciesPage } from './pages/PoliciesPage';
+import { PromptsPage } from './pages/PromptsPage';
+import { BenchmarksPage } from './pages/BenchmarksPage';
 import { VERSION } from '../../src/shared/types';
 
 function LoginPage({ onLoggedIn }: { onLoggedIn: () => void }) {
@@ -92,6 +99,13 @@ function Routes() {
     return p[1] ? <TaskDetailPage id={decodeURIComponent(p[1])} /> : <TasksPage />;
   }
   if (p[0] === 'findings') return p[1] ? <FindingDetailPage id={decodeURIComponent(p[1])} /> : <FindingsPage />;
+  if (p[0] === 'chat') return <ChatPage />;
+  if (p[0] === 'candidates') return <CandidatesPage />;
+  if (p[0] === 'chains') return <ChainsPage />;
+  if (p[0] === 'impacts') return <ImpactsPage />;
+  if (p[0] === 'policies') return <PoliciesPage />;
+  if (p[0] === 'prompts') return <PromptsPage />;
+  if (p[0] === 'benchmarks') return <BenchmarksPage />;
   if (p[0] === 'reports') return <ReportsPage />;
   if (p[0] === 'approvals') return <ApprovalsPage />;
   if (p[0] === 'assets') return <AssetsPage />;

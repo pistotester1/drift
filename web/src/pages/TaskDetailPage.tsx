@@ -8,7 +8,7 @@ import { useLiveState, useToast } from '../live';
 import { bytes, clock, fmtDate, formatDuration, timeAgo, titleCase, truncate, tryPrettyJson } from '../format';
 
 interface Checkpoint { id: number; kind: string; state: Record<string, unknown>; createdAt: string }
-interface TaskDetail extends Task { checkpoints?: Checkpoint[]; artifacts?: TaskArtifact[]; trafficCount?: number; plan?: PlanItem[]; planCounts?: { total: number; pending: number; inProgress: number; done: number; skipped: number }; runs?: TaskRun[]; coverage?: CoverageSummary; coverageEntries?: CoverageEntry[]; toolExecutions?: ToolExecution[]; resource?: ResourceStats }
+interface TaskDetail extends Task { checkpoints?: Checkpoint[]; artifacts?: TaskArtifact[]; trafficCount?: number; plan?: PlanItem[]; planCounts?: { total: number; pending: number; inProgress: number; done: number; skipped: number }; runs?: TaskRun[]; coverage?: CoverageSummary; coverageEntries?: CoverageEntry[]; toolExecutions?: ToolExecution[]; resource?: ResourceStats; candidates?: { total: number; byLifecycle: Record<string, number>; items: Finding[] }; chains?: any[]; impacts?: any[]; exploration?: { nodes: any[]; edges: any[] }; promptVersions?: Array<{ id: string; agentRole: string; version: string; hash: string; runId: string | null; createdAt: string }> }
 interface TrafficSummary { id: string; taskId: string; role: string; agentName?: string; sessionId?: string | null; runId?: string | null; toolName?: string; method: string; url: string; status: number | null; durationMs: number; error: string | null; ts: string; hasRequestBody: boolean; hasResponseBody: boolean; responseTruncated: boolean }
 
 const TERMINAL: TaskStatus[] = ['completed', 'failed', 'canceled', 'stopped'];
@@ -121,6 +121,7 @@ export function TaskDetailPage({ id }: { id: string }) {
   const [planPriority, setPlanPriority] = useState('2');
   const [retest, setRetest] = useState<Retest | null>(null);
   const [retestFindingId, setRetestFindingId] = useState('');
+  const [steerText, setSteerText] = useState('');
   const [error, setError] = useState('');
   const [tab, setTab] = useState('activity');
   const [eventFilter, setEventFilter] = useState<ActivityFilter>('all');
@@ -201,7 +202,7 @@ export function TaskDetailPage({ id }: { id: string }) {
         if (!inner) return;
         setEvents((prev) => (prev.some((e) => e.id === inner.id) ? prev : [...prev.slice(-1499), inner]));
         if (inner.type === 'agent_message') setLiveDelta(null);
-        if (['finding_created', 'verification_result', 'retest_result', 'agent_finished', 'task_completed', 'task_failed', 'task_stopped'].includes(inner.type)) scheduleReload();
+        if (['finding_created', 'verification_result', 'retest_result', 'agent_finished', 'task_completed', 'task_failed', 'task_stopped'].includes(inner.type) || /^(finding_|verification_|promotion_|quality_gate|candidate_|chain_|impact_|autonomous_plan|exploration_)/.test(inner.type)) scheduleReload();
         return;
       }
       if (ev.type === 'approval.created' || ev.type === 'approval.updated') {
@@ -330,6 +331,16 @@ export function TaskDetailPage({ id }: { id: string }) {
     } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusy(''); }
   };
 
+  const submitSteer = async () => {
+    if (steerText.trim().length < 2) { toast.push('Enter a steering instruction', 'error'); return; }
+    setBusy('steer');
+    try {
+      await post(`/api/tasks/${encodeURIComponent(id)}/steer`, { message: steerText.trim() });
+      setSteerText('');
+      toast.push('Steer instruction delivered to task', 'success');
+      await loadAll({ silent: true });
+    } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusy(''); }
+  };
   const addPlanItem = async () => {
     if (planTitle.trim().length < 3) { toast.push('Plan item title must be at least 3 characters', 'error'); return; }
     setBusy('plan');
@@ -371,6 +382,11 @@ export function TaskDetailPage({ id }: { id: string }) {
     { id: 'traffic', label: 'Traffic', count: traffic.length, icon: 'link' },
     { id: 'artifacts', label: 'Artifacts', count: task.artifacts?.length ?? 0, icon: 'eye' },
     { id: 'coverage', label: 'Coverage', count: task.coverage?.total ?? 0, icon: 'shield' },
+    { id: 'candidates', label: 'Candidates', count: task.candidates?.total ?? 0, icon: 'shield' },
+    { id: 'exploration', label: 'Exploration', count: task.exploration?.nodes?.length ?? 0, icon: 'target' },
+    { id: 'chains', label: 'Chains', count: task.chains?.length ?? 0, icon: 'chain' },
+    { id: 'impacts', label: 'Impacts', count: task.impacts?.length ?? 0, icon: 'impact' },
+    { id: 'prompts', label: 'Prompts', count: task.promptVersions?.length ?? 0, icon: 'prompts' },
     { id: 'runs', label: 'Runs & tools', count: (task.runs?.length ?? 0) + (task.toolExecutions?.length ?? 0), icon: 'activity' },
     { id: 'details', label: 'Details & checkpoints', icon: 'info' },
   ];
@@ -460,6 +476,12 @@ export function TaskDetailPage({ id }: { id: string }) {
                 </div>
                 <div className="row small muted"><span className={`live-pill ${['running', 'waiting_approval', 'stopping'].includes(task.status) ? 'on' : ''}`} style={{ padding: '2px 9px' }}><span className="dot" />{isTerminal ? 'Run finished' : 'Live stream'}</span><span>{events.length} events</span></div>
               </div>
+              {!isTerminal && (
+                <div className="row wrap mb-12" style={{ gap: 6 }}>
+                  <input className="input input-sm grow" placeholder="Steer the active agent (persisted + delivered; e.g. 'Focus on API authorization on /api/orders')" value={steerText} onChange={(e) => setSteerText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void submitSteer(); }} />
+                  <button className="btn btn-secondary btn-sm" onClick={submitSteer} disabled={busy === 'steer' || !steerText.trim()}>{busy === 'steer' ? <span className="spinner" /> : <Icon name="zap" size={13} />}Steer</button>
+                </div>
+              )}
               <div className="event-log" ref={logRef} onScroll={onLogScroll}>
                 {visibleEvents.length === 0 && !liveDelta ? <div className="table-empty">No events in this view yet.</div> : visibleEvents.map((ev) => (
                   <div className={`event-row level-${ev.level}`} key={ev.id}>
@@ -590,7 +612,7 @@ export function TaskDetailPage({ id }: { id: string }) {
                     {task.coverage.gaps.length > 0 && <div className="banner banner-warn small mb-12"><Icon name="alert" size={15} style={{ flex: '0 0 15px', marginTop: 2 }} /><div>{task.coverage.gaps.slice(0, 8).map((g) => `${g.method} ${g.endpoint} — missing ${g.missingClasses.join(', ')}`).join(' · ')}{task.coverage.gaps.length > 8 ? ` · +${task.coverage.gaps.length - 8} more` : ''}</div></div>}
                     <div className="table-wrap">
                       <table className="table">
-                        <thead><tr><th>Endpoint</th><th>Method</th><th>Class</th><th>Identity</th><th>Status</th><th>Result</th><th>Updated</th></tr></thead>
+                        <thead><tr><th>Endpoint</th><th>Method</th><th>Class</th><th>Identity</th><th>Auth / role</th><th>Asset / param</th><th>Methodology</th><th>Verification</th><th>Status</th><th>Result</th><th>Updated</th></tr></thead>
                         <tbody>
                           {(task.coverageEntries ?? []).map((c) => (
                             <tr key={c.id}>
@@ -598,6 +620,10 @@ export function TaskDetailPage({ id }: { id: string }) {
                               <td><MethodBadge method={c.method} /></td>
                               <td className="small">{c.vulnClass}</td>
                               <td className="small muted">{c.identity}</td>
+                              <td className="small muted">{c.authState ?? 'anonymous'}{c.role ? ` / ${c.role}` : ''}</td>
+                              <td className="tiny mono muted">{c.asset || '—'}{c.parameter ? `:${c.parameter}` : ''}</td>
+                              <td className="small muted">{c.methodology || '—'}</td>
+                              <td className="tiny muted">{c.verificationState ?? 'unverified'}</td>
                               <td><span className={`badge badge-${c.status === 'candidate' || c.status === 'verified' ? 'high' : c.status === 'negative' || c.status === 'falsified' ? 'confirmed' : 'neutral'}`}>{c.status}</span></td>
                               <td className="small muted">{truncate(c.result, 34)}</td>
                               <td className="tiny muted nowrap">{fmtDate(c.updatedAt, true)}</td>
@@ -609,6 +635,137 @@ export function TaskDetailPage({ id }: { id: string }) {
                   </>
                 )}
               </div>
+            </div>
+          )}
+
+          {tab === 'candidates' && (
+            <div className="stack">
+              <div className="row wrap" style={{ gap: 8 }}>
+                <span className="badge badge-neutral">{task.candidates?.total ?? 0} internal candidate(s) — not reportable until promoted</span>
+                {Object.entries(task.candidates?.byLifecycle ?? {}).map(([k, v]) => <span key={k} className="badge badge-outline">{titleCase(k)}: {v}</span>)}
+                <Link to="/candidates" className="btn btn-ghost btn-sm">Open full candidate queue →</Link>
+              </div>
+              {(task.candidates?.items?.length ?? 0) === 0 ? <EmptyState icon="shield" title="No internal candidates" description="Candidates appear here while awaiting verification, automatic retest, quality gate, or after rejection/falsification/duplicate/policy exclusion." /> : (
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead><tr><th>Candidate</th><th>Lifecycle</th><th>Verification</th><th>Gate / reason</th><th>Updated</th></tr></thead>
+                    <tbody>
+                      {(task.candidates!.items).map((f: any) => (
+                        <tr key={f.id}>
+                          <td><div className="cell-title"><SeverityBadge severity={f.severity} /> {truncate(f.title, 58)}</div><div className="cell-sub mono">{f.id}</div></td>
+                          <td><span className="badge badge-neutral">{f.lifecycle ?? 'candidate'}</span></td>
+                          <td><VerificationBadge status={f.verificationStatus} /></td>
+                          <td className="small">{f.qualityGate ? <><span className={`badge badge-${f.qualityGate.decision === 'promote' ? 'confirmed' : 'high'}`}>{f.qualityGate.decision}</span> <span className="tiny muted">{truncate(f.qualityGate.reasons?.[0] ?? f.policyReason ?? '', 60)}</span></> : <span className="tiny muted">{f.policyReason ?? 'Awaiting pipeline'}</span>}</td>
+                          <td className="tiny muted">{timeAgo(f.updatedAt)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === 'exploration' && (
+            <div className="stack">
+              <div className="between wrap">
+                <div className="section-title" style={{ margin: 0 }}><Icon name="target" size={14} /> Exploration graph — {task.exploration?.nodes?.length ?? 0} node(s), {task.exploration?.edges?.length ?? 0} edge(s)</div>
+                <button className="btn btn-secondary btn-sm" onClick={async () => { setBusy('seed'); try { const r = await post<any>(`/api/tasks/${encodeURIComponent(id)}/exploration`, { action: 'seed' }); toast.push(`Planner seeded ${r.created?.length ?? 0} node(s)`, 'success'); await loadAll({ silent: true }); } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusy(''); } }} disabled={busy === 'seed'}>{busy === 'seed' ? <span className="spinner" /> : <Icon name="zap" size={13} />}Seed from coverage gaps</button>
+              </div>
+              {(task.exploration?.nodes?.length ?? 0) === 0 ? <EmptyState icon="target" title="No exploration nodes yet" description="Planner nodes are seeded after the lead finishes or via drift_planner/seed. Each node captures hypothesis, target, specialist assignment, priority, status and expected evidence." /> : (
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead><tr><th>Node</th><th>Status</th><th>Priority</th><th>Specialist</th><th>Target</th><th>Vuln class</th></tr></thead>
+                    <tbody>
+                      {(task.exploration?.nodes ?? []).map((n: any) => (
+                        <tr key={n.id}>
+                          <td><div className="cell-title small">{truncate(n.title, 62)}</div><div className="cell-sub mono">{n.id} · {n.kind}</div></td>
+                          <td><span className={`badge badge-${n.status === 'done' ? 'confirmed' : n.status === 'blocked' || n.status === 'dead' ? 'high' : n.status === 'in_progress' ? 'running' : 'neutral'}`}>{n.status}</span></td>
+                          <td className="mono small">P{n.priority}</td>
+                          <td className="small">{n.specialist || 'lead'}</td>
+                          <td className="tiny mono break">{truncate(n.target || '—', 40)}</td>
+                          <td className="small">{n.vulnClass || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === 'chains' && (
+            <div className="stack">
+              <div className="between wrap">
+                <div className="section-title" style={{ margin: 0 }}><Icon name="chain" size={14} /> Proposed / verified chains ({task.chains?.length ?? 0})</div>
+                <div className="row" style={{ gap: 6 }}>
+                  <button className="btn btn-secondary btn-sm" onClick={async () => { setBusy('chain'); try { const r = await post<any>(`/api/tasks/${encodeURIComponent(id)}/chains/propose`, {}); toast.push(`Chain proposals: ${r.created?.length ?? 0} new`, 'success'); await loadAll({ silent: true }); } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusy(''); } }} disabled={busy === 'chain'}>Propose chains</button>
+                  <Link to="/chains" className="btn btn-ghost btn-sm">Open chains →</Link>
+                </div>
+              </div>
+              {(task.chains?.length ?? 0) === 0 ? <EmptyState icon="chain" title="No chains proposed" description="When multiple promoted findings exist, the chain engine derives plausible hypotheses; only a fresh chain-analyst session with fresh evidence can mark a chain verified." /> : (
+                <div className="stack" style={{ gap: 8 }}>
+                  {(task.chains ?? []).map((c: any) => (
+                    <div key={c.id} className="card card-pad" style={{ padding: 12 }}>
+                      <div className="row wrap" style={{ gap: 6 }}><span className={`badge badge-${c.status === 'verified' ? 'confirmed' : c.status === 'rejected' ? 'high' : 'neutral'}`}>{c.status}</span><SeverityBadge severity={c.severity} /><span className="badge badge-outline">confidence {c.confidence}</span><span className="tiny mono muted">{c.id}</span></div>
+                      <div className="small" style={{ fontWeight: 600, marginTop: 6 }}>{c.title}</div>
+                      <div className="tiny muted">{truncate(c.combinedImpact || c.hypothesis, 180)}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === 'impacts' && (
+            <div className="stack">
+              <div className="between wrap">
+                <div className="section-title" style={{ margin: 0 }}><Icon name="impact" size={14} /> Impact &amp; escalation assessments ({task.impacts?.length ?? 0})</div>
+                <div className="row" style={{ gap: 6 }}>
+                  <button className="btn btn-secondary btn-sm" onClick={async () => { setBusy('impact'); try { const r = await post<any>(`/api/tasks/${encodeURIComponent(id)}/impacts/propose`, {}); toast.push(`Impact hypotheses: ${r.created?.length ?? 0} new`, 'success'); await loadAll({ silent: true }); } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusy(''); } }} disabled={busy === 'impact'}>Propose impact hypotheses</button>
+                  <Link to="/impacts" className="btn btn-ghost btn-sm">Open impacts →</Link>
+                </div>
+              </div>
+              {(task.impacts?.length ?? 0) === 0 ? <EmptyState icon="impact" title="No impact assessments" description="Impact/escalation hypotheses are proposed for promoted findings and tested only within controlled authorized paths; severity is not inflated without demonstrated impact." /> : (
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead><tr><th>Assessment</th><th>Status</th><th>Type</th><th>Finding</th><th>Additional severity</th><th>Limitations</th></tr></thead>
+                    <tbody>
+                      {(task.impacts ?? []).map((x: any) => (
+                        <tr key={x.id}>
+                          <td><div className="cell-title small">{truncate(x.hypothesis, 62)}</div><div className="cell-sub mono">{x.id}</div></td>
+                          <td><span className={`badge badge-${x.status === 'demonstrated' ? 'confirmed' : x.status === 'blocked' ? 'high' : 'neutral'}`}>{x.status}</span></td>
+                          <td className="small">{x.escalationType}</td>
+                          <td className="tiny mono">{x.findingId}</td>
+                          <td className="small">{x.additionalSeverity ?? '—'}</td>
+                          <td className="tiny muted">{truncate(x.limitations || '—', 44)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === 'prompts' && (
+            <div className="stack">
+              <div className="between wrap">
+                <div className="section-title" style={{ margin: 0 }}><Icon name="prompts" size={14} /> Rendered prompt versions ({task.promptVersions?.length ?? 0})</div>
+                <Link to="/prompts" className="btn btn-ghost btn-sm">Prompt system overview →</Link>
+              </div>
+              {(task.promptVersions?.length ?? 0) === 0 ? <EmptyState icon="prompts" title="No prompt versions recorded" description="Every lead, specialist, planner, validator, verifier, automatic retest, chain analyst, impact escalation and reporter run records its rendered system prompt version/hash here." /> : (
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead><tr><th>Role</th><th>Version</th><th>Hash</th><th>Run</th><th>Created</th></tr></thead>
+                    <tbody>
+                      {task.promptVersions!.map((pv) => (
+                        <tr key={pv.id}><td className="mono small">{pv.agentRole}</td><td className="mono tiny">{pv.version}</td><td className="tiny mono">{pv.hash.slice(0, 12)}…</td><td className="tiny mono">{pv.runId ?? '—'}</td><td className="tiny muted nowrap">{fmtDate(pv.createdAt, true)}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
 
@@ -721,6 +878,8 @@ export function TaskDetailPage({ id }: { id: string }) {
                   <dl className="kv">
                     <dt>Project</dt><dd><Link to={`/projects/${task.projectId}`}>{task.projectName}</Link> <span className="mono faint small">{task.projectId}</span></dd>
                     <dt>Profile</dt><dd>{task.profile}</dd>
+                    <dt>Autonomy</dt><dd>{task.autonomy ?? 'guided'}</dd>
+                    <dt>Program policy</dt><dd className="mono small">{task.policyId ?? 'none'}</dd>
                     <dt>Provider / model</dt><dd className="mono small">{task.providerId ?? 'default'} / {task.model || 'default'}</dd>
                     <dt>Verifier</dt><dd className="mono small">{task.verifierProviderId || 'default'} / {task.verifierModel || 'default'}</dd>
                     <dt>Thinking level</dt><dd>{task.thinking}</dd>

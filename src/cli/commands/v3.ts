@@ -27,12 +27,13 @@ export async function tasksTools(client: ApiClient, id: string, opts: CliOptions
   ) + '\n');
 }
 
-export async function tasksCoverage(client: ApiClient, id: string, opts: CliOptions & { record?: boolean; endpoint?: string; method?: string; vulnClass?: string; status?: string; identity?: string; result?: string; notes?: string; traffic?: string }): Promise<void> {
+export async function tasksCoverage(client: ApiClient, id: string, opts: CliOptions & { record?: boolean; endpoint?: string; method?: string; vulnClass?: string; status?: string; identity?: string; result?: string; notes?: string; traffic?: string; asset?: string; parameter?: string; authState?: string; roleName?: string; methodology?: string; verificationState?: string }): Promise<void> {
   if (opts.record) {
     if (!opts.endpoint) throw new Error('--endpoint is required with --record');
     const body: Record<string, unknown> = {
       endpoint: opts.endpoint, method: opts.method ?? 'GET', vulnClass: opts.vulnClass ?? 'general', status: opts.status ?? 'tested',
       identity: opts.identity ?? 'operator', result: opts.result ?? 'operator-recorded', notes: opts.notes ?? '',
+      asset: opts.asset ?? '', parameter: opts.parameter ?? '', authState: opts.authState ?? 'anonymous', roleName: opts.roleName ?? '', methodology: opts.methodology ?? '', verificationState: opts.verificationState ?? 'unverified',
       evidenceTrafficIds: opts.traffic ? opts.traffic.split(',').map((s) => s.trim()).filter(Boolean) : [],
     };
     const res = await client.post<{ entry: CoverageEntry; summary: CoverageSummary }>(`/api/tasks/${encodeURIComponent(id)}/coverage`, body);
@@ -46,10 +47,11 @@ export async function tasksCoverage(client: ApiClient, id: string, opts: CliOpti
   process.stdout.write(`\n${pc.bold('Coverage')} — ${s.total} cell(s), ${s.byEndpoint.length} endpoint/method pair(s), ${s.gaps.length} with gaps\n`);
   process.stdout.write(`  Status: ${Object.entries(s.byStatus).map(([k, v]) => `${k}=${v}`).join('  ') || '—'}\n`);
   process.stdout.write(`  Classes: ${Object.entries(s.byClass).map(([k, v]) => `${k}=${v}`).join('  ') || '—'}\n`);
+  if (s.byMethodology && Object.keys(s.byMethodology).length) process.stdout.write(`  Methodologies: ${Object.entries(s.byMethodology).map(([k, v]) => `${k}=${v}`).join('  ')}\n`);
   if (data.entries.length) {
     process.stdout.write('\n' + table(
-      ['Endpoint', 'Method', 'Class', 'Identity', 'Status', 'Result', 'Evidence', 'Updated'],
-      data.entries.map((e) => [truncate(e.endpoint, 42), e.method, e.vulnClass, truncate(e.identity, 18), statusColor(e.status), truncate(e.result, 28), e.evidenceTrafficIds.length ? String(e.evidenceTrafficIds.length) : '—', fmtDate(e.updatedAt)]),
+      ['Endpoint', 'Method', 'Class', 'Identity', 'Auth', 'Asset/Param', 'Methodology', 'Status', 'Result', 'Evidence', 'Updated'],
+      data.entries.map((e) => [truncate(e.endpoint, 36), e.method, e.vulnClass, truncate(e.identity, 16), truncate(`${e.authState ?? ''}${e.role ? '/' + e.role : ''}`, 16), truncate(`${e.asset ?? ''}${e.parameter ? ':' + e.parameter : ''}` || '—', 22), truncate(e.methodology || '—', 16), statusColor(e.status), truncate(e.result, 24), e.evidenceTrafficIds.length ? String(e.evidenceTrafficIds.length) : '—', fmtDate(e.updatedAt)]),
       { maxWidth: 42 },
     ) + '\n');
   }

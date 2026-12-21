@@ -6,7 +6,7 @@ import { Icon } from '../components/Icon';
 import { ErrorBanner, InfoBanner, LoadingBlock } from '../components/ui';
 
 interface Specialist { id: string; title: string; description: string; focus: string; skills: string[]; defaultMaxTurns: number }
-interface Catalog { tools: Array<{ name: string; roles: string[] }>; skills: Array<{ name: string; title: string; roles: string[] }>; specialists: Specialist[]; roles: string[] }
+interface Catalog { tools: Array<{ name: string; roles: string[] }>; skills: Array<{ name: string; title: string; roles: string[] }>; specialists: Specialist[]; roles: string[]; promptRoles?: Array<{ id: string; title: string; baseRole: string; version: string }> }
 
 const ROLE_COPY: Record<'assessment' | 'verifier' | 'retest', { title: string; subtitle: string; icon: string; bullets: string[] }> = {
   assessment: {
@@ -56,7 +56,7 @@ export function AgentsPage() {
       <div className="page-header">
         <div>
           <h1 className="page-title"><Icon name="agents" size={23} /> Agents</h1>
-          <p className="page-sub">DRIFT is built on Pi as its agent harness. A lead assessment agent can delegate to focused specialists, then independent verifier and retest sessions challenge every claim with fresh context and fresh evidence.</p>
+          <p className="page-sub">DRIFT is built on Pi as its agent harness. A lead assessment agent can delegate to 14 specialized roles (including planner, validator, browser, chain analyst, impact escalation and reporter), then independent verifier and retest sessions challenge every claim with fresh context and fresh evidence. 17 versioned role prompts are composed dynamically with engagement context and playbooks.</p>
         </div>
         <div className="header-actions">
           <button className="btn btn-secondary" onClick={load}><Icon name="refresh" size={15} />Refresh</button>
@@ -103,10 +103,11 @@ export function AgentsPage() {
       <div className="between wrap mb-12">
         <div>
           <h2 className="section-heading">Specialist agents</h2>
-          <div className="small muted mt-4">The assessment lead launches one focused Pi session at a time with <span className="mono">drift_delegate</span>. Specialists share task scope, project memory and plan, save findings tagged <span className="mono">specialist:&lt;name&gt;</span>, and return a structured summary. They cannot delegate further or call <span className="mono">drift_finish</span>.</div>
+          <div className="small muted mt-4">The assessment lead launches focused Pi sessions with <span className="mono">drift_delegate</span>; autonomous mode lets the planner seed and dispatch high-value hypotheses. Specialists share task scope, project memory, exploration graph and plan, save findings tagged <span className="mono">specialist:&lt;name&gt;</span>, and return a structured summary. They cannot delegate further or call <span className="mono">drift_finish</span>. See <Link to="/prompts">Prompt system</Link> for the 17 versioned role prompts.</div>
         </div>
         <Link to="/tools" className="btn btn-secondary btn-sm"><Icon name="tools" size={14} />Browse tools &amp; playbooks</Link>
       </div>
+      {catalog.promptRoles?.length ? <div className="row wrap mb-12" style={{ gap: 6 }}><span className="badge badge-neutral">{catalog.promptRoles.length} prompt roles</span>{catalog.promptRoles.map((r) => <Link key={r.id} to="/prompts" className="chip">{r.id}</Link>)}</div> : null}
       <div className="specialist-grid">
         {catalog.specialists.map((sp) => (
           <article className="card specialist-card" key={sp.id}>

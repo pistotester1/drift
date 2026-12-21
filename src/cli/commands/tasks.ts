@@ -90,7 +90,7 @@ export async function tasksList(client: ApiClient, opts: CliOptions & { project?
   if (pending.length) process.stdout.write(pc.magenta(`\n⚑ ${pending.length} task(s) waiting for operator approval. Use: drift approvals list\n`));
 }
 
-export async function tasksCreate(client: ApiClient, opts: CliOptions & { project?: string; title?: string; target?: string[]; goal?: string; instructions?: string; instructionsFile?: string; profile?: string; authorized?: boolean; authorizationNote?: string; allowStateChanges?: boolean; provider?: string; model?: string; verifierProvider?: string; verifierModel?: string; thinking?: string; maxTurns?: number; timeout?: number; start?: boolean }): Promise<void> {
+export async function tasksCreate(client: ApiClient, opts: CliOptions & { project?: string; title?: string; target?: string[]; goal?: string; instructions?: string; instructionsFile?: string; profile?: string; authorized?: boolean; authorizationNote?: string; allowStateChanges?: boolean; provider?: string; model?: string; verifierProvider?: string; verifierModel?: string; thinking?: string; maxTurns?: number; timeout?: number; autonomy?: string; policyId?: string; conversationId?: string; start?: boolean }): Promise<void> {
   const interactive = Boolean(process.stdin.isTTY) && !opts.json;
   let projectId = opts.project;
   if (!projectId && interactive) {
@@ -189,9 +189,9 @@ export async function tasksShow(client: ApiClient, id: string, opts: CliOptions)
   process.stdout.write(`  Project    ${task.projectName ?? ''} ${pc.dim(task.projectId)}\n`);
   process.stdout.write(`  Target     ${task.target}\n`);
   process.stdout.write(`  Profile    ${task.profile}   Authorization: ${task.authorized ? pc.green('attested') : pc.red('missing')} — ${task.authorizationNote}\n`);
-  process.stdout.write(`  Policy     ${task.allowDestructive ? 'state changes pre-approved' : 'state changes require approval'}   Budget: ${task.maxTurns} turns / ${task.timeoutSeconds}s\n`);
+  process.stdout.write(`  Policy     ${task.allowDestructive ? 'state changes pre-approved' : 'state changes require approval'}${task.policyId ? `   Program policy: ${task.policyId}` : ''}   Autonomy: ${task.autonomy ?? 'guided'}   Budget: ${task.maxTurns} turns / ${task.timeoutSeconds}s\n`);
   process.stdout.write(`  Agent      ${task.currentAgent || '—'}   Model: ${task.model || '—'}   Turns: ${task.turns}   Tokens: ${task.tokensIn} in / ${task.tokensOut} out\n`);
-  process.stdout.write(`  Findings   ${task.confirmedCount ?? 0} confirmed / ${task.findingsCount ?? 0} total   Traffic: ${task.trafficCount ?? 0}   Artifacts: ${task.artifacts?.length ?? 0}\n`);
+  process.stdout.write(`  Findings   ${task.confirmedCount ?? 0} promoted / ${task.findingsCount ?? 0} reportable   Candidates queue: ${task.candidatesCount ?? 0}   Traffic: ${task.trafficCount ?? 0}   Artifacts: ${task.artifacts?.length ?? 0}\n`);
   process.stdout.write(`  Created    ${fmtDate(task.createdAt)}   Started: ${fmtDate(task.startedAt)}   Updated: ${fmtDate(task.updatedAt)}   Ended: ${fmtDate(task.endedAt)}\n`);
   if (task.sessionFile) process.stdout.write(`  Session    ${task.sessionFile}\n`);
   if (task.restartOf) process.stdout.write(`  Restart of ${task.restartOf}\n`);
@@ -417,3 +417,9 @@ export async function tasksWatch(client: ApiClient, id: string, opts: CliOptions
 }
 
 export { table, Finding };
+
+export async function tasksSteer(client: ApiClient, id: string, message: string, opts: CliOptions): Promise<void> {
+  const task = await client.post<Task>(`/api/tasks/${encodeURIComponent(id)}/steer`, { message });
+  if (opts.json) { printJson(task); return; }
+  process.stdout.write(`${pc.green('Steer message delivered')} to ${task.id} (${statusColor(task.status)}): ${message.split(/\r?\n/)[0].slice(0, 160)}\n`);
+}

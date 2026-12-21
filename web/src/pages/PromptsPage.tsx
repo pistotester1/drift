@@ -1,0 +1,154 @@
+import { useEffect, useState } from 'react';
+import { errorMessage, get } from '../api';
+import { Link } from '../router';
+import { Icon } from '../components/Icon';
+import { EmptyState, ErrorBanner, InfoBanner, LoadingBlock, Modal } from '../components/ui';
+import { fmtDate, timeAgo, titleCase, truncate } from '../format';
+
+export function PromptsPage() {
+  const [data, setData] = useState<any | null>(null);
+  const [history, setHistory] = useState<any[]>([]);
+  const [error, setError] = useState('');
+  const [roleDetail, setRoleDetail] = useState<any | null>(null);
+  const [promptDetail, setPromptDetail] = useState<any | null>(null);
+  const [busy, setBusy] = useState('');
+
+  const load = () => {
+    Promise.all([get<any>('/api/prompts'), get<any[]>('/api/prompts/history?limit=100')])
+      .then(([d, h]) => { setData(d); setHistory(h); setError(''); })
+      .catch((e) => setError(errorMessage(e)));
+  };
+  useEffect(() => { load(); }, []);
+
+  const openPrompt = async (id: string) => {
+    setBusy(id);
+    try { setPromptDetail(await get<any>(`/api/prompts/${encodeURIComponent(id)}`)); }
+    catch (e) { setError(errorMessage(e)); } finally { setBusy(''); }
+  };
+
+  const roles = data?.definitions ?? [];
+  const usage = data?.usage ?? [];
+  const baseCounts = roles.reduce((acc: Record<string, number>, r: any) => { acc[r.baseRole] = (acc[r.baseRole] ?? 0) + 1; return acc; }, {});
+
+  return (
+    <div className="page">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title"><Icon name="prompts" size={23} /> Prompt system</h1>
+          <p className="page-sub">Dual prompt architecture: a shared global core prompt (scope, evidence, honesty, policy) composed dynamically with 17 versioned specialized role prompts plus live engagement context (target profile, phase, coverage, existing findings, plan, memory, selected playbooks, policy, model capabilities). Every rendered system prompt is versioned, hashed and persisted per run for traceability.</p>
+        </div>
+        <div className="header-actions">
+          <Link to="/tools" className="btn btn-secondary"><Icon name="knowledge" size={15} />26 playbooks</Link>
+          <button className="btn btn-secondary" onClick={load}><Icon name="refresh" size={15} />Refresh</button>
+        </div>
+      </div>
+      {error && <ErrorBanner message={error} onRetry={load} />}
+      {!data ? <LoadingBlock label="Loading prompt system…" /> : (
+        <>
+          <div className="summary-tiles summary-tiles-4">
+            <div className="summary-tile"><div className="n">{data.roles?.length ?? 0}</div><div className="l">Versioned role prompts</div></div>
+            <div className="summary-tile"><div className="n">{data.usage?.reduce((n: number, u: any) => n + u.count, 0) ?? 0}</div><div className="l">Rendered prompts recorded</div></div>
+            <div className="summary-tile"><div className="n">{Object.keys(baseCounts).length}</div><div className="l">Base session roles</div></div>
+            <div className="summary-tile"><div className="n" style={{ fontSize: 15 }}><span className="mono">{data.core?.version ?? 'core-v4'}</span></div><div className="l">Core prompt version</div></div>
+          </div>
+
+          <div className="card card-pad mb-16">
+            <div className="section-title"><Icon name="info" size={14} /> Composition layers</div>
+            <div className="small muted">Global core → specialized role identity/responsibilities/methodology/knowledge/evidence/quality criteria → engagement context (scope, policy, approval policy, budget) → target intelligence (technologies, auth, endpoints, identities) → plan/exploration frontier/coverage gaps/existing candidates/worker handoffs → durable project memory (with independence exclusions for verifier/retester) → selected playbooks and guidance → focused finding/chain/impact block when applicable → model capabilities. The verifier and retester receive no prior finding claims, and chain/impact specialists operate only on promoted findings.</div>
+          </div>
+
+          <div className="card mb-16">
+            <div className="card-body" style={{ paddingBottom: 8 }}>
+              <div className="between wrap">
+                <div className="section-title" style={{ margin: 0 }}><Icon name="agents" size={14} /> Role prompt catalogue ({roles.length})</div>
+                <div className="row wrap" style={{ gap: 6 }}>{Object.entries(baseCounts).map(([b, n]) => <span key={b} className="badge badge-outline">{b}: {String(n)}</span>)}</div>
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table className="table">
+                <thead><tr><th>Role</th><th>Base</th><th>Prompt version</th><th>Default playbooks</th><th></th></tr></thead>
+                <tbody>
+                  {roles.map((r: any) => (
+                    <tr key={r.id}>
+                      <td><div className="cell-title">{r.title}</div><div className="cell-sub mono">{r.id}</div></td>
+                      <td><span className="badge badge-neutral">{r.baseRole}</span></td>
+                      <td className="mono tiny">{r.version}</td>
+                      <td className="small muted">{truncate((r.defaultSkills ?? []).join(', ') || '—', 60)}</td>
+                      <td><button className="btn btn-secondary btn-sm" onClick={() => setRoleDetail(r)}>Inspect</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="grid grid-2" style={{ alignItems: 'start' }}>
+            <div className="card card-pad">
+              <div className="section-title"><Icon name="activity" size={14} /> Usage by role</div>
+              {usage.length === 0 ? <div className="small muted">No prompts rendered yet. Launch an assessment and specialist/verifier/retest/chain/impact stage prompts will be recorded here.</div> : (
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead><tr><th>Role</th><th>Renders</th><th>Versions</th><th>Last used</th></tr></thead>
+                    <tbody>
+                      {usage.map((u: any) => (
+                        <tr key={u.agentRole}><td className="mono small">{u.agentRole}</td><td className="mono">{u.count}</td><td className="tiny muted">{truncate((u.versions ?? []).join(', '), 40)}</td><td className="tiny muted">{timeAgo(u.lastUsedAt)}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+            <div className="card card-pad">
+              <div className="section-title"><Icon name="history" size={14} /> Rendered prompt trace ({history.length})</div>
+              {history.length === 0 ? <EmptyState icon="history" title="No rendered prompt versions" description="Each agent/stage launch persists its rendered prompt, version, hash and context metadata for audit." /> : (
+                <div className="table-wrap" style={{ maxHeight: 360, overflowY: 'auto' }}>
+                  <table className="table">
+                    <thead><tr><th>Role / version</th><th>Task</th><th>Hash</th><th>Created</th></tr></thead>
+                    <tbody>
+                      {history.slice(0, 50).map((h: any) => (
+                        <tr key={h.id} className="clickable" onClick={() => openPrompt(h.id)}>
+                          <td><div className="cell-title mono small">{h.agentRole}</div><div className="cell-sub tiny">{h.version} · {h.approxChars} chars</div></td>
+                          <td>{h.taskId ? <Link to={`/tasks/${h.taskId}`} className="tiny mono">{h.taskId}</Link> : <span className="faint">—</span>}</td>
+                          <td className="tiny mono">{h.hash?.slice(0, 10)}</td>
+                          <td className="tiny muted nowrap">{busy === h.id ? 'Loading…' : fmtDate(h.createdAt)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="mt-16"><InfoBanner kind="info">CLI: <span className="mono">drift prompts list|show &lt;role|versionId&gt;|history</span>. Prompt renders include the dynamic context hash and selected playbooks for reproducibility; test coverage in <span className="mono">tests/v4-prompts.test.ts</span>.</InfoBanner></div>
+        </>
+      )}
+
+      {roleDetail && (
+        <Modal title={`${roleDetail.title} (${roleDetail.id})`} onClose={() => setRoleDetail(null)} size="modal-lg" footer={<button className="btn btn-primary" onClick={() => setRoleDetail(null)}>Close</button>}>
+          <div className="stack">
+            <div className="row wrap" style={{ gap: 6 }}><span className="badge badge-kind">{roleDetail.baseRole}</span><span className="badge badge-outline mono">{roleDetail.version}</span>{(roleDetail.defaultSkills ?? []).map((s: string) => <Link key={s} to={`/tools?skill=${encodeURIComponent(s)}`} className="chip">{s}</Link>)}</div>
+            <div className="small pre">{roleDetail.identity}</div>
+            {[['Responsibilities', roleDetail.responsibilities], ['Methodology', roleDetail.methodology], ['Required knowledge', roleDetail.knowledge], ['Evidence requirements', roleDetail.evidence], ['Output structure', roleDetail.output], ['Quality criteria', roleDetail.quality], ['Completion conditions', roleDetail.completion], ['Workflow', roleDetail.workflow]].map(([title, arr]: any) => (
+              arr?.length ? <div key={title}><div className="section-title">{title}</div><ul className="small" style={{ paddingLeft: 18 }}>{arr.map((x: string, i: number) => <li key={i}>{x}</li>)}</ul></div> : null
+            ))}
+          </div>
+        </Modal>
+      )}
+      {promptDetail && (
+        <Modal title={`Rendered prompt — ${promptDetail.agentRole} (${promptDetail.version})`} onClose={() => setPromptDetail(null)} size="modal-lg" footer={<button className="btn btn-primary" onClick={() => setPromptDetail(null)}>Close</button>}>
+          <div className="stack">
+            <div className="row wrap" style={{ gap: 6 }}>
+              <span className="badge badge-outline mono">{promptDetail.id}</span>
+              <span className="badge badge-neutral mono">hash {promptDetail.hash?.slice(0, 16)}…</span>
+              {promptDetail.taskId && <Link to={`/tasks/${promptDetail.taskId}`} className="badge badge-kind">{promptDetail.taskId}</Link>}
+              <span className="tiny muted">{fmtDate(promptDetail.createdAt, true)}</span>
+            </div>
+            {promptDetail.context && <details><summary className="small muted">Dynamic context metadata</summary><pre className="http-pre">{JSON.stringify(promptDetail.context, null, 2)}</pre></details>}
+            <pre className="http-pre" style={{ maxHeight: 460 }}>{promptDetail.systemPrompt}</pre>
+            {promptDetail.userPrompt && <details><summary className="small muted">User prompt / assignment</summary><pre className="http-pre" style={{ maxHeight: 220 }}>{promptDetail.userPrompt}</pre></details>}
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}

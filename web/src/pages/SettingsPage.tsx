@@ -10,10 +10,16 @@ import { titleCase } from '../format';
 
 interface SystemStatus { version: string; platform: string; arch: string; node: string; uptimeSeconds: number; host: string; port: number; baseUrl: string; dataDir: string; apiTokenFile: string; piVersion: string; activeRuns: number; pendingApprovals: number; browser: { available: boolean; enabled: boolean; executable: string | null }; providers: { total: number; configured: number } }
 
-const ROLE_INFO: Array<{ key: 'assessment' | 'verifier' | 'retest'; label: string; hint: string }> = [
-  { key: 'assessment', label: 'Assessment', hint: 'Runs recon, testing and saves candidate findings with evidence.' },
-  { key: 'verifier', label: 'Verifier', hint: 'Fresh-context agent that independently reproduces every candidate.' },
-  { key: 'retest', label: 'Retest', hint: 'Independent agent for requested retests. Falls back to assessment/default model.' },
+type RoleKey = keyof AppSettings['agentRoles'];
+const ROLE_INFO: Array<{ key: RoleKey; label: string; hint: string }> = [
+  { key: 'assessment', label: 'Assessment', hint: 'Lead agent: recon, planning, testing, delegation and candidate findings.' },
+  { key: 'verifier', label: 'Verifier', hint: 'Fresh-context agent that independently reproduces or falsifies every candidate.' },
+  { key: 'retest', label: 'Retest', hint: 'Independent regression retester (operator retests and automatic pre-promotion retests).' },
+  { key: 'planner', label: 'Planner', hint: 'Autonomous exploration-graph/coverage-frontier planning and specialist dispatch.' },
+  { key: 'validator', label: 'Validator', hint: 'Pre-verification triage: evidence sufficiency, scope/policy/duplicates and validation plan.' },
+  { key: 'chain_analyst', label: 'Chain analyst', hint: 'Independent fresh-evidence verification of proposed multi-finding chains.' },
+  { key: 'impact_escalation', label: 'Impact escalation', hint: 'Controlled impact/escalation exploration for promoted findings; honest severity guidance.' },
+  { key: 'reporter', label: 'Reporter', hint: 'Optional report-narrative specialist for promoted findings and chain/impact results.' },
 ];
 
 export function SettingsPage() {
@@ -33,7 +39,7 @@ export function SettingsPage() {
   if (error && !settings) return <div className="page"><ErrorBanner message={error} /></div>;
   if (!settings) return <div className="page"><LoadingBlock label="Loading settings…" /></div>;
 
-  const patchRole = (role: 'assessment' | 'verifier' | 'retest', patch: Partial<AgentModelConfig>) => {
+  const patchRole = (role: RoleKey, patch: Partial<AgentModelConfig>) => {
     setSettings((prev) => prev ? { ...prev, agentRoles: { ...prev.agentRoles, [role]: { ...prev.agentRoles[role], ...patch } } } : prev);
   };
   const setValue = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => setSettings((prev) => (prev ? { ...prev, [key]: value } : prev));
@@ -64,7 +70,7 @@ export function SettingsPage() {
             <div className="section-title"><Icon name="cpu" size={14} /> Default agent models</div>
             <div className="role-row" style={{ color: 'var(--faint)', fontSize: 11, textTransform: 'uppercase', letterSpacing: '.07em', fontWeight: 700, marginBottom: 6 }}><span>Role</span><span>Provider</span><span>Model</span><span>Thinking</span></div>
             {ROLE_INFO.map((r) => {
-              const cfg = settings.agentRoles[r.key];
+              const cfg = settings.agentRoles[r.key] ?? { providerId: '', model: '', thinking: 'medium' };
               const prov = providers.find((p) => p.id === cfg.providerId);
               const models = prov?.models ?? [];
               return (
@@ -72,7 +78,7 @@ export function SettingsPage() {
                   <div className="role-row">
                     <div><b>{r.label}</b></div>
                     <select className="input" value={cfg.providerId} onChange={(e) => { const pid = e.target.value; const p = providers.find((x) => x.id === pid); patchRole(r.key, { providerId: pid, model: p ? p.defaultModel || p.models[0]?.id || '' : '' }); }} aria-label={`${r.label} provider`}>
-                      <option value="">{r.key === 'retest' ? 'Default (assessment/default)' : 'Default provider'}</option>
+                      <option value="">{['retest', 'planner', 'validator', 'chain_analyst', 'impact_escalation', 'reporter'].includes(r.key) ? 'Inherited default (assessment/default)' : 'Default provider'}</option>
                       {providers.map((p) => <option key={p.id} value={p.id}>{p.name}{p.hasKey ? '' : ' (no key)'}</option>)}
                     </select>
                     {prov ? (
@@ -100,6 +106,7 @@ export function SettingsPage() {
             <div className="toggle-row"><div><div className="t-label">Require operator approval for state-changing actions</div><div className="t-hint">When enabled (recommended), POST/PUT/PATCH/DELETE requests and browser click/press/JS actions pause the task until an operator approves or denies each action — unless the task explicitly pre-approves state changes.</div></div><Toggle checked={settings.requireApprovalForStateChanges} onChange={(v) => setValue('requireApprovalForStateChanges', v)} label="Require approvals" /></div>
             <div className="toggle-row"><div><div className="t-label">Pre-approve state changes by default on new tasks</div><div className="t-hint">Only for tightly controlled labs. Leave off so each state-changing action needs explicit approval.</div></div><Toggle checked={settings.defaultAllowStateChanges} onChange={(v) => setValue('defaultAllowStateChanges', v)} label="Default allow state changes" /></div>
             <div className="toggle-row"><div><div className="t-label">Enable browser testing tools</div><div className="t-hint">Allow agents to launch headless Chromium/Chrome/Edge through Playwright for SPA, DOM XSS and UI flows. All browser requests are scope-filtered.</div></div><Toggle checked={settings.browserEnabled} onChange={(v) => setValue('browserEnabled', v)} label="Browser tools" /></div>
+            <div className="toggle-row"><div><div className="t-label">Autonomous planning (exploration graph dispatch)</div><div className="t-hint">After the lead finishes, the planner seeds exploration hypotheses from coverage gaps/assets and may dispatch up to two high-value specialist nodes when task autonomy is autonomous. Manual task creation defaults can stay guided.</div></div><Toggle checked={settings.autonomousPlanning ?? true} onChange={(v) => setValue('autonomousPlanning', v)} label="Autonomous planning" /></div>
             <div className="form-grid mt-16">
               <div className="field"><label>Approval timeout (seconds)</label><input className="input" type="number" min={5} max={3600} value={settings.approvalTimeoutSeconds} onChange={(e) => setValue('approvalTimeoutSeconds', Number(e.target.value))} /><span className="field-hint">Unanswered approval requests are denied after this period (default 900s).</span></div>
               <div className="field"><label>Graceful stop grace period (seconds)</label><input className="input" type="number" min={5} max={600} value={settings.stopGraceSeconds} onChange={(e) => setValue('stopGraceSeconds', Number(e.target.value))} /><span className="field-hint">How long an agent has to finish and checkpoint after Stop before being aborted.</span></div>
@@ -129,6 +136,7 @@ export function SettingsPage() {
               <div className="field"><label>Default profile</label><select className="input" value={settings.defaultProfile} onChange={(e) => setValue('defaultProfile', e.target.value as AppSettings['defaultProfile'])}>{TASK_PROFILES.map((p) => <option key={p} value={p}>{p}</option>)}</select></div>
               <div className="field"><label>Default max turns</label><input className="input" type="number" min={1} max={500} value={settings.defaultMaxTurns} onChange={(e) => setValue('defaultMaxTurns', Number(e.target.value))} /></div>
               <div className="field"><label>Default timeout (seconds)</label><input className="input" type="number" min={30} max={86400} value={settings.defaultTimeoutSeconds} onChange={(e) => setValue('defaultTimeoutSeconds', Number(e.target.value))} /></div>
+              <div className="field"><label>Default autonomy</label><select className="input" value={settings.defaultAutonomy ?? 'guided'} onChange={(e) => setValue('defaultAutonomy', e.target.value as AppSettings['defaultAutonomy'])}><option value="guided">guided</option><option value="autonomous">autonomous</option></select><span className="field-hint">Chat-created hunts always use autonomous unless the operator asks for guided mode.</span></div>
             </div>
             <div className="row mt-16"><button className="btn btn-primary" onClick={save} disabled={saving}>{saving ? <span className="spinner" /> : <Icon name="check" size={15} />}Save settings</button></div>
           </div>

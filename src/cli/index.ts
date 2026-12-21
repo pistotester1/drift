@@ -5,13 +5,14 @@ import { pc } from './render.js';
 import { runDoctor, runLogs, runRestart, runServe, runStart, runStatus, runStop } from './commands/server.js';
 import { providersAdd, providersDefault, providersDelete, providersList, providersModels, providersProbe, providersSetKey, providersShow, providersTest, providersUpdate } from './commands/providers.js';
 import { projectsCreate, projectsDelete, projectsList, projectsShow, projectsUpdate, scopesAdd, scopesList, scopesRemove } from './commands/projects.js';
-import { tasksAction, tasksCreate, tasksDelete, tasksList, tasksLogs, tasksRestart, tasksShow, tasksWatch } from './commands/tasks.js';
+import { tasksAction, tasksCreate, tasksDelete, tasksList, tasksLogs, tasksRestart, tasksShow, tasksSteer, tasksWatch } from './commands/tasks.js';
 import { findingsDelete, findingsEvidence, findingsIntegrity, findingsList, findingsRetest, findingsShow, findingsUpdate } from './commands/findings.js';
 import { approvalsDecide, approvalsList, auditList, reportsCreate, reportsDelete, reportsDownload, reportsList, reportsShow, retestsAction, retestsList, retestsShow } from './commands/misc.js';
 import { runRepl } from './repl.js';
 import { settingsSet, settingsShow } from './commands/settings.js';
 import { assetsDelete, assetsEdges, assetsList, assetsSummary, catalogView, integrationsAdd, integrationsDelete, integrationsList, integrationsTest, integrationsToggle, integrationsUpdate, knowledgeAdd, knowledgeDelete, knowledgeList, knowledgeUpdate, planAdd, planDelete, planShow, planUpdate, systemHealth } from './commands/ops.js';
 import { adaptersList, adaptersRun, evidenceCreate, evidenceList, evidenceShow, evidenceVerify, tasksArtifacts, tasksCoverage, tasksRuns, tasksTestRun, tasksToolRun, tasksTools, tasksTraffic } from './commands/v3.js';
+import { benchmarkView, candidatesList, candidatesShow, chainsGraph, chainsList, chainsPropose, chainsShow, conversationsCreate, conversationsDelete, conversationsList, conversationsSend, conversationsShow, explorationView, impactsList, impactsPropose, impactsShow, policiesAdd, policiesDelete, policiesDiscover, policiesList, policiesShow, policiesUpdate, promptsHistory, promptsList, promptsShow } from './commands/v4.js';
 
 function collect(value: string, previous: string[]): string[] {
   return [...(previous ?? []), value];
@@ -303,6 +304,9 @@ export function buildProgram(): Command {
     .option('--thinking <level>', 'off|minimal|low|medium|high|xhigh|max')
     .option('--max-turns <n>', 'Maximum assistant turns')
     .option('--timeout <seconds>', 'Task timeout in seconds')
+    .addOption(new Option('--autonomy <mode>', 'Autonomy mode').choices(['guided', 'autonomous']))
+    .option('--policy <id>', 'Attach structured policy record (enforced server-side)')
+    .option('--conversation <id>', 'Link task to chat conversation')
     .option('--start', 'Start immediately after creation')
     .action(
       action(async (opts, cmd) => {
@@ -326,6 +330,9 @@ export function buildProgram(): Command {
           thinking: opts.thinking,
           maxTurns: intOpt(opts.maxTurns),
           timeout: intOpt(opts.timeout),
+          autonomy: opts.autonomy,
+          policyId: opts.policy,
+          conversationId: opts.conversation,
           start: Boolean(opts.start),
         });
       }),
@@ -365,6 +372,10 @@ export function buildProgram(): Command {
         await tasksRestart(await getClient(g), id, { ...g, noStart: opts.start === false });
       }),
     );
+  tasks
+    .command('steer <id> <message...>')
+    .description('Send an operator steering instruction to an active task (persisted + delivered to planner/agent)')
+    .action(action(async (id, message, _o, cmd) => tasksSteer(await getClient(globals(cmd)), id, message.join(' '), globals(cmd))));
   tasks
     .command('delete <id>')
     .description('Delete a queued or finished task and its findings/evidence')
@@ -406,7 +417,13 @@ export function buildProgram(): Command {
     .option('--result <text>', 'Result summary')
     .option('--notes <text>', 'Notes')
     .option('--traffic <ids>', 'Comma-separated evidence traffic IDs')
-    .action(action(async (id, opts, cmd) => { const g = globals(cmd); await tasksCoverage(await getClient(g), id, { ...g, record: opts.record, endpoint: opts.endpoint, method: opts.method, vulnClass: opts.vulnClass, status: opts.status, identity: opts.identity, result: opts.result, notes: opts.notes, traffic: opts.traffic }); }));
+    .option('--asset <asset>', 'Asset identifier')
+    .option('--parameter <parameter>', 'Parameter tested')
+    .option('--auth-state <state>', 'anonymous|authenticated|...')
+    .option('--role-name <role>', 'Authorization role tested')
+    .option('--methodology <name>', 'Methodology/playbook used')
+    .option('--verification-state <state>', 'unverified|candidate|verified|falsified')
+    .action(action(async (id, opts, cmd) => { const g = globals(cmd); await tasksCoverage(await getClient(g), id, { ...g, record: opts.record, endpoint: opts.endpoint, method: opts.method, vulnClass: opts.vulnClass, status: opts.status, identity: opts.identity, result: opts.result, notes: opts.notes, traffic: opts.traffic, asset: opts.asset, parameter: opts.parameter, authState: opts.authState, roleName: opts.roleName, methodology: opts.methodology, verificationState: opts.verificationState }); }));
   tasks.command('traffic <id>').description('Inspect captured HTTP traffic with provenance').option('--limit <n>').option('--search <text>').option('--method <method>').option('--status <code>').action(action(async (id, opts, cmd) => { const g = globals(cmd); await tasksTraffic(await getClient(g), id, { ...g, limit: intOpt(opts.limit), search: opts.search, method: opts.method, status: opts.status !== undefined ? intOpt(opts.status) : undefined }); }));
   tasks.command('artifacts <id>').description('Inspect task artifacts with provenance').action(action(async (id, _o, cmd) => tasksArtifacts(await getClient(globals(cmd)), id, globals(cmd))));
   tasks.command('tool <id> <tool>').description('Run an operator tool (drift_test, drift_http, drift_recon, drift_coverage, drift_tool, ...) against a task').option('--args <json>', 'JSON arguments').action(action(async (id, tool, opts, cmd) => { const g = globals(cmd); await tasksToolRun(await getClient(g), id, tool, { ...g, args: opts.args }); }));
@@ -424,11 +441,13 @@ export function buildProgram(): Command {
     .option('--category <category>')
     .option('--retest <state>', 'none|requested|running|still_present|fixed|partial|inconclusive')
     .option('--search <text>')
+    .option('--lifecycle <state>', 'Internal lifecycle filter: candidate|verified|retest_pending|retested|promoted|rejected|potential|inconclusive|falsified')
+    .option('--include-candidates', 'Include internal/unpromoted candidates (default: promoted reportable findings only)')
     .option('--limit <n>')
     .action(
       action(async (opts, cmd) => {
         const g = globals(cmd);
-        await findingsList(await getClient(g), { ...g, project: opts.project, task: opts.task, verification: opts.verification, status: opts.status, severity: opts.severity, category: opts.category, retest: opts.retest, search: opts.search, limit: intOpt(opts.limit) });
+        await findingsList(await getClient(g), { ...g, project: opts.project, task: opts.task, verification: opts.verification, status: opts.status, severity: opts.severity, category: opts.category, retest: opts.retest, search: opts.search, lifecycle: opts.lifecycle, includeCandidates: Boolean(opts.includeCandidates), limit: intOpt(opts.limit) });
       }),
     );
   findings
@@ -645,6 +664,49 @@ export function buildProgram(): Command {
   skillsCmd.action(action(async (_o, cmd) => catalogView(await getClient(globals(cmd)), 'skills', globals(cmd))));
   skillsCmd.command('show <name>').description('Show a playbook summary').action(action(async (name, _o, cmd) => catalogView(await getClient(globals(cmd)), 'skills', globals(cmd), name)));
 
+  // ---------------- v4: Chat, candidates, chains, impact, policies, prompts, exploration, benchmark ----------------
+  const chatCmd = program.command('chat').alias('conversations').description('Chat workspace: natural-language policy-aware Chat-to-Hunt with persistent conversation memory');
+  chatCmd.command('list').description('List conversations').action(action(async (_o, cmd) => conversationsList(await getClient(globals(cmd)), globals(cmd))));
+  chatCmd.command('new').description('Create a conversation').option('--title <title>').option('--project <id>').action(action(async (opts, cmd) => conversationsCreate(await getClient(globals(cmd)), { ...globals(cmd), title: opts.title, project: opts.project })));
+  chatCmd.command('show <id>').description('Show conversation messages and engagement context').action(action(async (id, _o, cmd) => conversationsShow(await getClient(globals(cmd)), id, globals(cmd))));
+  chatCmd.command('send <id> <message...>').description('Send a natural-language message (start hunt, focus, pause/resume/stop/cancel/restart, retest, chain, status)').action(action(async (id, message, _o, cmd) => conversationsSend(await getClient(globals(cmd)), id, message.join(' '), globals(cmd))));
+  chatCmd.command('delete <id>').description('Delete a conversation').action(action(async (id, _o, cmd) => conversationsDelete(await getClient(globals(cmd)), id, globals(cmd))));
+
+  const candCmd = program.command('candidates').description('Internal candidate verification queue (never shown as main findings until promoted)');
+  candCmd.command('list').description('Show candidate queue counts and items').option('--project <id>').option('--task <id>').option('--lifecycle <state>').option('--limit <n>').action(action(async (opts, cmd) => candidatesList(await getClient(globals(cmd)), { ...globals(cmd), project: opts.project, task: opts.task, lifecycle: opts.lifecycle, limit: intOpt(opts.limit) })));
+  candCmd.command('show <finding>').description('Show lifecycle events, quality gate, auto-retest records, chains and impacts for a finding').action(action(async (finding, _o, cmd) => candidatesShow(await getClient(globals(cmd)), finding, globals(cmd))));
+
+  const chainsCmd = program.command('chains').description('Vulnerability chains from independently verified findings (fresh-evidence chain verification required)');
+  chainsCmd.command('list').description('List proposed/verified chains').option('--task <id>').option('--project <id>').option('--status <status>').action(action(async (opts, cmd) => chainsList(await getClient(globals(cmd)), { ...globals(cmd), task: opts.task, project: opts.project, status: opts.status })));
+  chainsCmd.command('show <id>').description('Show chain hypothesis, components and verification').action(action(async (id, _o, cmd) => chainsShow(await getClient(globals(cmd)), id, globals(cmd))));
+  chainsCmd.command('propose <task>').description('Derive rule-based chain hypotheses from promoted findings').action(action(async (task, _o, cmd) => chainsPropose(await getClient(globals(cmd)), task, globals(cmd))));
+  chainsCmd.command('graph <task>').description('Show finding relationship graph').action(action(async (task, _o, cmd) => chainsGraph(await getClient(globals(cmd)), task, globals(cmd))));
+
+  const impactsCmd = program.command('impacts').description('Controlled impact/escalation assessments for promoted findings');
+  impactsCmd.command('list').description('List impact assessments').option('--task <id>').option('--project <id>').option('--status <status>').action(action(async (opts, cmd) => impactsList(await getClient(globals(cmd)), { ...globals(cmd), task: opts.task, project: opts.project, status: opts.status })));
+  impactsCmd.command('show <id>').description('Show an impact assessment').action(action(async (id, _o, cmd) => impactsShow(await getClient(globals(cmd)), id, globals(cmd))));
+  impactsCmd.command('propose <task>').description('Propose controlled escalation hypotheses from promoted findings').action(action(async (task, _o, cmd) => impactsPropose(await getClient(globals(cmd)), task, globals(cmd))));
+
+  const policiesCmd = program.command('policies').description('Structured program policies/scope: manual operator policy and safe official policy discovery');
+  policiesCmd.command('list').description('List policies').option('--project <id>').option('--target <target>').action(action(async (opts, cmd) => policiesList(await getClient(globals(cmd)), { ...globals(cmd), project: opts.project, target: opts.target })));
+  policiesCmd.command('show <id>').description('Show a policy and parsed rules').action(action(async (id, _o, cmd) => policiesShow(await getClient(globals(cmd)), id, globals(cmd))));
+  policiesCmd.command('add').description('Create an authoritative manual policy from text/file').requiredOption('--target <target>').option('--text <text>').option('--file <path>').option('--project <id>').option('--source-url <url>').option('--title <title>').action(action(async (opts, cmd) => policiesAdd(await getClient(globals(cmd)), { ...globals(cmd), target: opts.target, text: opts.text, file: opts.file, project: opts.project, sourceUrl: opts.sourceUrl, title: opts.title })));
+  policiesCmd.command('discover').description('Safely discover security.txt/program policy from public sources (never infers authorization)').requiredOption('--target <target>').option('--project <id>').option('--no-platforms').action(action(async (opts, cmd) => policiesDiscover(await getClient(globals(cmd)), { ...globals(cmd), target: opts.target, project: opts.project, noPlatforms: opts.platforms === false })));
+  policiesCmd.command('update <id>').description('Update policy status (verified/partial/unverified)').option('--status <status>').action(action(async (id, opts, cmd) => policiesUpdate(await getClient(globals(cmd)), id, { ...globals(cmd), status: opts.status })));
+  policiesCmd.command('delete <id>').description('Delete a policy').action(action(async (id, _o, cmd) => policiesDelete(await getClient(globals(cmd)), id, globals(cmd))));
+
+  const promptsCmd = program.command('prompts').description('Dual prompt system: core + 17 versioned specialist role prompts and rendered prompt history');
+  promptsCmd.command('list').description('List role prompts and render usage').action(action(async (_o, cmd) => promptsList(await getClient(globals(cmd)), globals(cmd))));
+  promptsCmd.command('show <idOrRole>').description('Show a role prompt definition or rendered prompt version').action(action(async (idOrRole, _o, cmd) => promptsShow(await getClient(globals(cmd)), idOrRole, globals(cmd))));
+  promptsCmd.command('history').description('List rendered prompt versions').option('--task <id>').option('--role <role>').option('--limit <n>').action(action(async (opts, cmd) => promptsHistory(await getClient(globals(cmd)), { ...globals(cmd), task: opts.task, role: opts.role, limit: intOpt(opts.limit) })));
+
+  const explorationCmd = program.command('exploration').alias('planner').description('Exploration graph and coverage frontier');
+  explorationCmd.command('show <task>').description('Show exploration graph and prioritized frontier').action(action(async (task, _o, cmd) => explorationView(await getClient(globals(cmd)), task, globals(cmd))));
+  explorationCmd.command('seed <task>').description('Seed exploration nodes from coverage gaps and high-value assets').action(action(async (task, _o, cmd) => explorationView(await getClient(globals(cmd)), task, { ...globals(cmd), action: 'seed' })));
+  explorationCmd.command('update <task> <node>').description('Update exploration node status/assignment').option('--status <status>').action(action(async (task, node, opts, cmd) => explorationView(await getClient(globals(cmd)), task, { ...globals(cmd), action: 'update', node, status: opts.status })));
+
+  program.command('benchmark').description('Show latest benchmark results (deterministic vs mock vs optional live, clearly separated)').action(action(async (_o, cmd) => benchmarkView(await getClient(globals(cmd)), globals(cmd))));
+
   const integrationsCmd = program.command('integrations').description('Manage webhook notification integrations (task.completed, finding.verified, approvals, retests)');
   integrationsCmd.command('list').description('List webhooks').action(action(async (_o, cmd) => integrationsList(await getClient(globals(cmd)), globals(cmd))));
   integrationsCmd.command('add').description('Add a webhook (optional HMAC-SHA256 signing secret)').requiredOption('--name <name>').requiredOption('--endpoint <url>', 'Webhook URL (http/https)').option('--events <a,b>', 'Events (empty = all)', '').option('--secret <secret>').option('--disabled').action(action(async (opts, cmd) => { const g = globals(cmd); await integrationsAdd(await getClient(g), { ...g, name: opts.name, url: opts.endpoint, events: opts.events, secret: opts.secret, disabled: opts.disabled }); }));
@@ -695,6 +757,23 @@ export function buildProgram(): Command {
     .option('--thinking <level>', 'Thinking level (applies to assessment, or verifier/retest unless overridden)')
     .option('--verifier-thinking <level>', 'Thinking level for verifier role')
     .option('--retest-thinking <level>', 'Thinking level for retest role')
+    .option('--planner-provider <id|default>', 'Provider id for planner role')
+    .option('--planner-model <model|default>', 'Model for planner role')
+    .option('--planner-thinking <level>', 'Thinking level for planner role')
+    .option('--validator-provider <id|default>', 'Provider id for validator role')
+    .option('--validator-model <model|default>', 'Model for validator role')
+    .option('--validator-thinking <level>', 'Thinking level for validator role')
+    .option('--chain-analyst-provider <id|default>', 'Provider id for chain_analyst role')
+    .option('--chain-analyst-model <model|default>', 'Model for chain_analyst role')
+    .option('--chain-analyst-thinking <level>', 'Thinking level for chain_analyst role')
+    .option('--impact-escalation-provider <id|default>', 'Provider id for impact_escalation role')
+    .option('--impact-escalation-model <model|default>', 'Model for impact_escalation role')
+    .option('--impact-escalation-thinking <level>', 'Thinking level for impact_escalation role')
+    .option('--reporter-provider <id|default>', 'Provider id for reporter role')
+    .option('--reporter-model <model|default>', 'Model for reporter role')
+    .option('--reporter-thinking <level>', 'Thinking level for reporter role')
+    .addOption(new Option('--default-autonomy <mode>', 'Default autonomy mode for new tasks').choices(['guided', 'autonomous']))
+    .option('--autonomous-planning <on|off>', 'Enable planner-driven autonomous dispatch')
     .action(
       action(async (opts, cmd) => {
         const g = globals(cmd);

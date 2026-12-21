@@ -8,7 +8,7 @@ import { titleCase } from '../format';
 interface Tool { name: string; label: string; category: string; risk: string; description: string; roles: string[] }
 interface SkillMeta { name: string; title: string; description: string; tags: string[]; roles: string[]; bytes: number }
 interface ExternalTool { name: string; description: string; installed: boolean; path: string; version: string }
-interface Catalog { app: { name: string; version: string }; tools: Tool[]; skills: SkillMeta[]; specialists: Array<{ id: string; title: string }>; roles: string[]; externalTools: ExternalTool[] }
+interface Catalog { app: { name: string; version: string }; tools: Tool[]; skills: SkillMeta[]; specialists: Array<{ id: string; title: string }>; roles: string[]; promptRoles?: Array<{ id: string; title: string }>; externalTools: ExternalTool[] }
 
 const RISK_COPY: Record<string, string> = { read: 'Read-only', network: 'Network egress', state_changing: 'State-changing', orchestration: 'Orchestration', internal: 'Internal' };
 
@@ -85,6 +85,7 @@ export function ToolsSkillsPage() {
             <div className="catalog-stat"><span className="n">{catalog.tools.length}</span><span className="l">Gateway tools</span></div>
             <div className="catalog-stat"><span className="n">{catalog.skills.length}</span><span className="l">Playbooks</span></div>
             <div className="catalog-stat"><span className="n">{catalog.specialists.length}</span><span className="l">Specialists</span></div>
+            <div className="catalog-stat"><span className="n">{catalog.promptRoles?.length ?? 17}</span><span className="l">Prompt roles</span></div>
             <div className="catalog-stat"><span className="n">{catalog.externalTools.filter((x) => x.installed).length}/{catalog.externalTools.length}</span><span className="l">Optional binaries detected</span></div>
           </div>
 
@@ -176,6 +177,7 @@ export function ToolsSkillsPage() {
         <Modal title={<span className="row"><Icon name="knowledge" size={17} />{skill.title}</span>} onClose={() => setSkill(null)} size="modal-lg" footer={<><span className="tiny muted mono" style={{ marginRight: 'auto' }}>{skill.name} · {skill.bytes} bytes · roles: {skill.roles.join(', ')}</span><button className="btn btn-primary" onClick={() => setSkill(null)}>Close</button></>}>
           <div className="tag-row mb-12">{skill.tags.map((t) => <span className="chip" key={t}>{t}</span>)}</div>
           <div className="small muted mb-12">{skill.description}</div>
+          {(() => { const m = skill.content.match(/## Related playbooks\s*\n([^#]*)/i); const related = m ? m[1]!.split(/[,\n]/).map((x) => x.trim().replace(/^[-*]\s*/, '')).filter((x) => catalog?.skills.some((sk) => sk.name === x)) : []; return related.length ? <div className="row wrap mb-12" style={{ gap: 6 }}><span className="tiny muted">Related playbooks:</span>{related.map((r) => <button key={r} className="chip" onClick={() => openSkill(r)}>{r}</button>)}</div> : null; })()}
           <pre className="playbook-content">{skill.content}</pre>
         </Modal>
       )}

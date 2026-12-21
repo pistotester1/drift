@@ -21,7 +21,7 @@ export function FindingsPage() {
   const route = useRoute();
   const [findings, setFindings] = useState<Finding[] | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [counts, setCounts] = useState<{ total: number; byVerification: Record<string, number>; bySeverity: Record<string, number> }>({ total: 0, byVerification: {}, bySeverity: {} });
+  const [counts, setCounts] = useState<{ total: number; byVerification: Record<string, number>; bySeverity: Record<string, number>; candidates?: number }>({ total: 0, byVerification: {}, bySeverity: {} });
   const [error, setError] = useState('');
   const [project, setProject] = useState(route.query.get('project') ?? '');
   const [verification, setVerification] = useState(route.query.get('verification') ?? '');
@@ -49,7 +49,7 @@ export function FindingsPage() {
     if (debouncedSearch) qs.set('search', debouncedSearch);
     qs.set('limit', '300');
     const cqs = project ? `?project_id=${encodeURIComponent(project)}` : '';
-    Promise.all([get<Finding[]>(`/api/findings?${qs.toString()}`), get<{ total: number; byVerification: Record<string, number>; bySeverity: Record<string, number> }>(`/api/findings/counts${cqs}`)])
+    Promise.all([get<Finding[]>(`/api/findings?${qs.toString()}`), get<{ total: number; byVerification: Record<string, number>; bySeverity: Record<string, number>; candidates?: number }>(`/api/findings/counts${cqs}`)])
       .then(([f, c]) => { setFindings(f); setCounts(c); setError(''); })
       .catch((e) => setError(errorMessage(e)));
   };
@@ -76,9 +76,9 @@ export function FindingsPage() {
       <div className="page-header">
         <div>
           <h1 className="page-title"><Icon name="findings" size={23} /> Findings</h1>
-          <p className="page-sub">Every candidate carries evidence and an independent verification verdict. Confirmed means a fresh-context verifier reproduced the issue with new evidence; falsified findings are kept for transparency.</p>
+          <p className="page-sub">Reportable findings only: every item here passed independent fresh-evidence verification, mandatory automatic pre-promotion retest, scope/policy eligibility and the quality gate. Unverified candidates, potential/inconclusive/falsified findings, duplicates and policy-ineligible items stay in the internal <Link to="/candidates">candidate queue</Link>.</p>
         </div>
-        <div className="header-actions"><Link to="/reports" className="btn btn-secondary"><Icon name="reports" size={15} />Reports</Link></div>
+        <div className="header-actions"><Link to="/candidates" className="btn btn-secondary"><Icon name="shield" size={15} />Candidates{counts.candidates ? ` (${counts.candidates})` : ''}</Link><Link to="/reports" className="btn btn-secondary"><Icon name="reports" size={15} />Reports</Link></div>
       </div>
       {error && <ErrorBanner message={error} onRetry={load} />}
 
@@ -102,14 +102,14 @@ export function FindingsPage() {
       </div>
 
       {!findings ? <LoadingBlock label="Loading findings…" /> : findings.length === 0 ? (
-        <div className="card"><EmptyState icon="findings" title="No findings match" description={counts.total === 0 ? 'Once an agent captures evidence and saves a candidate finding, it appears here for verification, triage, retesting and reporting.' : 'No findings match the current filters. Clear some filters to see more.'} action={<Link to="/tasks/new" className="btn btn-primary btn-sm"><Icon name="plus" size={14} />Launch assessment</Link>} /></div>
+        <div className="card"><EmptyState icon="findings" title="No findings match" description={counts.total === 0 ? 'No promoted findings yet. Candidates stay in the internal verification queue until they pass verification, automatic retest and the quality gate.' : 'No promoted findings match the current filters. Clear some filters to see more.'} action={<Link to="/tasks/new" className="btn btn-primary btn-sm"><Icon name="plus" size={14} />Launch assessment</Link>} /></div>
       ) : (
         <div className="finding-list">
           {findings.map((f) => (
             <Link to={`/findings/${f.id}`} className="finding-row" key={f.id} style={{ paddingLeft: 0 }}>
               <span className={`sev-bar ${f.severity}`} />
               <div style={{ minWidth: 0 }}>
-                <div className="meta-row"><SeverityBadge severity={f.severity} /><VerificationBadge status={f.verificationStatus} /><RetestBadge state={f.retestState} /><span className="badge badge-outline">status: {f.status}</span>{f.duplicateOf && <span className="badge badge-duplicate"><Icon name="link" size={11} /> duplicate of {f.duplicateOf}</span>}</div>
+                <div className="meta-row"><SeverityBadge severity={f.severity} /><VerificationBadge status={f.verificationStatus} /><RetestBadge state={f.retestState} /><span className="badge badge-confirmed">promoted</span><span className="badge badge-outline">status: {f.status}</span>{f.duplicateOf && <span className="badge badge-duplicate"><Icon name="link" size={11} /> duplicate of {f.duplicateOf}</span>}</div>
                 <h3>{f.title}</h3>
                 <div className="endpoint">{f.method} {f.endpoint}{f.parameter ? ` · parameter: ${f.parameter}` : ''}</div>
                 <div className="small muted mt-8" style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}><span>{f.projectName}</span><span>·</span><span>confidence {f.confidence}</span><span>·</span><span>updated {timeAgo(f.updatedAt)}</span><span>·</span><span className="mono faint">{f.id}</span></div>

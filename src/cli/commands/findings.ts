@@ -4,7 +4,7 @@ import type { Finding, FindingEvidence, Retest } from '../../shared/types.js';
 import { confirm } from '../prompt.js';
 import { fmtDate, pc, printJson, severityColor, statusColor, table, timeAgo, truncate, wrapText } from '../render.js';
 
-export async function findingsList(client: ApiClient, opts: CliOptions & { project?: string; task?: string; verification?: string; status?: string; severity?: string; category?: string; retest?: string; search?: string; limit?: number }): Promise<void> {
+export async function findingsList(client: ApiClient, opts: CliOptions & { project?: string; task?: string; verification?: string; status?: string; severity?: string; category?: string; retest?: string; search?: string; lifecycle?: string; includeCandidates?: boolean; limit?: number }): Promise<void> {
   const qs = new URLSearchParams();
   if (opts.project) qs.set('project_id', opts.project);
   if (opts.task) qs.set('task_id', opts.task);
@@ -14,6 +14,8 @@ export async function findingsList(client: ApiClient, opts: CliOptions & { proje
   if (opts.category) qs.set('category', opts.category);
   if (opts.retest) qs.set('retest_state', opts.retest);
   if (opts.search) qs.set('search', opts.search);
+  if (opts.lifecycle) qs.set('lifecycle', opts.lifecycle);
+  if (opts.includeCandidates) qs.set('include_candidates', '1');
   qs.set('limit', String(opts.limit ?? 200));
   const list = await client.get<Finding[]>(`/api/findings?${qs.toString()}`);
   if (opts.json) {
@@ -27,13 +29,14 @@ export async function findingsList(client: ApiClient, opts: CliOptions & { proje
   process.stdout.write(
     table(
       ['ID', 'Severity', 'Verification', 'Confidence', 'Retest', 'Endpoint', 'Title'],
-      list.map((f) => [f.id, severityColor(f.severity), statusColor(f.verificationStatus), f.confidence, f.retestState === 'none' ? pc.dim('—') : statusColor(f.retestState), truncate(`${f.method} ${f.endpoint}`, 38), f.title + (f.duplicateOf ? pc.yellow(' [dup]') : '')]),
+      list.map((f) => [f.id, severityColor(f.severity), statusColor(f.verificationStatus), f.confidence, f.retestState === 'none' ? pc.dim('—') : statusColor(f.retestState), truncate(`${f.method} ${f.endpoint}`, 38), f.title + (f.duplicateOf ? pc.yellow(' [dup]') : '') + ((f as any).lifecycle && (f as any).lifecycle !== 'promoted' ? pc.dim(` [${(f as any).lifecycle}]`) : '')]),
       { maxWidth: 50 },
     ) + '\n',
   );
   const counts: Record<string, number> = {};
   for (const f of list) counts[f.verificationStatus] = (counts[f.verificationStatus] ?? 0) + 1;
-  process.stdout.write(pc.dim(`\n${list.length} finding(s): ${Object.entries(counts).map(([k, v]) => `${k}=${v}`).join('  ')}\n`));
+  if (opts.json) return;
+  process.stdout.write(pc.dim(`\n${list.length} finding(s): ${Object.entries(counts).map(([k, v]) => `${k}=${v}`).join('  ')}${opts.includeCandidates || opts.lifecycle ? ' (internal view)' : ' (promoted only)'}\n`));
 }
 
 function evidencePreview(e: FindingEvidence, full: boolean): string {
@@ -62,6 +65,7 @@ export async function findingsShow(client: ApiClient, id: string, opts: CliOptio
   process.stdout.write(`  Project: ${f.projectName ?? ''} ${pc.dim(f.projectId)}   Task: ${f.taskTitle ?? ''} ${pc.dim(f.taskId)}\n`);
   process.stdout.write(`  Endpoint: ${pc.cyan(`${f.method} ${f.endpoint}`)}${f.parameter ? `  parameter: ${f.parameter}` : ''}\n`);
   process.stdout.write(`  Category: ${f.category}${f.cvssScore !== null ? `   CVSS: ${f.cvssScore}${f.cvssVector ? ` (${f.cvssVector})` : ''}` : ''}   Source: ${f.source}\n`);
+  if ((f as any).lifecycle) process.stdout.write(`  Lifecycle: ${(f as any).lifecycle}${(f as any).cwe ? `   ${(f as any).cwe}` : ''}${(f as any).qualityGate ? `   quality gate: ${(f as any).qualityGate.decision} (${(f as any).qualityGate.score})` : ''}${(f as any).policyEligible === false ? `   policy-ineligible: ${(f as any).policyReason ?? ''}` : ''}\n`);
   if (f.duplicateOf) process.stdout.write(`  ${pc.yellow('Possible duplicate of')} ${f.duplicateOf}\n`);
   if (f.duplicateCandidates?.length) process.stdout.write(`  Similar findings: ${f.duplicateCandidates.map((d) => `${d.id} (${d.verificationStatus})`).join(', ')}\n`);
   process.stdout.write(`  Created: ${fmtDate(f.createdAt)}   Updated: ${fmtDate(f.updatedAt)}   Verified: ${fmtDate(f.verifiedAt)}\n`);

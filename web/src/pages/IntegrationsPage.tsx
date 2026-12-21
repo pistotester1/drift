@@ -183,7 +183,7 @@ export function IntegrationsPage() {
         <aside className="stack">
           <div className="card card-pad">
             <div className="section-title"><Icon name="webhook" size={14} /> Payload contract</div>
-            <div className="code-block">{`POST <your-url>\nContent-Type: application/json\nUser-Agent: DRIFT/3.0.0\nX-DRIFT-Event: finding.verified\nX-DRIFT-Delivery: <webhook-id>-<ts>\nX-DRIFT-Signature-256: sha256=<hmac>\n\n{\n  "event": "finding.verified",\n  "timestamp": "2026-…Z",\n  "data": { … }\n}`}</div>
+            <div className="code-block">{`POST <your-url>\nContent-Type: application/json\nUser-Agent: DRIFT/4.0.0\nX-DRIFT-Event: finding.verified\nX-DRIFT-Delivery: <webhook-id>-<ts>\nX-DRIFT-Signature-256: sha256=<hmac>\n\n{\n  "event": "finding.verified",\n  "timestamp": "2026-…Z",\n  "data": { … }\n}`}</div>
             <div className="small muted mt-12">When a signing secret is set, the signature is <span className="mono">HMAC-SHA256(secret, rawBody)</span>. Delivery has an 8 second timeout and never blocks agent execution.</div>
           </div>
           <div className="card card-pad">

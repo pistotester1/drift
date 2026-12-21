@@ -9,9 +9,11 @@ import { VERSION } from '../../../src/shared/types';
 const NAV = [
   { group: 'Operations', items: [
     { to: '/', label: 'Overview', icon: 'overview', match: (p: string[]) => p.length === 0 },
+    { to: '/chat', label: 'Chat workspace', icon: 'chat', match: (p: string[]) => p[0] === 'chat' },
     { to: '/projects', label: 'Projects', icon: 'projects', match: (p: string[]) => p[0] === 'projects' },
     { to: '/tasks', label: 'Tasks', icon: 'tasks', match: (p: string[]) => p[0] === 'tasks' },
     { to: '/findings', label: 'Findings', icon: 'findings', match: (p: string[]) => p[0] === 'findings' },
+    { to: '/candidates', label: 'Candidates', icon: 'shield', match: (p: string[]) => p[0] === 'candidates' },
     { to: '/reports', label: 'Reports', icon: 'reports', match: (p: string[]) => p[0] === 'reports' },
     { to: '/approvals', label: 'Approvals', icon: 'approvals', match: (p: string[]) => p[0] === 'approvals', approvals: true },
   ] },
@@ -19,9 +21,14 @@ const NAV = [
     { to: '/assets', label: 'Attack surface', icon: 'assets', match: (p: string[]) => p[0] === 'assets' },
     { to: '/knowledge', label: 'Memory & knowledge', icon: 'knowledge', match: (p: string[]) => p[0] === 'knowledge' },
     { to: '/agents', label: 'Agents', icon: 'agents', match: (p: string[]) => p[0] === 'agents' },
+    { to: '/chains', label: 'Chains', icon: 'chain', match: (p: string[]) => p[0] === 'chains' },
+    { to: '/impacts', label: 'Impact', icon: 'impact', match: (p: string[]) => p[0] === 'impacts' },
+    { to: '/policies', label: 'Policies & scope', icon: 'policy', match: (p: string[]) => p[0] === 'policies' },
   ] },
   { group: 'Platform', items: [
     { to: '/tools', label: 'Tools & skills', icon: 'tools', match: (p: string[]) => p[0] === 'tools' },
+    { to: '/prompts', label: 'Prompts', icon: 'prompts', match: (p: string[]) => p[0] === 'prompts' },
+    { to: '/benchmarks', label: 'Benchmarks', icon: 'benchmark', match: (p: string[]) => p[0] === 'benchmarks' },
     { to: '/integrations', label: 'Integrations', icon: 'integrations', match: (p: string[]) => p[0] === 'integrations' },
     { to: '/providers', label: 'Providers', icon: 'providers', match: (p: string[]) => p[0] === 'providers' },
     { to: '/system', label: 'System health', icon: 'health', match: (p: string[]) => p[0] === 'system' },
@@ -32,6 +39,7 @@ const NAV = [
 
 const CRUMBS: Record<string, string> = {
   projects: 'Projects', tasks: 'Tasks', findings: 'Findings', reports: 'Reports', approvals: 'Approvals',
+  chat: 'Chat workspace', candidates: 'Candidate queue', chains: 'Chains', impacts: 'Impact assessments', policies: 'Policies & scope', prompts: 'Prompt system', benchmarks: 'Benchmarks',
   assets: 'Attack surface', knowledge: 'Memory & knowledge', agents: 'Agents', tools: 'Tools & skills',
   integrations: 'Integrations', providers: 'Providers', system: 'System health', settings: 'Settings', audit: 'Audit log',
 };
@@ -58,7 +66,14 @@ interface CommandItem {
 const STATIC_COMMANDS: CommandItem[] = [
   { id: 'nav-overview', label: 'Overview', section: 'Navigate', icon: 'overview', to: '/', keywords: 'home dashboard operators' },
   { id: 'nav-projects', label: 'Projects', section: 'Navigate', icon: 'projects', to: '/projects', keywords: 'clients scope programs' },
+  { id: 'nav-chat', label: 'Chat workspace', section: 'Navigate', icon: 'chat', to: '/chat', keywords: 'conversation chat hunt policy scope steer' },
   { id: 'nav-tasks', label: 'Tasks', section: 'Navigate', icon: 'tasks', to: '/tasks', keywords: 'assessments runs agents' },
+  { id: 'nav-candidates', label: 'Candidate queue', section: 'Navigate', icon: 'shield', to: '/candidates', keywords: 'candidate verification retest quality gate lifecycle queue' },
+  { id: 'nav-chains', label: 'Vulnerability chains', section: 'Navigate', icon: 'chain', to: '/chains', keywords: 'chain exploit combine graph' },
+  { id: 'nav-impacts', label: 'Impact assessments', section: 'Navigate', icon: 'impact', to: '/impacts', keywords: 'impact escalation severity' },
+  { id: 'nav-policies', label: 'Policies & scope', section: 'Navigate', icon: 'policy', to: '/policies', keywords: 'policy security.txt bug bounty scope rules' },
+  { id: 'nav-prompts', label: 'Prompt system', section: 'Navigate', icon: 'prompts', to: '/prompts', keywords: 'prompts roles versions trace' },
+  { id: 'nav-benchmarks', label: 'Benchmark results', section: 'Navigate', icon: 'benchmark', to: '/benchmarks', keywords: 'benchmark deterministic mock live results' },
   { id: 'nav-tasks-new', label: 'New assessment task', section: 'Actions', icon: 'plus', to: '/tasks/new', keywords: 'create launch start scope' },
   { id: 'nav-findings', label: 'Findings', section: 'Navigate', icon: 'findings', to: '/findings', keywords: 'vulnerabilities verification confirmed' },
   { id: 'nav-reports', label: 'Reports', section: 'Navigate', icon: 'reports', to: '/reports', keywords: 'sarif html markdown json export' },

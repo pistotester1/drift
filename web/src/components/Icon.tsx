@@ -61,6 +61,13 @@ const PATHS: Record<string, string[]> = {
   webhook: ['M12 4a3 3 0 0 1 3 3v3', 'M7 20a3 3 0 0 1 3-4h3', 'M17 20a3 3 0 0 0 1-5l-3-2', 'M4 14a3 3 0 0 0 3 3h2', 'M12 14a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'],
   external_arrow: ['M7 17L17 7', 'M8 7h9v9'],
   logout: ['M10 4H5v16h5', 'M14 8l4 4-4 4', 'M18 12H9'],
+  chat: ['M4 5h16v11H9l-5 4z', 'M8 9h8', 'M8 12h5'],
+  chain: ['M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1', 'M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1'],
+  policy: ['M6 3h9l4 4v14H6z', 'M9 12h6', 'M9 16h6', 'M9 8h3'],
+  prompts: ['M5 4h14v12H8l-3 3z', 'M8 8h8', 'M8 11h5'],
+  impact: ['M13 2L4 14h7l-1 8 9-12h-7z'],
+  benchmark: ['M4 20V10', 'M10 20V4', 'M16 20v-7', 'M22 20H2'],
+
 };
 
 export type IconName = keyof typeof PATHS | string;

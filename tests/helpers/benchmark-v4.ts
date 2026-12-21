@@ -62,7 +62,7 @@ function v4ScenarioToolArgs(s: BenchmarkScenario, labUrl: string): Record<string
     return { action: 'authz_matrix', url: labUrl, endpoints: [{ method: s.method, path: s.endpoint }], identities: [{ name: 'alice', headers: { Cookie: 'sid=alice' } }, { name: 'bob', headers: { Cookie: 'sid=bob' } }], baseline_identity: 'alice', expect_denied_for: ['bob'] };
   }
   if (s.vulnClass === 'mass_assignment') {
-    return { action: 'diff', url: base(s.endpoint), method: s.method, vuln_class: 'mass_assignment', baseline_body: JSON.stringify({ name: 'alice', role: 'user' }), attack_body: JSON.stringify({ name: 'alice', role: 'admin' }) };
+    return { action: 'mass_assignment', url: base(s.endpoint), method: s.method, body: { name: 'alice', role: 'user' }, fields: ['role'], location: 'json' };
   }
   if (s.vulnClass === 'jwt') {
     return { action: 'diff', url: base(s.endpoint), method: 'GET', vuln_class: 'jwt', baseline_headers: { authorization: 'Bearer user-token' }, attack_headers: { authorization: 'Bearer unsigned-admin-token' } };
@@ -155,10 +155,31 @@ async function assureSuiteLifecycle(t: TestServer, suite: SuiteOutcome, labUrl: 
     // v5 mandatory validator triage before independent verification.
     const valTok = randomToken(24);
     t.platform.tasks.createAgentSession(task.id, 'validator', hashToken(valTok), 'bench-validator', { findingId: f.findingId, purpose: `validator:${f.findingId}`, runId: `run_v5_validator_${idx}` });
+    const planByClass: Record<string, string> = {
+      xss: 'Fresh verifier requests a benign baseline then the XSS payload; confirm raw executable markup in active HTML context with no blocking CSP and capture both fresh traffic IDs.',
+      sqli: 'Fresh verifier captures a matched baseline plus quote/boolean payload requests; confirm database error signature absent from baseline or matched true/false differential with fresh traffic.',
+      ssti: 'Fresh verifier sends baseline then template arithmetic payload in a fresh session; confirm evaluated numeric result in response and absence of literal payload versus control.',
+      command_injection: 'Fresh verifier sends baseline then quote-split command marker payload; confirm contiguous marker output appears in response but not literally in request or control.',
+      path_traversal: 'Fresh verifier sends baseline then traversal payloads in a fresh session; confirm sensitive local file signature appears in attack response and is absent from baseline control.',
+      open_redirect: 'Fresh verifier requests safe local redirect baseline and external URL payload; confirm Location/meta redirect to external host only for attack request with fresh traffic.',
+      cors: 'Fresh verifier sends a baseline request and a request with an untrusted Origin header; confirm Access-Control-Allow-Origin reflection with credentials on a sensitive 2xx response.',
+      host_header: 'Fresh verifier captures baseline request and injected X-Forwarded-Host request; confirm injected host token reflected in attack response/location and absent from baseline control.',
+      authz: 'Fresh verifier requests the same protected object as baseline authorized identity and attacker identity; compare response data/state to prove unauthorized sensitive access with fresh traffic.',
+      bola: 'Fresh verifier requests the object with owner/baseline identity and another identity; confirm 2xx sensitive data or unauthorized action for attacker context compared with control.',
+      ssrf: 'Fresh verifier captures baseline request plus callback URL payload; confirm loopback callback marker appears in response but not in request or control, proving server-side fetch.',
+      business_logic: 'Fresh verifier executes workflow baseline precursor and tampered discount/value steps with before/after read-back; confirm accepted changed business state and invariant violation.',
+      race_condition: 'Fresh verifier sends a baseline control request then a concurrent burst of redemption requests capturing all responses; confirm multiple successful distinct state/redemption outcomes beyond the single-use invariant with before/after read-back.',
+      tenant_isolation: 'Fresh verifier requests tenant resource as baseline tenant A and attacker tenant B identities; compare response sensitive data to prove cross-tenant access with fresh traffic.',
+      mass_assignment: 'Fresh verifier sends baseline profile update and read-back, then over-posted role=admin update, then follow-up GET read-back; confirm privileged field persisted and changed vs baseline.',
+      jwt: 'Fresh verifier sends baseline token request and forged alg=none/admin token request; confirm 2xx admin/sensitive response only for forged token versus denied baseline.',
+      cache_poisoning: 'Fresh verifier captures baseline and X-Forwarded-Host canary request; confirm canary host reflected in 200 attack response and absent from baseline control response.',
+      hpp: 'Fresh verifier captures single-parameter control and duplicate-parameter request; confirm response handling differs and reflects duplicate value behavior.',
+      prototype_pollution: 'Fresh verifier captures clean baseline and prototype-shaped payload request; confirm response/status differs with pollution marker versus baseline control.',
+    };
     const triage = await tool(t, task.id, 'validator', valTok, 'drift_validate', {
       finding_id: f.findingId, decision: 'proceed',
       reasoning: 'Candidate has concrete machine evidence and a testable security claim within the authorized benchmark scope; independent verification is justified.',
-      validation_plan: 'Re-run the controlled vulnerability action in a fresh verifier session with baseline/negative-control traffic; confirm class-specific security impact differs from control and capture fresh evidence.',
+      validation_plan: planByClass[f.vulnClass] ?? 'Fresh verifier captures baseline/control traffic and attack traffic in a fresh session; confirm class-specific observable security impact differs from the control and record fresh evidence IDs.',
     });
     if (!triage.ok) errors.push(`triage ${f.scenarioId}: ${triage.text}`);
     const vtok = randomToken(24);
@@ -301,17 +322,22 @@ function candidateFinding(t: TestServer, task: Task, n: number, opts: { category
 }
 
 function qualifyCandidate(t: TestServer, task: Task, finding: Finding): void {
-  t.platform.findings.update(finding.id, { triageDecision: 'proceed', triagePlan: 'Run the controlled class-specific reproduction in a fresh verifier session with baseline/negative controls and fresh evidence.' });
-  const vt = t.platform.traffic.add({ taskId: task.id, role: 'verifier', method: 'GET', url: finding.endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>fresh verifier raw <script>alert(1)</script> evidence</html>', responseTruncated: false, durationMs: 2, error: null });
-  const evidence = { notes: 'Fresh verifier evidence', traffic_ids: [vt.id], artifact_ids: [], negative_control: 'Baseline request without the test input returned a normal page with no security impact.', impact_assessment: 'Fresh independent reproduction confirms concrete security impact within the authorized scope.', security_relevant: true, reproduced: true };
-  const verification = { verdict: 'confirmed', confidence: 'high', reasoning: 'Independently reproduced with fresh evidence and baseline control.', evidence, verifiedByTaskId: task.id, role: 'verifier', submittedAt: nowIso() };
+  t.platform.findings.update(finding.id, { triageDecision: 'proceed', triagePlan: 'Fresh verifier requests enough baseline/control requests for a paired comparison and tampered request(s) in a fresh verifier session; confirm class-specific observable behavior with fresh traffic IDs.' });
+  const makeTr = (role: 'verifier' | 'retest', sessionId: string, url: string, responseBody: string) => t.platform.traffic.add({ taskId: task.id, role, method: 'GET', url, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody, responseTruncated: false, durationMs: 2, error: null, agentName: role, sessionId, runId: null, toolName: 'drift_http' });
+  // For generic policy test candidates (xss / csrf), supply paired baseline + attack fresh verifier evidence.
+  const vtBase = makeTr('verifier', 'bench-verify-session', finding.endpoint, '<html>baseline page without payload</html>');
+  const attackUrl = `${finding.endpoint}${finding.endpoint.includes('?') ? '&' : '?'}q=${encodeURIComponent('<script>alert(1)</script>')}`;
+  const vtAtk = makeTr('verifier', 'bench-verify-session', attackUrl, '<html>fresh verifier raw <script>alert(1)</script> attack evidence</html>');
+  const evidence = { notes: 'Fresh verifier baseline and attack evidence', traffic_ids: [vtBase.id, vtAtk.id], artifact_ids: [], negative_control: 'Baseline request without the test input returned a normal page with no security impact; attack response differs.', impact_assessment: 'Fresh independent reproduction confirms concrete security impact within the authorized scope.', security_relevant: true, reproduced: true, sessionId: 'bench-verify-session' };
+  const verification = { verdict: 'confirmed', confidence: 'high', reasoning: 'Independently reproduced with fresh paired evidence and baseline control.', evidence, verifiedByTaskId: task.id, role: 'verifier', sessionId: 'bench-verify-session', submittedAt: nowIso() };
   const round = t.platform.findings.nextVerificationRound(finding.id, 'initial');
-  t.platform.findings.addVerification({ findingId: finding.id, taskId: task.id, round, kind: 'initial', verdict: 'confirmed', confidence: 'high', reasoning: verification.reasoning, evidence, trafficIds: [vt.id] });
+  t.platform.findings.addVerification({ findingId: finding.id, taskId: task.id, round, kind: 'initial', verdict: 'confirmed', confidence: 'high', reasoning: verification.reasoning, evidence, trafficIds: [vtBase.id, vtAtk.id] });
   t.platform.findings.update(finding.id, { verificationStatus: 'confirmed', confidence: 'high', verifiedAt: nowIso(), verification });
   t.platform.lifecycle.recordVerification(task, t.platform.findings.get(finding.id)!, 'confirmed', { reasoning: verification.reasoning });
   const promo = t.platform.lifecycle.beginPromotionRetest(task, t.platform.findings.get(finding.id)!);
-  const rt = t.platform.traffic.add({ taskId: task.id, role: 'retest', method: 'GET', url: finding.endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>fresh retest raw <script>alert(1)</script> evidence</html>', responseTruncated: false, durationMs: 2, error: null });
-  t.platform.lifecycle.completePromotionRetest(task, finding.id, promo, 'still_present', 'Fresh automatic retest reproduced the issue with fresh evidence.', 'Independently re-executed the reproduction and confirmed still-present behavior with control comparison.', { traffic_ids: [rt.id] }, { original: { verifiedAt: nowIso() }, retest: { verdict: 'still_present' } });
+  const rtBase = makeTr('retest', 'bench-retest-session', finding.endpoint, '<html>fresh retest baseline without payload</html>');
+  const rtAtk = makeTr('retest', 'bench-retest-session', attackUrl, '<html>fresh retest raw <script>alert(1)</script> attack evidence</html>');
+  t.platform.lifecycle.completePromotionRetest(task, finding.id, promo, 'still_present', 'Fresh automatic retest reproduced the issue with fresh evidence.', 'Independently re-executed the reproduction and confirmed still-present behavior with control comparison.', { traffic_ids: [rtBase.id, rtAtk.id], sessionId: 'bench-retest-session' }, { original: { verifiedAt: nowIso() }, retest: { verdict: 'still_present' } });
 }
 
 async function measureChainImpactPolicyAdversarial(t: TestServer, projectId: string, extrasUrl: string): Promise<Record<string, any>> {

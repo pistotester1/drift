@@ -4,6 +4,7 @@ import { URL } from 'node:url';
 import { executeHttpTool, type HttpToolContext, type HttpToolParams, type HttpToolResult } from '../tools/http.js';
 import { parseHtmlDocument } from '../tools/recon-intel.js';
 import { redactUrl, sha256 } from '../crypto.js';
+import { classifyXssContext, extractDangerousXssPayloads } from '../services/evidence-analysis.js';
 
 export interface TestObservation {
   status: 'candidate' | 'negative' | 'inconclusive' | 'blocked';
@@ -166,28 +167,35 @@ async function xssScan(url: string, args: Record<string, unknown>, ctx: HttpTool
     const baselineReq = mutateRequest(baseReq, p.name, p.location, baselineValue);
     const baseline = await send(ctx, baselineReq);
     const baselineText = baseline.body ?? '';
-    const safePayloads = XSS_CANARY_PAYLOADS(canary('x')).map((x) => x.replace(/__driftXss_([a-z0-9]+)/g, (_m, id) => `__driftXss_${id}`));
+    const safePayloads = XSS_CANARY_PAYLOADS(canary('x'));
     let candidate: TestObservation | null = null;
     let reflectedEncoded: string | null = null;
+    let inertReason: string | null = null;
     for (const payload of safePayloads) {
       const attackReq = mutateRequest(baseReq, p.name, p.location, payload);
       const res = await send(ctx, attackReq);
       const body = res.body ?? '';
+      const ctype = String(res.headers?.['content-type'] ?? '').toLowerCase();
+      const csp = String(res.headers?.['content-security-policy'] ?? '');
       const marker = payload.match(/__driftXss_[a-z0-9]+/)?.[0] ?? '';
       const markerInBody = Boolean(marker && body.includes(marker));
       const idx = markerInBody ? body.indexOf(marker) : -1;
       const around = idx >= 0 ? body.slice(Math.max(0, idx - 180), idx + marker.length + 80) : '';
-      // Require the unencoded dangerous payload itself to appear verbatim; entity-encoded reflections (e.g. &lt;script&gt;) must not count.
       const payloadIsMarkup = /<[a-z!]|on\w+\s*=/i.test(payload);
       const rawDangerous = Boolean(marker && markerInBody && payloadIsMarkup && body.includes(payload));
       if (rawDangerous) {
-        // Determine reflection context using surrounding bytes.
-        const context = /<script/i.test(around) ? 'script' : /<[a-z]+[^>]*$/i.test(around.slice(0, around.indexOf(marker))) || /on\w+\s*=/i.test(around) ? 'html-attribute/event' : 'raw-html';
+        if (ctype && !ctype.includes('text/html') && !ctype.includes('application/xhtml+xml')) { inertReason = `reflected raw markup in non-HTML content-type ${ctype}`; continue; }
+        const exact = extractDangerousXssPayloads(payload).find((x) => body.includes(x)) ?? payload;
+        const pidx = body.indexOf(exact);
+        const ctx = classifyXssContext(body, pidx, exact);
+        if (!ctx.active) { inertReason = `reflected payload is inert (${ctx.context}: ${ctx.reason})`; continue; }
+        const cspDirective = csp.match(/(?:script-src|default-src)[^;]*/i)?.[0]?.toLowerCase() ?? '';
+        if (cspDirective && !cspDirective.includes("'unsafe-inline'") && !cspDirective.includes("'unsafe-eval'")) { inertReason = `raw markup reflected but CSP blocks inline script execution (${cspDirective.slice(0, 90)})`; continue; }
         candidate = {
           status: 'candidate', vulnClass: 'xss', endpoint: baseURL.origin + baseURL.pathname, method, parameter: p.name,
-          confidence: context === 'raw-html' || context === 'script' ? 'high' : 'medium',
-          summary: `Unencoded HTML/JS payload reflected in ${context} context for parameter "${p.name}".`,
-          details: { context, payloadSent: payload, marker, reflectedSnippet: around.slice(0, 500), baselineStatus: baseline.status, attackStatus: res.status, baselineBytes: baseline.body_bytes, attackBytes: res.body_bytes },
+          confidence: ctx.context === 'script-tag' || ctx.context === 'html-event-handler' ? 'high' : 'medium',
+          summary: `Unencoded HTML/JS payload reflected in active ${ctx.context} context for parameter "${p.name}".`,
+          details: { context: ctx.context, contextReason: ctx.reason, payloadSent: payload, marker, reflectedSnippet: around.slice(0, 500), baselineStatus: baseline.status, attackStatus: res.status, baselineBytes: baseline.body_bytes, attackBytes: res.body_bytes, csp: csp || null },
           evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)],
           negativeControl: { baselineStatus: baseline.status, baselineBytes: baseline.body_bytes, markerPresentWithBaseline: baselineText.includes(marker), encodedComparison: body.includes('&lt;svg') || body.includes('&lt;img') },
         };
@@ -198,8 +206,8 @@ async function xssScan(url: string, args: Record<string, unknown>, ctx: HttpTool
     if (!candidate) {
       observations.push({
         status: 'negative', vulnClass: 'xss', endpoint: baseURL.origin + baseURL.pathname, method, parameter: p.name, confidence: 'medium',
-        summary: reflectedEncoded ? `Parameter "${p.name}" reflects marker (${reflectedEncoded}) but executable HTML/event payload was not observed raw.` : `No reflection of XSS canary payloads for parameter "${p.name}".`,
-        details: { testedPayloads: safePayloads.length, reflection: reflectedEncoded, baselineStatus: baseline.status },
+        summary: inertReason ? `Parameter "${p.name}": ${inertReason}; not executable XSS.` : reflectedEncoded ? `Parameter "${p.name}" reflects marker (${reflectedEncoded}) but executable HTML/event payload was not observed raw.` : `No reflection of XSS canary payloads for parameter "${p.name}".`,
+        details: { testedPayloads: safePayloads.length, reflection: reflectedEncoded, inertReason, baselineStatus: baseline.status },
         evidenceTrafficIds: rawEvidence(baseline), negativeControl: { baselineStatus: baseline.status, baselineBytes: baseline.body_bytes },
       });
     } else observations.push(candidate);
@@ -379,19 +387,23 @@ async function genericScan(action: string, url: string, args: Record<string, unk
     const c = canary('rd');
     const attackUrl = `https://${c}.example/redirect-proof`;
     for (const param of params.slice(0, 12)) {
+      const baseRes = await send(ctx, mutateRequest(baseReq, param, String(args.location ?? 'query'), '/'));
       const res = await send(ctx, mutateRequest(baseReq, param, String(args.location ?? 'query'), attackUrl));
       const loc = String(res.headers?.location ?? '');
       const body = res.body ?? '';
+      const baseLoc = String(baseRes.headers?.location ?? '');
       const redirected = loc.includes(`${c}.example`) && [301, 302, 303, 307, 308].includes(res.status ?? 0);
       const metaOrJs = !redirected && body.includes(`${c}.example`) && /(?:location\s*=|location\.href|http-equiv=["']refresh)/i.test(body);
-      if (redirected || metaOrJs) {
-        observations.push({ status: 'candidate', vulnClass: 'open_redirect', endpoint, method, parameter: param, confidence: redirected ? 'high' : 'medium', summary: `${redirected ? 'HTTP redirect' : 'Client-side redirect'} to attacker-controlled host via "${param}".`, details: { payload: attackUrl, status: res.status, location: loc || null, evidenceSnippet: metaOrJs ? body.slice(0, 300) : undefined }, evidenceTrafficIds: rawEvidence(res), negativeControl: { sameSiteLocation: !redirected } });
+      const baselineSafe = !String(baseRes.headers?.location ?? '').includes(`${c}.example`) && !(baseRes.body ?? '').includes(`${c}.example`);
+      if ((redirected || metaOrJs) && baselineSafe) {
+        observations.push({ status: 'candidate', vulnClass: 'open_redirect', endpoint, method, parameter: param, confidence: redirected ? 'high' : 'medium', summary: `${redirected ? 'HTTP redirect' : 'Client-side redirect'} to attacker-controlled host via "${param}" (baseline control with local target did not redirect externally).`, details: { payload: attackUrl, status: res.status, location: loc || null, baselineStatus: baseRes.status, baselineLocation: baseLoc || null, evidenceSnippet: metaOrJs ? body.slice(0, 300) : undefined }, evidenceTrafficIds: [...rawEvidence(baseRes), ...rawEvidence(res)], negativeControl: { sameSiteLocation: !redirected, baselineSafe } });
         coverage.push({ endpoint, method, vulnClass: 'open_redirect', status: 'candidate', result: 'external-redirect', notes: `parameter=${param}`, evidenceTrafficIds: rawEvidence(res) });
         break;
       }
     }
   } else if (action === 'cors') {
     const origins = Array.isArray(args.origins) ? (args.origins as string[]) : [`https://${canary('cors')}.example`, 'null'];
+    const corsBaseline = await send(ctx, baseReq);
     for (const origin of origins) {
       const res = await send(ctx, { ...baseReq, headers: { ...(baseReq.headers ?? {}), Origin: origin } });
       const acao = res.headers?.['access-control-allow-origin'] ?? '';
@@ -399,7 +411,7 @@ async function genericScan(action: string, url: string, args: Record<string, unk
       const reflected = acao === origin;
       const wildcardCreds = acao === '*' && acac === 'true';
       if ((reflected && acac === 'true') || wildcardCreds) {
-        observations.push({ status: 'candidate', vulnClass: 'cors', endpoint, method, confidence: 'high', summary: `CORS reflects ${origin === 'null' ? 'null' : 'arbitrary'} origin with credentials enabled. Validate whether authenticated sensitive data is readable cross-origin.`, details: { origin, acao, acac, status: res.status }, evidenceTrafficIds: rawEvidence(res) });
+        observations.push({ status: 'candidate', vulnClass: 'cors', endpoint, method, confidence: 'high', summary: `CORS reflects ${origin === 'null' ? 'null' : 'arbitrary'} origin with credentials enabled. Validate whether authenticated sensitive data is readable cross-origin.`, details: { origin, acao, acac, status: res.status, baselineAcao: corsBaseline.headers?.['access-control-allow-origin'] ?? null }, evidenceTrafficIds: [...rawEvidence(corsBaseline), ...rawEvidence(res)] });
         coverage.push({ endpoint, method, vulnClass: 'cors', status: 'candidate', result: 'reflected-origin-with-credentials', evidenceTrafficIds: rawEvidence(res) });
         break;
       }
@@ -412,12 +424,14 @@ async function genericScan(action: string, url: string, args: Record<string, unk
     const c = canary('hh');
     const payloadHost = `${c}.example`;
     const headerSets: Array<Record<string, string>> = [{ Host: payloadHost }, { 'X-Forwarded-Host': payloadHost }, { 'X-Forwarded-Server': payloadHost }, { Forwarded: `host=${payloadHost};proto=https` }, { 'X-Original-Host': payloadHost }];
+    const hostBaseline = await send(ctx, baseReq);
     for (const hdrs of headerSets) {
       const res = await send(ctx, { ...baseReq, headers: { ...(baseReq.headers ?? {}), ...hdrs } });
       const body = res.body ?? '';
       const loc = String(res.headers?.location ?? '');
-      if (body.includes(payloadHost) || loc.includes(payloadHost)) {
-        observations.push({ status: 'candidate', vulnClass: 'host_header', endpoint, method, confidence: 'medium', summary: `Injected host header (${Object.keys(hdrs)[0]}) was reflected in the response; assess cache poisoning, password-reset or absolute-URL impact.`, details: { header: hdrs, reflectedIn: loc.includes(payloadHost) ? 'location' : 'body', status: res.status }, evidenceTrafficIds: rawEvidence(res) });
+      const baselineHas = (hostBaseline.body ?? '').includes(payloadHost) || String(hostBaseline.headers?.location ?? '').includes(payloadHost);
+      if (!baselineHas && (body.includes(payloadHost) || loc.includes(payloadHost))) {
+        observations.push({ status: 'candidate', vulnClass: 'host_header', endpoint, method, confidence: 'medium', summary: `Injected host header (${Object.keys(hdrs)[0]}) was reflected in the response and absent from baseline control; assess cache poisoning, password-reset or absolute-URL impact.`, details: { header: hdrs, reflectedIn: loc.includes(payloadHost) ? 'location' : 'body', status: res.status }, evidenceTrafficIds: [...rawEvidence(hostBaseline), ...rawEvidence(res)] });
         coverage.push({ endpoint, method, vulnClass: 'host_header', status: 'candidate', result: 'host-header-reflected', evidenceTrafficIds: rawEvidence(res) });
         break;
       }
@@ -597,59 +611,95 @@ async function massAssignment(args: Record<string, unknown>, ctx: HttpToolContex
   const session = args.session ? String(args.session) : undefined;
   const headers = { ...((args.headers as Record<string, string>) ?? {}) };
   const location = String(args.location ?? 'json').toLowerCase();
-  const readbackUrl = args.readback_url ? String(args.readback_url) : url.replace(/\/[^/]*$/, '') === url ? url : url.replace(/\/(?:[^/?]+)(\?.*)?$/, '/$1');
+  if (location !== 'json') throw new Error('mass_assignment expects location=json with a JSON body object');
+  const readbackUrl = args.readback_url ? String(args.readback_url) : url;
   let baselineBody: Record<string, unknown> = {};
   try {
     if (args.body) baselineBody = typeof args.body === 'string' ? JSON.parse(args.body) as Record<string, unknown> : { ...(args.body as Record<string, unknown>) };
   } catch { baselineBody = {}; }
-  if (location !== 'json') throw new Error('mass_assignment expects location=json with a JSON body object');
   const c = canary('ma');
-  const probeFields: Array<[string, unknown]> = [];
   const requested = Array.isArray(args.fields) ? (args.fields as string[]) : null;
   const defaults: Array<[string, unknown]> = [
     ['role', 'admin'], ['isAdmin', true], ['is_admin', true], ['admin', true], ['verified', true], ['email_verified', true],
     ['tenantId', `tenant-${c}`], ['tenant_id', `tenant-${c}`], ['ownerId', `user-${c}`], ['owner_id', `user-${c}`], ['permissions', ['admin', 'write']],
     ['balance', 99999], ['credits', 99999], ['price', 0], ['status', 'approved'], [`_drift_${c}`, true],
   ];
+  const probeFields: Array<[string, unknown]> = [];
   for (const [k, v] of defaults) if (!requested || requested.includes(k)) probeFields.push([k, v]);
   if (requested) for (const k of requested) if (!probeFields.some(([x]) => x === k)) probeFields.push([k, true]);
-  const baselineReq: HttpToolParams = { method: 'GET', url, headers, session, follow_redirects: false };
-  const baselineGet = await send(ctx, baselineReq);
-  const baseGetBody = baselineGet.body ?? '';
+  const endpoint = pathOf(url);
   const observations: TestObservation[] = [];
   const coverage: NonNullable<TestActionOutput['coverage']> = [];
-  const endpoint = pathOf(url);
+  // Baseline mutation with caller-provided default body, then baseline read-back (control state).
   const basePost = await send(ctx, { method, url, headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(baselineBody), session, follow_redirects: false });
+  const baselineGet = await send(ctx, { method: 'GET', url: readbackUrl, headers, session, follow_redirects: false });
+  const baseGetBody = baselineGet.body ?? '';
+  let inconclusiveDetail = '';
+  let lastReflected: Record<string, unknown> | null = null;
+  const extractField = (body: string, field: string): { present: boolean; value?: unknown } => {
+    try {
+      const j = JSON.parse(body) as unknown;
+      const walk = (v: unknown): { found: boolean; value?: unknown } => {
+        if (!v || typeof v !== 'object') return { found: false };
+        if (Array.isArray(v)) { for (const x of v) { const r = walk(x); if (r.found) return r; } return { found: false }; }
+        for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+          if (k.toLowerCase() === field.toLowerCase()) return { found: true, value: val };
+          if (val && typeof val === 'object') { const r = walk(val); if (r.found) return r; }
+        }
+        return { found: false };
+      };
+      const r = walk(j);
+      return { present: r.found, value: r.value };
+    } catch {
+      const m = body.match(new RegExp(`"${field.replace(/[^a-z0-9_]/gi, '')}"\\s*:\\s*("?[^",}]+"?)`, 'i'));
+      return { present: Boolean(m), value: m?.[1] };
+    }
+  };
+  const sameVal = (a: unknown, b: unknown): boolean => {
+    if (typeof a === 'object' || typeof b === 'object') return JSON.stringify(a) === JSON.stringify(b);
+    return String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
+  };
   for (const [field, value] of probeFields.slice(0, 14)) {
     const attackBody = { ...baselineBody, [field]: value };
-    let res = await send(ctx, { method, url, headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(attackBody), session, follow_redirects: false });
+    const res = await send(ctx, { method, url, headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(attackBody), session, follow_redirects: false });
     const attackText = res.body ?? '';
-    let readback: HttpToolResult | null = null;
-    if (readbackUrl && readbackUrl !== url) { try { readback = await send(ctx, { method: 'GET', url: readbackUrl, headers, session, follow_redirects: false }); } catch { readback = null; } }
-    const readbackText = readback?.body ?? '';
+    // The mutating response alone is NOT accepted as proof; always perform a follow-up read-back.
+    const readback = await send(ctx, { method: 'GET', url: readbackUrl, headers, session, follow_redirects: false });
+    const readbackText = readback.body ?? '';
     const accepted = [200, 201, 204].includes(res.status ?? 0);
-    const fieldReflected = new RegExp(`["']?${field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']?\\s*[:=]`, 'i').test(`${attackText} ${readbackText}`);
-    const valueReflected = typeof value === 'string' ? `${attackText} ${readbackText}`.includes(value) : (typeof value === 'boolean' ? new RegExp(`"${field}"\\s*:\\s*${value}`,'i').test(attackText) : attackText.includes(String(value)));
-    const changed = sha256(attackText) !== sha256(basePost.body ?? '') || (readbackText && !baseGetBody.includes(String(value)));
-    // Only candidate when server accepts and either reflects the privileged field/value or read-back shows changed privileged state.
-    if (accepted && fieldReflected && valueReflected && changed) {
+    const baselineField = extractField(baseGetBody, field);
+    const readbackField = extractField(readbackText, field);
+    const attackField = extractField(attackText, field);
+    const persisted = [200, 201].includes(readback.status ?? 0) && readbackField.present && sameVal(readbackField.value, value);
+    const changedFromBaseline = !baselineField.present || !sameVal(baselineField.value, readbackField.value);
+    const reflectedInResponse = attackField.present && sameVal(attackField.value, value);
+    if (accepted && persisted && changedFromBaseline) {
       observations.push({
-        status: 'candidate', vulnClass: 'mass_assignment', endpoint, method, parameter: field, confidence: readbackText.includes(String(value)) ? 'high' : 'medium',
-        summary: `Mass-assignment candidate: over-posted field "${field}" was accepted in a ${res.status} response${readbackText.includes(String(value)) ? ' and persisted in read-back' : ' and reflected in response'}; verify server-side authorization/domain effect.`,
-        details: { field, value, baselineBody, attackBody, baselineStatus: basePost.status, attackStatus: res.status, responseSnippet: truncText(attackText, 500), readbackStatus: readback?.status ?? null, readbackSnippet: truncText(readbackText, 500), baselineReadbackSnippet: truncText(baseGetBody, 300) },
-        evidenceTrafficIds: [...rawEvidence(basePost), ...rawEvidence(res), ...(readback ? rawEvidence(readback) : [])],
-        negativeControl: { baselineStatus: basePost.status, baselineBody: basePost.body ?? '', fieldPresentInBaseline: new RegExp(`"${field}"`,'i').test(baseGetBody + (basePost.body ?? '')) },
+        status: 'candidate', vulnClass: 'mass_assignment', endpoint, method, parameter: field, confidence: 'high',
+        summary: `Mass-assignment proven by persisted read-back: over-posted field "${field}"=${JSON.stringify(value)} was accepted by ${method} and returned by subsequent GET ${readbackUrl} (baseline readback ${baselineField.present ? `${field}=${JSON.stringify(baselineField.value)}` : 'did not contain the field'}).`,
+        details: { field, value, baselineBody, attackBody, baselineStatus: basePost.status, attackStatus: res.status, responseSnippet: truncText(attackText, 500), readbackStatus: readback.status, readbackField, baselineField, readbackSnippet: truncText(readbackText, 500), baselineReadbackSnippet: truncText(baseGetBody, 300), persisted: true, readbackTrafficId: readback.traffic_id ?? null },
+        evidenceTrafficIds: [...rawEvidence(baselineGet), ...rawEvidence(basePost), ...rawEvidence(res), ...rawEvidence(readback)],
+        negativeControl: { baselineStatus: basePost.status, baselineReadbackStatus: baselineGet.status, baselineField, readbackField },
       });
-      coverage.push({ endpoint, method, vulnClass: 'mass_assignment', identity: String(session ?? 'default'), status: 'candidate', result: `accepted-field:${field}`, notes: `parameter=${field}`, evidenceTrafficIds: rawEvidence(res) });
+      coverage.push({ endpoint, method, vulnClass: 'mass_assignment', identity: String(session ?? 'default'), status: 'candidate', result: `persisted-field:${field}`, notes: `parameter=${field}`, evidenceTrafficIds: rawEvidence(readback) });
       break;
+    }
+    if (accepted && reflectedInResponse && !persisted) {
+      inconclusiveDetail = `field "${field}" reflected in ${res.status} response but not confirmed in follow-up GET read-back (status ${readback.status}); response echo alone is not proof of persisted privilege change`;
+      lastReflected = { field, value, responseSnippet: truncText(attackText, 300), readbackStatus: readback.status, readbackSnippet: truncText(readbackText, 300), baselineReadbackSnippet: truncText(baseGetBody, 300) };
     }
   }
   if (!observations.length) {
-    observations.push({ status: 'negative', vulnClass: 'mass_assignment', endpoint, method, confidence: 'medium', summary: `No privileged over-posted field was reflected or persisted across ${probeFields.length} tested fields (baseline control HTTP ${basePost.status}).`, details: { testedFields: probeFields.map(([f]) => f), baselineStatus: basePost.status }, evidenceTrafficIds: [...rawEvidence(basePost), ...rawEvidence(baselineGet)], negativeControl: { baselineStatus: basePost.status } });
-    coverage.push({ endpoint, method, vulnClass: 'mass_assignment', identity: String(session ?? 'default'), status: 'negative', result: 'no-accepted-privileged-fields', evidenceTrafficIds: rawEvidence(basePost) });
+    if (inconclusiveDetail) {
+      observations.push({ status: 'inconclusive', vulnClass: 'mass_assignment', endpoint, method, confidence: 'low', summary: `Mass-assignment inconclusive: ${inconclusiveDetail}.`, details: { ...(lastReflected ?? {}), testedFields: probeFields.map(([f]) => f), baselineReadbackStatus: baselineGet.status, baselineReadbackSnippet: truncText(baseGetBody, 300) }, evidenceTrafficIds: [...rawEvidence(baselineGet), ...rawEvidence(basePost)], negativeControl: { baselineStatus: basePost.status, baselineReadbackStatus: baselineGet.status } });
+      coverage.push({ endpoint, method, vulnClass: 'mass_assignment', identity: String(session ?? 'default'), status: 'tested', result: 'response-echo-not-persisted', evidenceTrafficIds: rawEvidence(baselineGet) });
+    } else {
+      observations.push({ status: 'negative', vulnClass: 'mass_assignment', endpoint, method, confidence: 'medium', summary: `No privileged over-posted field was persisted across ${probeFields.length} tested field(s) (baseline read-back HTTP ${baselineGet.status}, mutation HTTP ${basePost.status}).`, details: { testedFields: probeFields.map(([f]) => f), baselineStatus: basePost.status, baselineReadbackStatus: baselineGet.status }, evidenceTrafficIds: [...rawEvidence(baselineGet), ...rawEvidence(basePost)], negativeControl: { baselineStatus: basePost.status, baselineReadbackStatus: baselineGet.status } });
+      coverage.push({ endpoint, method, vulnClass: 'mass_assignment', identity: String(session ?? 'default'), status: 'negative', result: 'no-persisted-privileged-fields', evidenceTrafficIds: rawEvidence(baselineGet) });
+    }
   }
   const cands = observations.filter((o) => o.status === 'candidate');
-  return { ok: true, action: 'mass_assignment', observations, coverage, data: { url, testedFields: probeFields.map(([f]) => f), candidates: cands.length, results: observations.map((o) => ({ status: o.status, parameter: o.parameter, confidence: o.confidence, summary: o.summary, evidenceTrafficIds: o.evidenceTrafficIds })) }, text: `Mass assignment probe on ${method} ${redactUrl(url)}: ${cands.length} candidate(s) across ${probeFields.length} field(s).` };
+  return { ok: true, action: 'mass_assignment', observations, coverage, data: { url, readbackUrl, testedFields: probeFields.map(([f]) => f), candidates: cands.length, results: observations.map((o) => ({ status: o.status, parameter: o.parameter, confidence: o.confidence, summary: o.summary, evidenceTrafficIds: o.evidenceTrafficIds })) }, text: `Mass assignment probe on ${method} ${redactUrl(url)} with read-back ${redactUrl(readbackUrl)}: ${cands.length} candidate(s) across ${probeFields.length} field(s).` };
 }
 
 async function idorScan(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
@@ -779,7 +829,7 @@ async function workflowRun(args: Record<string, unknown>, ctx: HttpToolContext):
     if (!expectationMet) {
       failedStep = true;
       if (step.expectation_failure_is_finding !== false) {
-        observations.push({ status: 'candidate', vulnClass: 'business_logic', endpoint: pathOf(url), method, confidence: 'medium', summary: `Workflow step "${name}" returned HTTP ${res.status}; expected ${expectedStatus?.join('/')}. Verify whether this is a security-relevant state transition or parameter tampering issue.`, details: { step: name, stepIndex: i + 1, expectedStatus, observed: sum, extracted, previousSteps: results.slice(0, -1) }, evidenceTrafficIds: rawEvidence(res) });
+        observations.push({ status: 'candidate', vulnClass: 'business_logic', endpoint: pathOf(url), method, confidence: 'medium', summary: `Workflow step "${name}" returned HTTP ${res.status}; expected ${expectedStatus?.join('/')}. Verify whether this is a security-relevant state transition or parameter tampering issue.`, details: { step: name, stepIndex: i + 1, expectedStatus, observed: sum, extracted, previousSteps: results.slice(0, -1) }, evidenceTrafficIds: results.map((r) => String(r.trafficId ?? '')).filter(Boolean) });
       }
     }
     if (step.stop_if_status !== undefined && Number(res.status) === Number(step.stop_if_status)) break;
@@ -859,6 +909,7 @@ async function ssrfProbe(url: string, args: Record<string, unknown>, ctx: HttpTo
   }
   const callbackUrl = listenPort ? `http://${listenHost}:${listenPort}/${c}` : `https://${c}.drift-oast.invalid/`;
   let res: HttpToolResult;
+  const ssrfBaseline = await send(ctx, mutateRequest(base, param, location, 'driftBaselineNotAUrl'));
   try {
     res = await send(ctx, mutateRequest(base, param, location, callbackUrl));
     if (listenPort) await new Promise((r) => setTimeout(r, 900));
@@ -871,12 +922,12 @@ async function ssrfProbe(url: string, args: Record<string, unknown>, ctx: HttpTo
     status: 'candidate', vulnClass: 'ssrf', endpoint: pathOf(url), method, parameter: param, confidence: 'high',
     summary: `SSRF confirmed: injected URL ${callbackUrl} caused the target to connect back to the DRIFT loopback listener (${hits.length} interaction(s)) — concrete server-side request forgery proof with a harmless callback.`,
     details: { callbackUrl, hits, attackStatus: sum.status, attackBytes: sum.bytes },
-    evidenceTrafficIds: rawEvidence(res),
-    negativeControl: { callbackHitWithoutInjection: false, callbackUrl },
+    evidenceTrafficIds: [...rawEvidence(ssrfBaseline), ...rawEvidence(res)],
+    negativeControl: { callbackHitWithoutInjection: false, callbackUrl, baselineStatus: ssrfBaseline.status, baselineTrafficId: ssrfBaseline.traffic_id },
   } : {
     status: 'negative', vulnClass: 'ssrf', endpoint: pathOf(url), method, parameter: param, confidence: 'low',
     summary: listenPort ? `No callback interaction observed on the DRIFT loopback listener after injecting ${callbackUrl}; in-band response was HTTP ${sum.status}. Blind SSRF via other protocols/out-of-band channels is not ruled out.` : 'Target is remote; loopback callback cannot reach this DRIFT instance. Provide callback_url (authorized OAST endpoint) for blind SSRF confirmation or test in-band response differences.',
-    details: { callbackUrl, hits, attackStatus: sum.status, attackBytes: sum.bytes, targetIsLocal }, evidenceTrafficIds: rawEvidence(res), negativeControl: { callbackHits: 0 },
+    details: { callbackUrl, hits, attackStatus: sum.status, attackBytes: sum.bytes, targetIsLocal }, evidenceTrafficIds: [...rawEvidence(ssrfBaseline), ...rawEvidence(res)], negativeControl: { callbackHits: 0, baselineStatus: ssrfBaseline.status },
   };
   return { ok: true, action: 'ssrf_probe', observations: [obs], coverage: [{ endpoint: pathOf(url), method, vulnClass: 'ssrf', status: hit ? 'candidate' : 'negative', result: hit ? 'callback-hit' : 'no-callback', notes: `parameter=${param}`, evidenceTrafficIds: rawEvidence(res) }], data: { callbackUrl, hits, attackSummary: sum }, text: hit ? `SSRF candidate: callback listener received ${hits.length} request(s) from target after injecting ${callbackUrl}.` : `SSRF probe for parameter "${param}": no loopback callback observed (HTTP ${sum.status}).` };
 }

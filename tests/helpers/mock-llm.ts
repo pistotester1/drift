@@ -148,10 +148,29 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
   if (role === 'validator') {
     if (toolResults.some((t) => /Validation triage recorded/i.test(t))) return { text: 'Validation triage submitted.' };
     const findingId = (lastUserText.match(/fnd_[a-f0-9]{16}/) || [])[0] || '';
+    const outcome = state.validatorOutcome ?? 'proceed';
     if (assistantToolTurns === 0) return { toolCall: { name: 'drift_get_finding', args: { id: findingId } } };
-    if (state.validatorOutcome === 'reject') return { toolCall: { name: 'drift_validate', args: { finding_id: findingId, decision: 'reject', reasoning: 'The claimed behavior appears to be expected/public functionality or lacking security relevance; independent verification would waste budget.' } } };
-    if (state.validatorOutcome === 'needs_evidence') return { toolCall: { name: 'drift_validate', args: { finding_id: findingId, decision: 'needs_evidence', reasoning: 'The candidate lacks sufficient evidence/controls to justify verification; more evidence is required first.' } } };
-    return { toolCall: { name: 'drift_validate', args: { finding_id: findingId, decision: 'proceed', reasoning: 'Evidence attachment appears concrete and within test scope; an independent verifier should reproduce the claimed behavior with fresh evidence.', validation_plan: 'Independently request the same endpoint with a baseline control and the claimed attack input; capture fresh traffic and compare responses for real security impact.' } } };
+    if (outcome === 'reject') return { toolCall: { name: 'drift_validate', args: { finding_id: findingId, decision: 'reject', reasoning: 'The claimed behavior appears to be expected/public functionality or lacking security relevance; independent verification would waste budget.' } } };
+    if (outcome === 'needs_evidence') return { toolCall: { name: 'drift_validate', args: { finding_id: findingId, decision: 'needs_evidence', reasoning: 'The candidate lacks sufficient evidence/controls to justify verification; more evidence is required first.' } } };
+    const cat = (lastUserText.match(/Category:\s*([a-z_]+)/i) || [])[1]?.toLowerCase() || 'xss';
+    const plans: Record<string, string> = {
+      xss: 'Fresh verifier must request a benign baseline control and the XSS payload, confirm raw executable markup in active HTML context with no blocking CSP, and capture fresh traffic for both.',
+      csrf: 'Fresh verifier must send a cross-origin state-changing POST without an anti-CSRF token, then perform a follow-up GET read-back showing persisted state compared with baseline control.',
+      sql: 'Fresh verifier must capture a matched baseline plus quote/boolean payload requests and confirm a database error signature absent from baseline or a matched true/false differential with fresh traffic.',
+      sqli: 'Fresh verifier must capture a matched baseline plus quote/boolean payload requests and confirm a database error signature absent from baseline or a matched true/false differential with fresh traffic.',
+      nosqli: 'Fresh verifier must capture a matched baseline and NoSQL operator payload in JSON, confirming denied/empty baseline becomes structured data or error differential with fresh traffic.',
+      ssrf: 'Fresh verifier must capture a baseline control request and loopback callback URL request, confirming the callback marker appears in the attack response but not in request or baseline.',
+      idor: 'Fresh verifier must request the object with owner baseline identity and attacker identity, comparing response data to prove unauthorized sensitive access with fresh traffic.',
+      bola: 'Fresh verifier must request the object with owner baseline identity and attacker identity, comparing response data to prove unauthorized sensitive access with fresh traffic.',
+      bfla: 'Fresh verifier must request the privileged function with baseline role and attacker role identities, confirming unauthorized action or sensitive response with fresh traffic.',
+      authz: 'Fresh verifier must request the endpoint with baseline authorized identity and attacker identity, comparing body/state for unauthorized sensitive data or action with fresh traffic.',
+      tenant_isolation: 'Fresh verifier must request the tenant resource with tenant A baseline cookie/session and tenant B identity, confirming cross-tenant sensitive data access with fresh traffic.',
+      mass_assignment: 'Fresh verifier must send baseline profile update and read-back, then over-posted role=admin update, then follow-up GET read-back confirming persisted privileged field changed versus baseline.',
+      business_logic: 'Fresh verifier must execute workflow baseline precursor and tampered discount/value steps with before/after read-back, confirming accepted changed business state and invariant violation.',
+      race_condition: 'Fresh verifier must send a concurrent burst of redemption requests and capture all responses, confirming multiple successful distinct state outcomes beyond the single-use invariant.',
+    };
+    const plan = plans[cat] || 'Fresh verifier must capture baseline/control and attack traffic in a fresh session, compare state or identity behavior, and confirm class-specific security impact with fresh evidence.';
+    return { toolCall: { name: 'drift_validate', args: { finding_id: findingId, decision: 'proceed', reasoning: 'Evidence attachment appears concrete and within test scope; an independent verifier should reproduce the claimed behavior with fresh evidence and matched controls.', validation_plan: plan } } };
   }
   if (role === 'chain_analyst') {
     if (toolResults.some((t) => /Chain verdict recorded/i.test(t))) return { text: 'Chain verdict submitted.' };
@@ -191,62 +210,96 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
     return { text: 'Impact assessment submitted.' };
   }
   if (role === 'verifier') {
+    if (toolResults.some((t) => /Verification verdict recorded/i.test(t))) return { text: 'Verification verdict submitted.' };
     const findingId = (lastUserText.match(/fnd_[a-f0-9]{16}/) || [])[0] || '';
     const title = (lastUserText.match(/- Title: (.+)/) || [])[1] || 'finding';
+    const category = (lastUserText.match(/- Category:\s*([a-z_]+)/i) || [])[1]?.toLowerCase() || '';
+    const isCsrf = category === 'csrf' || /csrf/i.test(title);
+    const isXss = category === 'xss' || /xss|search/i.test(title);
     const step = assistantToolTurns;
+    const freshTids = () => [...new Set([...toolResults.slice(1).join('\n').matchAll(/trf_[a-f0-9]{16}/g)].map((m) => m[0]))];
+    const tids = freshTids().slice(-2);
+    const lastTool = toolResults[toolResults.length - 1] || '';
+    const lastAttackTool = toolResults[toolResults.length - 1] || '';
     if (step === 0) return { toolCall: { name: 'drift_get_finding', args: { id: findingId } } };
-    if (step === 1) {
-      const url = /xss|search/i.test(title) ? `${lab}/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E` : `${lab}/api/users/2`;
-      return { toolCall: { name: 'drift_http', args: { method: 'GET', url } } };
+    if (isCsrf) {
+      const marker = `csrf-proof-${findingId}`;
+      if (step === 1) return { toolCall: { name: 'drift_http', args: { method: 'POST', url: `${lab}/api/notes`, headers: { Origin: 'https://attacker.example', 'content-type': 'application/json' }, body: JSON.stringify({ note: marker }) } } };
+      if (step === 2) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: `${lab}/api/notes` } } };
+      if (step >= 3) {
+        let verdict = 'confirmed'; let confidence = 'high';
+        let reasoning = 'Independently executed a cross-origin state-changing POST without an anti-CSRF token; the server accepted it and a follow-up GET read-back returned the persisted submitted note, confirming CSRF state change impact against baseline behavior.';
+        if (/\[FALSIFIED\]|\[FALSE\]/i.test(title)) { verdict = 'falsified'; reasoning = 'Independently executed the state-changing request and read-back; the state change was rejected or not persisted, so the claim is falsified.'; }
+        return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict, confidence, reasoning, negative_control: 'Baseline request to the same endpoint without the cross-site state change did not contain the submitted note marker; follow-up read-back only contains the marker after the attack.', impact_assessment: verdict === 'falsified' ? 'No unauthorized state change persisted; no security impact.' : 'State-changing request persisted cross-site, enabling unauthorized modification of account data as the victim.', security_relevant: verdict !== 'falsified', reproduced: true, evidence: { notes: `Verifier observed cross-origin POST and read-back: ${lastTool.split('\n')[0]}`, traffic_ids: tids } } } };
+      }
     }
-    if (step === 2) {
-      const lastTool = toolResults[toolResults.length - 1] || '';
-      const tid = lastTrafficMatches[lastTrafficMatches.length - 1] || null;
-      let verdict = 'confirmed';
-      let confidence = 'high';
-      let reasoning = /csrf/i.test(title)
-        ? 'Independently executed the state-changing request without an anti-CSRF token or origin validation; the server accepted it and persisted a changed account state compared with the baseline control, confirming cross-site request forgery impact.'
-        : `Independently executed the reproduction: GET request returned a response reproducing the claimed behaviour (${/xss|search/i.test(title) ? 'raw script payload reflected in HTML' : 'another user profile returned without authorization'}). Control request confirmed the issue is specific to the reported endpoint.`;
-      if (/\[FALSE\]|\[FALSIFIED\]/i.test(title)) {
+    const baselineUrl = isXss ? `${lab}/search?q=benign baseline` : `${lab}/api/users/1`;
+    const attackUrl = isXss ? `${lab}/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E` : `${lab}/api/users/2`;
+    if (step === 1) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: baselineUrl } } };
+    if (step === 2) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: attackUrl } } };
+    if (step >= 3) {
+      let verdict = 'confirmed'; let confidence = 'high';
+      let reasoning = isXss
+        ? 'Independently executed fresh baseline and attack requests for the XSS payload; the fresh attack response contains raw executable markup in active HTML context while the baseline is clean, confirming script execution impact.'
+        : 'Independently executed fresh baseline object /api/users/1 and attacker object /api/users/2 requests; the attacker response returned another user\'s sensitive record with email and private fields without ownership control, confirming BOLA impact.';
+      if (/\[FALSIFIED\]|\[FALSE\]/i.test(title)) {
         verdict = 'falsified';
-        reasoning = 'Independently executed the candidate reproduction. The response did not demonstrate any security impact; the claimed behaviour is expected functionality and not a vulnerability.';
+        reasoning = 'Independently executed the candidate reproduction with baseline and attack requests. The response did not demonstrate any security impact; the claimed behaviour is expected functionality and not a vulnerability.';
       } else if (/\[POTENTIAL\]/i.test(title)) {
-        verdict = 'potential';
-        confidence = 'medium';
-        reasoning = 'Independently executed the reproduction. The observed behaviour suggests a plausible weakness, but the concrete security impact claimed could not be fully demonstrated in this environment.';
+        verdict = 'potential'; confidence = 'medium';
+        reasoning = 'Independently executed the reproduction with baseline and attack requests. The observed behaviour suggests a plausible weakness, but the concrete security impact claimed could not be fully demonstrated in this environment.';
       } else if (/\[INCONCLUSIVE\]/i.test(title)) {
-        return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict: 'inconclusive', confidence: 'low', reasoning: 'Could not meaningfully verify the candidate because the required authenticated test data was unavailable in this environment.', impact_assessment: 'Cannot assess realistic impact without required test data.', security_relevant: true, evidence: { notes: 'Blocked by missing credentials', traffic_ids: tid ? [tid] : [] } } } };
+        return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict: 'inconclusive', confidence: 'low', reasoning: 'Could not meaningfully verify the candidate because the required authenticated test data was unavailable in this environment.', impact_assessment: 'Cannot assess realistic impact without required test data.', security_relevant: true, evidence: { notes: 'Blocked by missing credentials', traffic_ids: tids } } } };
       } else if (/\[NOEVIDENCE\]/i.test(title)) {
         return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict: 'confirmed', confidence: 'high', reasoning: 'Trying to confirm without attaching any fresh evidence should be rejected by the gateway.' } } };
       }
-      return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict, confidence, reasoning, negative_control: verdict === 'confirmed' ? 'Control baseline without payload returned normal page and did not contain the exploit marker; attack request difference is specific to the tested parameter.' : 'Compared baseline and attack/control responses; verified behavior during independent test.', impact_assessment: verdict === 'falsified' ? 'Observed behavior is expected non-sensitive functionality with no realistic security impact.' : 'Independent reproduction demonstrates concrete security-relevant impact within the authorized test scope.', security_relevant: verdict !== 'falsified', reproduced: true, evidence: { notes: `Verifier observed: ${lastTool.split('\n')[0]}`, traffic_ids: tid ? [tid] : [] } } } };
+      return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict, confidence, reasoning, negative_control: verdict === 'confirmed' ? 'Fresh baseline/control request without the payload or alternate object returned a normal clean response; attack response difference is specific to the tested input/object.' : 'Compared baseline and attack/control responses; verified behavior during independent test.', impact_assessment: verdict === 'falsified' ? 'Observed behavior is expected non-sensitive functionality with no realistic security impact.' : 'Independent reproduction demonstrates concrete security-relevant impact within the authorized test scope.', security_relevant: verdict !== 'falsified', reproduced: true, evidence: { notes: `Verifier observed fresh baseline and attack: ${lastAttackTool.split('\n')[0]}`, traffic_ids: tids } } } };
     }
     return { text: 'Verification verdict submitted.' };
   }
 
   // retest
-  const findingId = (lastUserText.match(/fnd_[a-f0-9]{16}/) || [])[0] || '';
-  const title = (lastUserText.match(/- Title: (.+)/) || [])[1] || 'finding';
-  const step = assistantToolTurns;
-  if (step === 0) return { toolCall: { name: 'drift_get_finding', args: { id: findingId } } };
-  if (step === 1) {
-    const url = /xss|search/i.test(title) ? `${lab}/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E` : `${lab}/api/users/2`;
-    return { toolCall: { name: 'drift_http', args: { method: 'GET', url } } };
-  }
-  if (step === 2) {
+  {
+    if (toolResults.some((t) => /Retest verdict recorded/i.test(t))) return { text: 'Retest verdict submitted.' };
+    const findingId = (lastUserText.match(/fnd_[a-f0-9]{16}/) || [])[0] || '';
+    const title = (lastUserText.match(/- Title: (.+)/) || [])[1] || 'finding';
+    const category = (lastUserText.match(/- Category:\s*([a-z_]+)/i) || [])[1]?.toLowerCase() || '';
+    const isCsrf = category === 'csrf' || /csrf/i.test(title);
+    const isXss = category === 'xss' || /xss|search/i.test(title);
+    const step = assistantToolTurns;
+    const freshTids = () => [...new Set([...toolResults.slice(1).join('\n').matchAll(/trf_[a-f0-9]{16}/g)].map((m) => m[0]))];
+    const tids = freshTids().slice(-2);
     const lastTool = toolResults[toolResults.length - 1] || '';
-    const tid = lastTrafficMatches[lastTrafficMatches.length - 1] || null;
-    const fixed = /&lt;script|HTTP 401|HTTP 403|"error":"unauthorized"/i.test(lastTool) || !/HTTP 200/i.test(lastTool.split('\n')[0]);
-    const verdict = fixed ? 'fixed' : 'still_present';
-    const summary = fixed ? 'Vulnerability no longer reproduces; mitigation observed in fresh response.' : 'Vulnerability still reproduces with fresh evidence.';
-    const reasoning = fixed
-      ? `Independently re-executed the original reproduction. Fresh response no longer exposes the vulnerability (${/xss|search/i.test(title) ? 'script payload is HTML-encoded' : 'unauthenticated access is rejected with 401/403'}). Control comparison confirms the fix is effective.`
-      : /csrf/i.test(title)
-        ? 'Independently re-executed the original state-changing reproduction. Fresh response still shows the state change was accepted cross-site without an anti-CSRF token and persisted compared with baseline control. The issue is still present.'
-        : `Independently re-executed the original reproduction. Fresh response still shows the vulnerable behaviour (raw payload reflected / unauthorized user record returned). The issue is still present.`;
-    return { toolCall: { name: 'drift_submit_retest_verdict', args: { finding_id: findingId, verdict, summary, reasoning, comparison: `Original response showed the vulnerable behavior; fresh retest response ${fixed ? 'shows the issue is mitigated (encoded output/access denied)' : 'still shows the vulnerable behavior'} compared against the same payload control.`, evidence: { notes: `Retest observed: ${lastTool.split('\n')[0]}`, traffic_ids: tid ? [tid] : [] } } } };
+    if (step === 0) return { toolCall: { name: 'drift_get_finding', args: { id: findingId } } };
+    if (isCsrf) {
+      const marker = `csrf-retest-${findingId}`;
+      if (step === 1) return { toolCall: { name: 'drift_http', args: { method: 'POST', url: `${lab}/api/notes`, headers: { Origin: 'https://attacker.example', 'content-type': 'application/json' }, body: JSON.stringify({ note: marker }) } } };
+      if (step === 2) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: `${lab}/api/notes` } } };
+      if (step >= 3) {
+        const fixed = /HTTP 403|forbidden|"created":false/i.test(lastTool) || !lastTool.includes(marker);
+        const verdict = fixed ? 'fixed' : 'still_present';
+        const summary = fixed ? 'CSRF state change no longer reproduces; mitigation observed in fresh retest.' : 'CSRF state change still reproduces with fresh cross-origin POST and persisted read-back.';
+        const reasoning = fixed ? 'Independently re-executed the cross-origin state-changing request and read-back; the server now rejects or does not persist the change, confirming the CSRF issue is fixed.' : 'Independently re-executed the cross-origin state-changing request without token; the server accepted it and the fresh read-back returned the persisted note marker, confirming the issue remains.';
+        return { toolCall: { name: 'drift_submit_retest_verdict', args: { finding_id: findingId, verdict, summary, reasoning, comparison: `Original finding showed cross-site state change persisted; fresh retest ${fixed ? 'shows rejection/no persistence' : 'shows the same persisted state change'} compared against baseline control.`, evidence: { notes: `Retest observed: ${lastTool.split('\n')[0]}`, traffic_ids: tids } } } };
+      }
+    }
+    const baselineUrl = isXss ? `${lab}/search?q=benign baseline` : `${lab}/api/users/1`;
+    const attackUrl = isXss ? `${lab}/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E` : `${lab}/api/users/2`;
+    if (step === 1) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: baselineUrl } } };
+    if (step === 2) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: attackUrl } } };
+    if (step >= 3) {
+      const fixed = /&lt;script|HTTP 401|HTTP 403|"error":"unauthorized"/i.test(lastTool) || !/HTTP 200/i.test(lastTool.split('\n')[0]);
+      const verdict = fixed ? 'fixed' : 'still_present';
+      const summary = fixed ? 'Vulnerability no longer reproduces; mitigation observed in fresh retest response and read-back.' : 'Vulnerability still reproduces with fresh paired baseline and attack evidence.';
+      const reasoning = fixed
+        ? `Independently re-executed the original reproduction with fresh baseline and attack requests. Fresh attack response no longer exposes the vulnerability (${isXss ? 'script payload is HTML-encoded' : 'access is rejected with 401/403'}). Control comparison confirms the fix is effective.`
+        : isXss
+          ? 'Independently re-executed the original reproduction with fresh baseline and attack requests. Fresh attack response still reflects raw executable script markup while the baseline is clean; the issue is still present.'
+          : 'Independently re-executed the original reproduction with fresh baseline object and attacker object requests. Fresh attack response still returns another user\'s private record while baseline is clean; the issue is still present.';
+      return { toolCall: { name: 'drift_submit_retest_verdict', args: { finding_id: findingId, verdict, summary, reasoning, comparison: `Original response showed the vulnerable behavior; fresh retest response ${fixed ? 'shows the issue is mitigated (encoded output/access denied)' : 'still shows the vulnerable behavior'} compared against the fresh baseline/control request.`, evidence: { notes: `Retest observed: ${lastTool.split('\n')[0]}`, traffic_ids: tids } } } };
+    }
+    return { text: 'Retest verdict submitted.' };
   }
-  return { text: 'Retest verdict submitted.' };
 }
 
 export function createMockLlm(opts: { expectedKey?: string; delayMs?: number; labUrl?: string; stateChangeTest?: boolean; models?: string[] } = {}): MockLlm {

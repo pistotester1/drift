@@ -3,7 +3,7 @@ import https from 'node:https';
 import net from 'node:net';
 import zlib from 'node:zlib';
 import { URL } from 'node:url';
-import { redactHeaders, redactUrl, sha256 } from '../crypto.js';
+import { redactHeaders, redactRequestHeaders, redactUrl, sha256 } from '../crypto.js';
 import type { ScopeEngine } from '../scope.js';
 import type { TrafficRepo } from '../repositories/traffic.js';
 import type { HttpTraffic } from '../../shared/types.js';
@@ -348,7 +348,7 @@ export async function executeHttpTool(params: HttpToolParams, ctx: HttpToolConte
       role: ctx.role,
       method: currentMethod,
       url: redactUrl(input.url),
-      requestHeaders: redactHeaders(input.reqHeaders),
+      requestHeaders: redactRequestHeaders(input.reqHeaders),
       requestBody: input.reqBody,
       status: input.status,
       responseHeaders: redactHeaders(input.respHeaders),

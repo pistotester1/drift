@@ -1186,7 +1186,7 @@ export class Orchestrator {
     const tokenHash = hashToken(token);
     let agentSessionId: string | undefined;
     const sessionPurpose = opts.purpose ?? (opts.chain ? `chain:${opts.chain.id}` : opts.impact ? `impact:${opts.impact.id}` : isAutoRetest ? 'promotion_retest' : role === 'verifier' ? 'verification' : role === 'retest' ? 'operator_retest' : String(role));
-    const assignedFindingId = ['verifier', 'retest'].includes(String(role)) ? finding?.id ?? null : ['impact_escalation'].includes(String(role)) ? finding?.id ?? null : null;
+    const assignedFindingId = ['verifier', 'retest', 'validator', 'impact_escalation'].includes(String(role)) ? finding?.id ?? null : null;
     if (isAuxiliary) {
       agentSessionId = this.deps.tasks.createAgentSession(taskId, 'specialist', tokenHash, auxiliary!.name, { runId: runDbId, findingId: null, purpose: `specialist:${auxiliary!.name}`, promptVersion: composed.version });
     } else if (stageRole || isAutoRetest) {

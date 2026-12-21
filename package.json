@@ -1,6 +1,6 @@
 {
   "name": "drift-security",
-  "version": "5.0.0",
+  "version": "0.1.0",
   "description": "DRIFT v5 \u2014 unified autonomous security research platform: continuous hybrid planner, evidence-verified agents, advanced chains/impact, intelligent Chat-to-Hunt and benchmarked security intelligence",
   "type": "module",
   "bin": {

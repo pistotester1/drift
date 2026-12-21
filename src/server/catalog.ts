@@ -22,7 +22,7 @@ export const TOOL_CATALOG: ToolInfo[] = [
   { name: 'drift_http', label: 'HTTP gateway', category: 'Web', risk: 'network', description: 'Send an in-scope HTTP(S) request; captures redacted traffic; named cookie jars; state-changing methods need approval.', roles: ALL },
   { name: 'drift_browser', label: 'Headless browser', category: 'Browser', risk: 'network', description: 'Scope-filtered Chromium: navigate, snapshot, fill, click, press, JS evaluation, screenshots/artifacts, cookies, storage, headers.', roles: ALL },
   { name: 'drift_recon', label: 'Recon & probes', category: 'Recon', risk: 'network', description: 'dns, tls, ports, subdomains, fingerprint, robots, security_headers, cors, methods, sensitive_paths, crawl, js_analysis (AST), openapi, graphql, jwt_analyze, content_discovery, parameters, auth_surface, api_inventory, playbook.', roles: ALL },
-  { name: 'drift_test', label: 'Controlled vulnerability tests', category: 'Hunting', risk: 'network', description: 'Differential, XSS, SQLi/NoSQLi, SSTI, command injection, path traversal, open redirect, CORS, host header, cache, HPP, prototype pollution, SSRF callback, authz matrix, workflow and race tests with baseline controls.', roles: ALL },
+  { name: 'drift_test', label: 'Controlled vulnerability tests', category: 'Hunting', risk: 'network', description: 'Differential, XSS, SQLi/NoSQLi, SSTI, command injection, path traversal, open redirect, CORS, host header, cache, HPP, prototype pollution, SSRF callback, authz matrix, IDOR scan, session/tenant comparison, mass assignment with persisted read-back, workflow and race tests with baseline controls.', roles: ALL },
   { name: 'drift_coverage', label: 'Coverage ledger', category: 'Orchestration', risk: 'internal', description: 'Inspect/record testing coverage per endpoint/method/vuln class/identity and identify gaps before finishing.', roles: ALL },
   { name: 'drift_tool', label: 'External tool adapters', category: 'Hunting', risk: 'network', description: 'Run confined external tool adapters (nuclei, httpx, subfinder, katana, naabu, dnsx, ffuf, semgrep, zap) through scope-enforced fixed argv, isolated workspaces and structured parsing.', roles: ALL },
   { name: 'drift_traffic', label: 'Traffic inspector', category: 'Evidence', risk: 'read', description: 'List or fetch captured HTTP traffic for this task.', roles: ALL },
@@ -38,8 +38,8 @@ export const TOOL_CATALOG: ToolInfo[] = [
   { name: 'drift_memory', label: 'Project knowledge', category: 'Memory', risk: 'internal', description: 'Search/remember durable project knowledge (technologies, endpoints, auth model, behavior, dead ends, findings). Read/search only for verifier and retest roles.', roles: ALL },
   { name: 'drift_plan', label: 'Plan & coverage', category: 'Orchestration', risk: 'internal', description: 'Maintain the engagement plan/checklist and coverage status. Read-only for verifier and retest roles.', roles: ['assessment', 'specialist', 'verifier', 'retest'] },
   { name: 'drift_assets', label: 'Attack surface assets', category: 'Recon', risk: 'read', description: 'Query assets automatically discovered for this project (domains, IPs, endpoints, services, technologies, parameters).', roles: ALL },
-  { name: 'drift_skill', label: 'Security playbooks', category: 'Knowledge', risk: 'read', description: 'List, recommend or load built-in security methodology playbooks (26 structured playbooks, multi-load and role/recon-aware recommendations).', roles: ALL },
-  { name: 'drift_planner', label: 'Exploration graph & planning', category: 'Orchestration', risk: 'internal', description: 'Maintain persistent exploration hypotheses/edges, inspect prioritized frontier, seed from coverage gaps/assets and record hypothesis status to avoid duplicate work.', roles: ['assessment', 'specialist', 'planner', 'review'] },
+  { name: 'drift_skill', label: 'Security playbooks', category: 'Knowledge', risk: 'read', description: 'List, recommend or load built-in security methodology playbooks (38 structured playbooks, token-budgeted full content, multi-load, cross-domain bundles, load ledger and role/target-aware recommendations).', roles: ALL },
+  { name: 'drift_planner', label: 'Exploration graph & planning', category: 'Orchestration', risk: 'internal', description: 'Maintain persistent goals/hypotheses/intents, inspect prioritized frontier with rationale, claim/heartbeat/complete/fail leased work, trigger planning cycles, seed from coverage gaps/assets and record hypothesis status to avoid duplicate work.', roles: ['assessment', 'specialist', 'planner', 'validator', 'chain_analyst', 'impact_escalation', 'reporter'] },
   { name: 'drift_collab', label: 'Agent collaboration', category: 'Multi-agent', risk: 'internal', description: 'Share concise observations, handoffs, requests and warnings across lead, planner and specialist sessions.', roles: ALL },
   { name: 'drift_chain', label: 'Chain analysis', category: 'Verification', risk: 'read', description: 'Inspect proposed vulnerability chains, component findings, prerequisites, sequence steps and finding relationship graph. Proposals exist only from independently verified promoted findings.', roles: ['assessment', 'specialist', 'verifier', 'retest', 'planner', 'chain_analyst', 'impact_escalation', 'reporter'] },
   { name: 'drift_submit_chain', label: 'Chain verification verdict', category: 'Verification', risk: 'internal', description: 'Chain-analyst-only independent verdict: verified (fresh evidence + combined impact) / rejected / inconclusive. Never fabricates chains or impact.', roles: ['chain_analyst'] },
@@ -334,9 +334,13 @@ export interface ExternalToolInfo {
 const EXTERNAL_TOOLS: Array<{ name: string; description: string; args: string[] }> = [
   { name: 'nmap', description: 'Network/port scanner (DRIFT uses built-in scope-filtered TCP connect scan primarily)', args: ['--version'] },
   { name: 'nuclei', description: 'Template-based scanner — available to agents only via the confined nuclei adapter', args: ['-version'] },
-  { name: 'subfinder', description: 'Passive subdomain discovery (DRIFT uses scope-filtered DNS enum)', args: ['-version'] },
-  { name: 'httpx', description: 'HTTP probing toolkit — confined adapter or built-in reachable via drift_tool', args: ['-version'] },
-  { name: 'ffuf', description: 'Content/parameter fuzzer — confined adapter available via drift_tool', args: ['-V'] },
+  { name: 'subfinder', description: 'Passive subdomain discovery — confined adapter; requires explicit passive-OSINT opt-in', args: ['-version'] },
+  { name: 'httpx', description: 'HTTP probing toolkit — confined adapter via drift_tool', args: ['-version'] },
+  { name: 'ffuf', description: 'Content/parameter fuzzer — confined adapter via drift_tool', args: ['-V'] },
+  { name: 'katana', description: 'JS-aware crawler — confined adapter via drift_tool', args: ['-version'] },
+  { name: 'naabu', description: 'Port scanner — confined adapter via drift_tool', args: ['-version'] },
+  { name: 'dnsx', description: 'DNS toolkit — confined adapter via drift_tool', args: ['-version'] },
+  { name: 'semgrep', description: 'Local source SAST (OSS, local rules only) — confined adapter via drift_tool', args: ['--version'] },
   { name: 'sqlmap', description: 'SQL injection tool', args: ['--version'] },
   { name: 'curl', description: 'Command-line HTTP client', args: ['--version'] },
   { name: 'openssl', description: 'TLS/crypto toolkit', args: ['version'] },
@@ -346,19 +350,18 @@ const EXTERNAL_TOOLS: Array<{ name: string; description: string; args: string[] 
 let externalCache: { at: number; tools: ExternalToolInfo[] } | null = null;
 
 /** Detect optional external binaries for the Tool Management screen. DRIFT agents never execute these directly. */
-export function detectExternalTools(_force = false): ExternalToolInfo[] {
-  if (externalCache && Date.now() - externalCache.at < 60000) return externalCache.tools;
-  // Path/availability detection only — never executes binaries during health/catalog refresh.
+export function detectExternalTools(force = false): ExternalToolInfo[] {
+  if (!force && externalCache && Date.now() - externalCache.at < 60000) return externalCache.tools;
+  // Availability detection only — never executes binaries during health/catalog refresh.
   const pathDirs = String(process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
   const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  const isExec = (p: string): boolean => { try { const st = fs.statSync(p); return st.isFile() && (process.platform === 'win32' || (st.mode & 0o111) !== 0); } catch { return false; } };
   const find = (name: string): string => {
-    for (const dir of pathDirs) for (const e of exts) {
-      const p = path.join(dir, name + e);
-      try {
-        const st = fs.statSync(p);
-        if (st.isFile() && (process.platform === 'win32' || (st.mode & 0o111) !== 0)) return p;
-      } catch { /* keep looking */ }
-    }
+    // Honor the same operator configuration the adapters use: DRIFT_TOOL_<NAME>_PATH and DRIFT_TOOLS_DIR, then PATH.
+    const key = `DRIFT_TOOL_${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_PATH`;
+    if (process.env[key] && isExec(process.env[key]!)) return process.env[key]!;
+    if (process.env.DRIFT_TOOLS_DIR) for (const e of exts) { const p = path.join(process.env.DRIFT_TOOLS_DIR, name + e); if (isExec(p)) return p; }
+    for (const dir of pathDirs) for (const e of exts) { const p = path.join(dir, name + e); if (isExec(p)) return p; }
     return '';
   };
   const tools: ExternalToolInfo[] = EXTERNAL_TOOLS.map((t) => {

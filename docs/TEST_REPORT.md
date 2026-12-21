@@ -1,6 +1,17 @@
-# DRIFT v5.0.0 — Test Report
+# DRIFT Test Report — current pre-1.0 line (0.1.0 Milestone A) with historical v5.0.0 record
 
-Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed.
+
+> **Versioning note:** product version transitions to **0.1.0** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema remains **5**. The v5.0.0 section below is retained as historical baseline test evidence; current 0.1.0 Milestone A results are recorded in the 0.1.0 section at the top of `docs/CHANGELOG.md` and updated below after the final run. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+
+## 0.1.0 Milestone A — evidence/lifecycle hardening
+
+- Typecheck + build: PASS.
+- Added `tests/evidence-hardening.test.ts` (7 tests) proving rejection of reasoning-only SSRF/SQLi/authz/business-logic/CSRF/mass-assignment claims, encoded/inert/CSP-blocked XSS, response-echo-only mass assignment, status-only/single-request authorization, and requirement for actual artifact file byte hashing, provenance session/run ownership, freshness, non-reuse, class-specific validator plans and demonstrated-impact evidence.
+- Updated mock validators/verifiers/retesters to capture paired fresh baseline/attack evidence (and persisted CSRF read-back); updated benchmark/lifecycle fixtures to satisfy strengthened deterministic gates honestly.
+- Full Linux suite (`npm test` after `npm run typecheck`): **99 tests · 97 passed · 0 failed · 2 skipped** (default skips: `tokenrouter-live` missing API key at that moment, `windows-wine` env-gated). Typecheck PASS. No test assertions were weakened or skipped to hide failures; dashboard E2E 3 flows passed in the suite.
+
+## Historical v5.0.0 summary (as delivered at commit 30a9e87)
 
 ## Summary
 

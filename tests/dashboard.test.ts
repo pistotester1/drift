@@ -295,7 +295,7 @@ test('dashboard v2: attack surface, knowledge CRUD, agent fleet, tools & playboo
   await page.locator('.health-hero').waitFor({ timeout: 8000 });
   await page.locator('.health-check', { hasText: 'SQLite database integrity' }).locator('.badge', { hasText: 'Ok' }).waitFor({ timeout: 8000 });
   assert.ok((await page.locator('.health-checks .health-check').count()) >= 6);
-  assert.ok((await page.locator('.page').innerText()).includes('DRIFT v5.0.0'));
+  assert.ok((await page.locator('.page').innerText()).includes('DRIFT v0.1.0'));
   await page.getByRole('button', { name: 'Run checks' }).click();
   await page.locator('.health-hero').waitFor();
   await shot('20-system-health');
@@ -576,13 +576,13 @@ test('dashboard v4: chat workspace (policy ask -> manual auth -> live engagement
   await page.locator('.modal .modal-close').click();
   await page.locator('.modal').waitFor({ state: 'detached' });
 
-  // 8. Benchmarks page: latest v4 artifact shows separated datasets, limitations and scenario table.
+  // 8. Benchmarks page: newest artifact shows separated datasets, limitations and scenario table.
   await page.locator('.nav-link', { hasText: 'Benchmarks' }).click();
   await page.locator('.page-title', { hasText: 'Benchmark results' }).waitFor({ timeout: 10000 });
-  await page.locator('.badge', { hasText: 'BENCHMARK_V4.json' }).waitFor({ timeout: 10000 });
+  await page.locator('.badge', { hasText: 'BENCHMARK_V5.json' }).waitFor({ timeout: 10000 });
   const benchText = (await page.locator('.page').innerText()).toLowerCase();
-  assert.ok(benchText.includes('deterministic hunting engine'));
-  assert.ok(benchText.includes('full v4 lifecycle'));
+  assert.ok(benchText.includes('v5 development'));
+  assert.ok(benchText.includes('blind held-out'));
   assert.ok(benchText.includes('scripted mock-llm end-to-end pipeline'));
   assert.ok(benchText.includes('live llm end-to-end benchmark'));
   assert.ok(benchText.includes('not executed'));

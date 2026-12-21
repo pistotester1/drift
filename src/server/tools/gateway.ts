@@ -29,6 +29,7 @@ import { BrowserManager } from './browser.js';
 import { executeHttpTool, isStateChangingHttp, type HttpToolContext } from './http.js';
 import { reconAction, runPlaybook, ScopeViolation } from './recon.js';
 import { runHuntingAction } from '../hunting/engine.js';
+import { validateValidationPlan } from '../services/evidence-analysis.js';
 import type { ResourceGovernor } from '../services/governor.js';
 import type { CoverageRepo } from '../repositories/coverage.js';
 import { ResourceLimitError } from '../services/governor.js';
@@ -1584,7 +1585,7 @@ export class ToolGateway {
       return { ok: true, text: clipJson({ assessment: item, finding: finding ? { id: finding.id, title: finding.title, category: finding.category, severity: finding.severity, endpoint: finding.endpoint, impact: finding.impact } : null }, 30000), data: { assessment: item, finding } };
     }
     if (action === 'apply_upgrade' || action === 'apply_demonstrated_upgrade') {
-      if (!['assessment', 'planner', 'impact_escalation'].includes(role)) return { ok: false, text: 'ERROR: role cannot apply impact severity upgrades.' };
+      if (!['impact_escalation'].includes(role)) return { ok: false, text: 'ERROR: only the independent impact_escalation role can apply demonstrated impact severity upgrades; operators use the REST endpoint.' };
       if (!this.deps.impactEngine) return { ok: false, text: 'ERROR: impact engine unavailable.' };
       const findingId = String(args.finding_id ?? args.findingId ?? '');
       const resolvedF = this.resolveTaskFinding(task, findingId);
@@ -1637,12 +1638,17 @@ export class ToolGateway {
     const id = String(args.finding_id ?? args.findingId ?? args.id ?? '');
     const finding = this.resolveTaskFinding(task, id);
     if (!finding) return { ok: false, text: `ERROR: finding ${id} not found for this task.` };
+    if (session.findingId && session.findingId !== finding.id) return { ok: false, text: `ERROR: this validator session is assigned to finding ${session.findingId}, not ${finding.id}.` };
+    if (finding.triageDecision) return { ok: false, text: `ERROR: finding ${finding.id} already has a single-shot validator triage decision "${finding.triageDecision}"; triage decisions cannot be overwritten.` };
     const decision = String(args.decision ?? '').toLowerCase();
     if (!['proceed', 'reject', 'needs_evidence'].includes(decision)) return { ok: false, text: 'ERROR: decision must be proceed, reject or needs_evidence.' };
     const reasoning = String(args.reasoning ?? '').trim();
     if (reasoning.length < 15) return { ok: false, text: 'ERROR: reasoning must explain the triage decision (>=15 chars).' };
     const validationPlan = String(args.validation_plan ?? args.validationPlan ?? '').trim();
-    if (decision === 'proceed' && validationPlan.length < 15) return { ok: false, text: 'ERROR: proceed requires a concrete validation_plan for the independent verifier (>=15 chars).' };
+    if (decision === 'proceed') {
+      const planCheck = validateValidationPlan(finding.category, validationPlan);
+      if (!planCheck.ok) return { ok: false, text: `ERROR: ${planCheck.error}` };
+    }
     const triage = { decision, reasoning: reasoning.slice(0, 3000), validationPlan: validationPlan.slice(0, 4000), checks: args.checks ?? [], actor: 'validator', sessionId: session.id, at: nowIso() };
     this.deps.findings.update(finding.id, { triageDecision: decision as Finding['triageDecision'], triagePlan: validationPlan.slice(0, 4000), triage });
     this.deps.lifecycleEvents?.add({ findingId: finding.id, taskId: task.id, stage: 'validator_triage', decision, details: { reasoning: reasoning.slice(0, 1000), validationPlan: validationPlan.slice(0, 2000), checks: args.checks ?? [], sessionId: session.id }, actor: 'validator' });
@@ -1687,9 +1693,10 @@ export class ToolGateway {
     if (!ev.ok) return { ok: false, text: `ERROR: ${ev.error}` };
     const ts = nowIso();
     const evidence = { notes: ev.notes, traffic_ids: ev.trafficIds, artifact_ids: ev.artifactIds, negative_control: negativeControl || undefined, impact_assessment: impactAssessment || undefined, security_relevant: typeof securityRelevant === 'boolean' ? securityRelevant : undefined, reproduced: typeof reproduced === 'boolean' ? reproduced : undefined };
-    const verification = { verdict, confidence, reasoning, evidence: { ...evidence, sessionId: session.id, runId: session.runId ?? null, submittedAt: ts }, verifiedByTaskId: task.id, role, sessionId: session.id, submittedAt: ts };
+    const verificationEvidence = { ...evidence, sessionId: session.id, runId: session.runId ?? null, submittedAt: ts };
+    const verification = { verdict, confidence, reasoning, evidence: verificationEvidence, verifiedByTaskId: task.id, role, sessionId: session.id, runId: session.runId ?? null, submittedAt: ts };
     const round = this.deps.findings.nextVerificationRound(finding.id, 'initial');
-    this.deps.findings.addVerification({ findingId: finding.id, taskId: task.id, round, kind: 'initial', verdict, confidence, reasoning, evidence, trafficIds: ev.trafficIds });
+    this.deps.findings.addVerification({ findingId: finding.id, taskId: task.id, round, kind: 'initial', verdict, confidence, reasoning, evidence: verificationEvidence, trafficIds: ev.trafficIds });
     const updatedFinding = this.deps.findings.update(finding.id, { verificationStatus: verdict as Finding['verificationStatus'], confidence, verification, verifiedAt: ts })!;
     this.deps.lifecycle?.recordVerification(task, updatedFinding, verdict, { confidence, reasoning: reasoning.slice(0, 500), sessionId: session.id, negativeControl, impactAssessment });
     this.deps.lifecycleEvents?.add({ findingId: finding.id, taskId: task.id, stage: 'independent_verification', decision: verdict, details: { confidence, reasoning: reasoning.slice(0, 500), sessionId: session.id, evidence }, actor: 'verifier' });
@@ -1777,7 +1784,7 @@ export class ToolGateway {
     if (!retest) return { ok: false, text: 'ERROR: retest record not found for this task.' };
     if (retest.verdict) return { ok: false, text: `ERROR: retest attempt ${retest.attempt} already has verdict "${retest.verdict}"; verdicts are single-shot.` };
     const ts = nowIso();
-    const evidence = { notes: ev.notes, traffic_ids: ev.trafficIds, artifact_ids: ev.artifactIds, comparison_notes: String(args.comparison ?? args.comparison_notes ?? args.negative_control ?? '').trim() || undefined, sessionId: session.id };
+    const evidence = { notes: ev.notes, traffic_ids: ev.trafficIds, artifact_ids: ev.artifactIds, comparison_notes: String(args.comparison ?? args.comparison_notes ?? args.negative_control ?? '').trim() || undefined, sessionId: session.id, runId: session.runId ?? null };
     const comparison = {
       original: {
         verificationStatus: finding.verificationStatus,

@@ -95,7 +95,11 @@ export class SecretBox {
 const SENSITIVE_HEADER_RE = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-access-token|cf-access-jwt-assertion)$/i;
 const SENSITIVE_HEADER_FRAGMENT_RE = /(secret|token|password|passwd|session|credential)/i;
 
+const SAFE_NON_SECRET_HEADERS = new Set(['access-control-allow-credentials', 'access-control-allow-origin', 'access-control-allow-methods', 'access-control-allow-headers', 'access-control-expose-headers', 'access-control-max-age']);
+
 export function isSensitiveHeader(name: string): boolean {
+  const n = name.toLowerCase();
+  if (SAFE_NON_SECRET_HEADERS.has(n)) return false;
   return SENSITIVE_HEADER_RE.test(name) || SENSITIVE_HEADER_FRAGMENT_RE.test(name);
 }
 
@@ -128,6 +132,27 @@ export function redactHeaders(headers: Record<string, string | string[] | undefi
       out[name] = values.join(', ');
     }
   }
+  return out;
+}
+
+/**
+ * Redact request headers for stored traffic while adding an opaque, non-reversible correlation fingerprint
+ * for identity-bearing headers. This lets deterministic evidence analyzers distinguish different cookie/token
+ * contexts without storing the secret values themselves.
+ */
+export function redactRequestHeaders(headers: Record<string, string | string[] | undefined>): Record<string, string> {
+  const out = redactHeaders(headers);
+  const identityNames = ['authorization', 'cookie', 'x-api-key', 'api-key', 'x-auth-token', 'x-access-token', 'x-user-id', 'x-tenant-id', 'x-role'];
+  const material: string[] = [];
+  for (const rawName of Object.keys(headers)) {
+    const n = rawName.toLowerCase();
+    if (!identityNames.includes(n)) continue;
+    const val = headers[rawName];
+    if (val === undefined) continue;
+    const text = Array.isArray(val) ? val.join(',') : String(val);
+    if (text) material.push(`${n}=${text}`);
+  }
+  if (material.length) out['x-drift-request-fingerprint'] = sha256('drift-identity-fingerprint:' + material.sort().join('|')).slice(0, 24);
   return out;
 }
 

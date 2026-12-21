@@ -178,11 +178,11 @@ test('CLI v4: chat/policy-expiry, candidates, prompts, exploration, chains, impa
 
   // Benchmark CLI reads latest v4 artifact.
   const bench = await cliJson(['benchmark']);
-  assert.ok(bench.latest?.file?.includes('BENCHMARK_V4.json'), JSON.stringify(bench).slice(0, 300));
-  assert.ok(bench.latest.data.datasets.deterministicEngine.metrics.scenarios >= 36);
+  assert.ok(/BENCHMARK_(?:V5|V4|0_\d)\.json/.test(bench.latest?.file ?? ''), JSON.stringify(bench).slice(0, 300));
+  assert.ok((bench.latest.data.datasets?.deterministicEngine?.metrics?.scenarios >= 36) || (bench.latest.data.headline?.combinedDeterministicScenarios >= 72), 'newest benchmark artifact exposes measured deterministic coverage');
   const benchText = await runCli(base(['benchmark']));
   assert.equal(benchText.code, 0, benchText.stderr);
   assert.match(benchText.stdout, /DRIFT benchmark results/);
-  assert.match(benchText.stdout, /deterministic.*engine/i);
+  assert.match(benchText.stdout, /deterministic/i);
   assert.match(benchText.stdout, /lifecycle/i);
 });

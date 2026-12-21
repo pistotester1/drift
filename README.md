@@ -1,12 +1,16 @@
 # DRIFT v5 — Unified Autonomous Security Research Platform
 
-**Version 5.0.0** · Apache-2.0 · Node.js ≥ 22.19 · Linux / Windows / macOS · built-in SQLite · local-first · no external database required.
+**Version 0.1.0** (controlled pre-1.0 development line; historical v5.0.0 artifacts preserved) · Apache-2.0 · Node.js ≥ 22.19 · Linux / Windows / macOS · built-in SQLite · local-first · no external database required.
 
 DRIFT is a local-first, authorization-gated security research platform that combines continuous intelligent planning, specialized agents, evidence-first independent verification, mandatory validator triage, automatic pre-promotion retesting, graph-based attack chains/impact analysis, and an intelligent Chat-to-Hunt workspace. It preserves the Carbon & Signal dashboard identity from v2–v4 while substantially deepening the research engine.
 
 > **Authorization first.** Test only systems you own or are explicitly authorized to test. Scope, structured policy rules and approvals are enforced server-side; state-changing actions require approval unless pre-approved; reports are generated locally and never submitted anywhere automatically.
 
-## What is new in DRIFT v5
+## Versioning transition (important)
+
+Historical development used labels v2–v5.0.0. Starting with this repository state, product releases follow a controlled pre-1.0 sequence starting at **0.1.0**; the database schema remains **v5** and no features/data were downgraded. See [docs/VERSIONING.md](docs/VERSIONING.md) and [docs/CHANGELOG.md](docs/CHANGELOG.md). The capabilities below were introduced across the v5 architecture and are carried forward in 0.1.0 with further hardening.
+
+## Architecture capabilities carried into 0.1.0 (v5 foundation)
 
 - **Continuous hybrid planner:** persistent goals, hypotheses, intents/work items, facts, dependencies; expected-value scoring with explicit rationale; dedupe and closed-hypothesis reopen discipline (close reason required; reopen requires new evidence + reason); worker leases (`claim`/`heartbeat`/`complete`/`fail`), claim tokens, lease-expiry recovery and bounded retries; optional specialized planner-model cycle plus deterministic planner for bounded parallel specialist dispatch; planner cycle ledger (`planner_cycles`); finish gate blocks premature `drift_finish` while high-value actionable frontier remains unless explicitly acknowledged unresolved.
 - **Stronger prompts and playbooks:** shared core prompt v5 + 17 enhanced versioned role prompts; token-budget-aware composer injects actual full playbook content with hashes/scores and explicitly lists recommended-but-not-loaded playbooks; **38** structured playbooks (added OAuth/OIDC deep, GraphQL advanced, multi-tenant deep, business workflow modeling, race advanced, file handling deep, password reset/account recovery, session management deep, modern microservice architecture, cloud-native storage/CI-CD, LLM/AI application security, WebSocket/realtime); cross-playbook bundles; load-state ledger (`playbook_loads`); deterministic prompt evaluation rubric + A/B telemetry API/CLI/UI; curated false-positive lessons injected from traceable internal outcomes.
@@ -100,7 +104,8 @@ DRIFT_WINE_TEST=1 DRIFT_WINE_PREFIX=/var/tmp/win/prefix DRIFT_WIN_NODE=/var/tmp/
 
 ## Documentation map
 
-- [docs/AUDIT_V5.md](docs/AUDIT_V5.md) · [docs/AUDIT_V4.md](docs/AUDIT_V4.md) — audit findings and remediation.
+- [docs/VERSIONING.md](docs/VERSIONING.md) · [docs/CHANGELOG.md](docs/CHANGELOG.md) — pre-1.0 versioning policy and milestone changelog.
+- [docs/AUDIT_0_1.md](docs/AUDIT_0_1.md) · [docs/AUDIT_V5.md](docs/AUDIT_V5.md) · [docs/AUDIT_V4.md](docs/AUDIT_V4.md) — current audit and historical audit findings/remediation.
 - [docs/V5_DEVLOG.md](docs/V5_DEVLOG.md) — v5 delivery checklist/dev log; [docs/DEVLOG.md](docs/DEVLOG.md) — engineering history.
 - [docs/BENCHMARK_V5.md](docs/BENCHMARK_V5.md) · [docs/BENCHMARK_V4.md](docs/BENCHMARK_V4.md) · [docs/COMPARISON_V5.md](docs/COMPARISON_V5.md) · [docs/V5_RESEARCH_MATRIX.md](docs/V5_RESEARCH_MATRIX.md)
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/API.md](docs/API.md) · [docs/CLI.md](docs/CLI.md) · [docs/FEATURE_MATRIX.md](docs/FEATURE_MATRIX.md) · [docs/SECURITY.md](docs/SECURITY.md) · [docs/USER_GUIDE.md](docs/USER_GUIDE.md) · [docs/TESTING.md](docs/TESTING.md) · [docs/TEST_REPORT.md](docs/TEST_REPORT.md) · [docs/WINDOWS_TESTING.md](docs/WINDOWS_TESTING.md)

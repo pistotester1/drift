@@ -53,38 +53,41 @@ function createCandidate(p: Platform, task: Task, n: number, opts: CandidateOpts
   });
   if (opts.duplicateOf) p.findings.update(finding.id, { duplicateOf: opts.duplicateOf });
   // v5 mandatory validator triage decision recorded before verification.
-  p.findings.update(finding.id, { triageDecision: 'proceed', triagePlan: 'Fresh verifier should reproduce the claimed class-specific behavior with baseline/negative controls and fresh traffic evidence.' });
+  p.findings.update(finding.id, { triageDecision: 'proceed', triagePlan: category === 'xss' ? 'Fresh verifier must request a benign baseline control and the XSS payload, confirm raw executable markup in active HTML context with no blocking CSP, and capture fresh traffic for both.' : 'Fresh verifier should capture baseline/control and attack traffic in a fresh session, compare state/identity behavior, and confirm the claimed class-specific security impact with fresh evidence.' });
   // Original assessment capture (machine evidence).
   const at = p.traffic.add({ taskId: task.id, role: 'assessment', method: 'GET', url: endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>raw <script>alert(1)</script> response</html>', responseTruncated: false, durationMs: 5, error: null });
   p.findings.addEvidence(finding.id, task.id, { kind: 'traffic', title: 'Assessment capture', trafficId: at.id, ...(opts.hashes === false ? {} : { sha256: sha256(formatTrafficEvidence(at)) }) });
 
-  const vt = p.traffic.add({ taskId: task.id, role: 'verifier', method: 'GET', url: endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>fresh verifier raw <script>x</script></html>', responseTruncated: false, durationMs: 4, error: null });
+  const attackEndpoint = `${endpoint}${endpoint.includes('?') ? '&' : '?'}q=${encodeURIComponent('<script>alert(1)</script>')}`;
+  const vtBase = p.traffic.add({ taskId: task.id, role: 'verifier', method: 'GET', url: endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>fresh verifier baseline page without payload</html>', responseTruncated: false, durationMs: 4, error: null, agentName: 'verifier', sessionId: 'vs-unit', runId: null, toolName: 'drift_http' });
+  const vt = p.traffic.add({ taskId: task.id, role: 'verifier', method: 'GET', url: attackEndpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>fresh verifier raw <script>alert(1)</script></html>', responseTruncated: false, durationMs: 4, error: null, agentName: 'verifier', sessionId: 'vs-unit', runId: null, toolName: 'drift_http' });
   const vtId = vt.id;
   let rtId = '';
 
   if (opts.verified !== false) {
     const evidence = {
-      notes: 'Fresh independent verifier request captured', traffic_ids: [vtId], artifact_ids: [],
+      notes: 'Fresh independent verifier baseline and attack requests captured', traffic_ids: [vtBase.id, vtId], artifact_ids: [], sessionId: 'vs-unit',
       negative_control: opts.negativeControl ?? 'Baseline request without payload returned a normal page without the marker; attack condition differs.',
       impact_assessment: opts.impactAssessment ?? 'Fresh reproduction confirms script execution in the application origin with concrete security impact.',
       security_relevant: opts.securityRelevant ?? true, reproduced: true,
     };
-    const verification = { verdict: 'confirmed', confidence: 'high', reasoning: 'Independently executed the request with fresh evidence and controls, reproducing the claimed impact.', evidence, verifiedByTaskId: task.id, role: 'verifier', submittedAt: new Date().toISOString() };
+    const verification = { verdict: 'confirmed', confidence: 'high', reasoning: 'Independently executed the request with fresh evidence and controls, reproducing the claimed impact.', evidence, verifiedByTaskId: task.id, role: 'verifier', sessionId: 'vs-unit', submittedAt: new Date().toISOString() };
     const round = p.findings.nextVerificationRound(finding.id, 'initial');
-    p.findings.addVerification({ findingId: finding.id, taskId: task.id, round, kind: 'initial', verdict: 'confirmed', confidence: 'high', reasoning: verification.reasoning, evidence, trafficIds: [vtId] });
+    p.findings.addVerification({ findingId: finding.id, taskId: task.id, round, kind: 'initial', verdict: 'confirmed', confidence: 'high', reasoning: verification.reasoning, evidence, trafficIds: [vtBase.id, vtId] });
     p.findings.update(finding.id, { verificationStatus: 'confirmed', confidence: 'high', verifiedAt: new Date().toISOString(), verification });
     p.lifecycle.recordVerification(task, p.findings.get(finding.id)!, 'confirmed', { reasoning: verification.reasoning });
   }
   if ((opts.autoRetest ?? 'still_present') !== 'none') {
     const f2 = p.findings.get(finding.id)!;
     const promo = p.lifecycle.beginPromotionRetest(task, f2);
-    const rt = p.traffic.add({ taskId: task.id, role: 'retest', method: 'GET', url: endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: opts.autoRetest === 'fixed' ? '<html>encoded &lt;script&gt;</html>' : '<html>fresh retest raw <script>x</script></html>', responseTruncated: false, durationMs: 4, error: null });
+    const rtBase = p.traffic.add({ taskId: task.id, role: 'retest', method: 'GET', url: endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>fresh retest baseline without payload</html>', responseTruncated: false, durationMs: 4, error: null, agentName: 'auto-retester', sessionId: 'rs-unit', runId: null, toolName: 'drift_http' });
+    const rt = p.traffic.add({ taskId: task.id, role: 'retest', method: 'GET', url: attackEndpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: opts.autoRetest === 'fixed' ? '<html>encoded &lt;script&gt;alert(1)&lt;/script&gt;</html>' : '<html>fresh retest raw <script>alert(1)</script></html>', responseTruncated: false, durationMs: 4, error: null, agentName: 'auto-retester', sessionId: 'rs-unit', runId: null, toolName: 'drift_http' });
     rtId = rt.id;
     const mode = opts.autoRetest ?? 'still_present';
     if (mode === 'failed') {
       p.lifecycle.failPromotionRetest(task, finding.id, promo, 'Retest session crashed before verdict');
     } else {
-      p.lifecycle.completePromotionRetest(task, finding.id, promo, mode as 'still_present' | 'fixed' | 'inconclusive' | 'partial', `Retest outcome ${mode}: fresh evidence compared against original behavior.`, `Independently re-executed the request and observed ${mode} with fresh evidence and comparison control.`, { traffic_ids: [rtId], notes: 'fresh retest evidence' }, { original: { verifiedAt: new Date().toISOString() }, retest: { verdict: mode } });
+      p.lifecycle.completePromotionRetest(task, finding.id, promo, mode as 'still_present' | 'fixed' | 'inconclusive' | 'partial', `Retest outcome ${mode}: fresh evidence compared against original behavior.`, `Independently re-executed the request and observed ${mode} with fresh evidence and comparison control.`, { traffic_ids: [rtBase.id, rtId], notes: 'fresh retest evidence', sessionId: 'rs-unit' }, { original: { verifiedAt: new Date().toISOString() }, retest: { verdict: mode } });
     }
   }
   return { finding: p.findings.get(finding.id)!, verifyTrafficId: vtId, retestTrafficId: rtId };
@@ -154,7 +157,7 @@ test('v4 lifecycle: quality gate rejects unverified, failed auto-retest, missing
     await expectReject(11, { endpoint: 'http://127.0.0.1:1/out-of-scope' }, 'scope_eligibility');
     await expectReject(12, { description: 'Too short', impact: 'short', reproductionSteps: ['one'] }, 'report_completeness');
     await expectReject(13, { severity: 'medium', cvssScore: 9.8 }, 'cwe_cvss_consistency');
-    await expectReject(14, { hashes: false }, 'evidence_hashes');
+    await expectReject(14, { hashes: false }, 'evidence_hash_integrity');
 
     // Same-task duplicate of an already promoted finding must not promote.
     const dupTask = await newTask(p, 'Duplicate gate task');

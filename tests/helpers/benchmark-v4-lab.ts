@@ -31,6 +31,8 @@ export interface BenchmarkV4ExtraLab {
 export function createBenchmarkV4ExtraLab(): BenchmarkV4ExtraLab {
   let port = 0;
   let fixed = false;
+  let profileRole = 'user';
+  let safeProfileRole = 'user';
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url || '/', 'http://127.0.0.1');
     const send = (status: number, body: string, headers: Record<string, string> = {}) => {
@@ -47,12 +49,15 @@ export function createBenchmarkV4ExtraLab(): BenchmarkV4ExtraLab {
       return json(200, { tenant: ident === 'alice' ? 'tenant-alpha' : 'tenant-beta', records: [{ id: 1, owner: 'alice@example.test', email: 'alice@example.test', secret: 'alpha-secret', balance: 4200 }], requestedBy: ident });
     }
     if (u.pathname === '/api/profile' || u.pathname === '/api/safe/profile') {
+      const vulnerable = u.pathname === '/api/profile';
+      if (req.method === 'GET') return json(200, { user: 'alice', role: vulnerable ? profileRole : safeProfileRole, email: 'alice@example.test' });
       let raw = '';
       for await (const c of req) raw += c;
       let body: Record<string, unknown> = {};
       try { body = JSON.parse(raw || '{}'); } catch { body = {}; }
       const requestedRole = String(body.role ?? 'user');
-      const role = u.pathname === '/api/profile' ? (requestedRole === 'admin' ? 'admin' : 'user') : 'user';
+      const role = vulnerable ? (requestedRole === 'admin' ? 'admin' : 'user') : 'user';
+      if (vulnerable) profileRole = role; else safeProfileRole = role;
       return json(200, { user: 'alice', role, email: 'alice@example.test' });
     }
     if (u.pathname === '/api/jwt-admin' || u.pathname === '/api/safe/jwt-admin') {
@@ -90,7 +95,7 @@ export function createBenchmarkV4ExtraLab(): BenchmarkV4ExtraLab {
     get url() { return `http://127.0.0.1:${port}`; },
     start: () => new Promise<number>((resolve) => server.listen(0, '127.0.0.1', () => { port = (server.address() as { port: number }).port; resolve(port); })),
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
-    reset: () => { fixed = false; },
+    reset: () => { fixed = false; profileRole = 'user'; safeProfileRole = 'user'; },
     setFixed: (v: boolean) => { fixed = v; },
   };
 }

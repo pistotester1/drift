@@ -1,3 +1,5 @@
+> **Historical note:** this document records the v5 development iteration whose product label was 5.0.0 at the time. The subsequent controlled pre-1.0 line starts at 0.1.0 with the same database schema v5; see `docs/VERSIONING.md` and `docs/CHANGELOG.md`.
+
 # DRIFT v5 — Unified Autonomous Security Research Platform — Dev Log & Completion Checklist
 
 Branch: `v5-unified-intelligence` (based on v4 `main` @ `bc73631`). This is the persistent engineering log and acceptance checklist for the v5 upgrade. Every checked item was implemented and exercised in this workspace; unverified or environment-blocked items are marked explicitly and never claimed as complete.

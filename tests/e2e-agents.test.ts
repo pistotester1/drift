@@ -88,10 +88,13 @@ test('E2E: task -> real Pi assessment -> independent verification -> confirmed f
     assert.equal(v.kind, 'initial');
     assert.ok(v.reasoning.includes('Independently executed'));
     const verifierTrafficIds: string[] = v.evidence.traffic_ids;
-    assert.equal(verifierTrafficIds.length, 1);
-    const vt = await t.api('GET', `/api/traffic/${verifierTrafficIds[0]}`);
-    assert.equal(vt.role, 'verifier', 'confirmed findings must cite fresh verifier traffic');
-    assert.equal(vt.taskId, task.id);
+    assert.ok(verifierTrafficIds.length >= 2, 'confirmed findings cite fresh paired baseline and attack verifier traffic');
+    for (const tid of verifierTrafficIds) {
+      const vt = await t.api('GET', `/api/traffic/${tid}`);
+      assert.equal(vt.role, 'verifier', 'confirmed findings must cite fresh verifier traffic');
+      assert.equal(vt.taskId, task.id);
+      assert.equal(vt.sessionId, v.evidence.sessionId, 'fresh verifier traffic belongs to the verification session');
+    }
   }
   assert.equal(xss.parameter, 'q');
   assert.equal(bola.parameter, 'id');
@@ -150,10 +153,13 @@ test('E2E: task -> real Pi assessment -> independent verification -> confirmed f
   assert.match(r1.summary, /no longer reproduces/);
   assert.ok(r1.comparison?.original && r1.comparison?.retest);
   assert.equal(r1.comparison.retest.verdict, 'fixed');
-  assert.ok(r1.evidence.traffic_ids.length === 1);
-  const retestTraffic = await t.api('GET', `/api/traffic/${r1.evidence.traffic_ids[0]}`);
-  assert.equal(retestTraffic.role, 'retest');
-  assert.equal(retestTraffic.taskId, created1.task.id);
+  assert.ok(r1.evidence.traffic_ids.length >= 2, 'retest cites fresh paired baseline and attack retest traffic');
+  for (const tid of r1.evidence.traffic_ids) {
+    const retestTraffic = await t.api('GET', `/api/traffic/${tid}`);
+    assert.equal(retestTraffic.role, 'retest');
+    assert.equal(retestTraffic.taskId, created1.task.id);
+    assert.equal(retestTraffic.sessionId, r1.evidence.sessionId, 'retest evidence belongs to the retest session');
+  }
   assert.ok(r1.reasoning.includes('HTML-encoded') || r1.reasoning.includes('encoded'));
   assert.ok(xssAfter.verifications.some((v: any) => v.kind === 'retest' && v.verdict === 'fixed'));
   // Scope/authorization inherited by retest task

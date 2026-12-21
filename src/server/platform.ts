@@ -154,7 +154,7 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const falsePositive = new FalsePositiveIntelligenceService({ findings, lifecycleEvents });
   const promptEval = new PromptEvaluationService({ prompts, findings });
   const chainEngine = new ChainEngine({ chains, findings });
-  const impactEngine = new ImpactEngine({ impact, findings });
+  const impactEngine = new ImpactEngine({ impact, findings, traffic, tasks });
   const policyDiscovery = new PolicyDiscoveryService(policies);
   const providers = new ProviderService(db, masterKeyHex, bus, settings, tasks, audit);
   providers.seedDefaults();

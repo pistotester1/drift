@@ -508,9 +508,13 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
       if (pathname === '/api/benchmark' && method === 'GET') {
         const dir = path.join(packageRoot(), 'docs');
         const pick = (name: string) => { try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return null; } };
+        const v5 = pick('BENCHMARK_V5.json');
         const v4 = pick('BENCHMARK_V4.json');
         const v3 = pick('BENCHMARK_V3.json');
-        sendJson(res, 200, { latest: v4 ? { file: 'docs/BENCHMARK_V4.json', data: v4 } : v3 ? { file: 'docs/BENCHMARK_V3.json', data: v3 } : null, v4, v3 });
+        // Prefer explicitly versioned pre-1.0 artifacts when present, then v5, v4, v3.
+        const candidates = ['BENCHMARK_0_3.json', 'BENCHMARK_0_2.json', 'BENCHMARK_0_1.json'].map((file) => ({ file: `docs/${file}`, data: pick(file) }));
+        const primary = candidates.find((c) => c.data) ?? (v5 ? { file: 'docs/BENCHMARK_V5.json', data: v5 } : v4 ? { file: 'docs/BENCHMARK_V4.json', data: v4 } : v3 ? { file: 'docs/BENCHMARK_V3.json', data: v3 } : null);
+        sendJson(res, 200, { latest: primary, v5, v4, v3, available: [...candidates.filter((c) => c.data).map((c) => c.file), ...(v5 ? ['docs/BENCHMARK_V5.json'] : []), ...(v4 ? ['docs/BENCHMARK_V4.json'] : []), ...(v3 ? ['docs/BENCHMARK_V3.json'] : [])] });
         return;
       }
       const skillMatch = pathname.match(/^\/api\/skills\/([^/]+)$/);

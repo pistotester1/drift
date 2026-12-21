@@ -57,7 +57,7 @@ export function BenchmarksPage() {
       </div>
       {error && <ErrorBanner message={error} onRetry={load} />}
       {!data ? <LoadingBlock label="Loading benchmark results…" /> : !latest ? (
-        <div className="card"><EmptyState icon="benchmark" title="No benchmark artifact available" description="Run the v4 benchmark harness to generate docs/BENCHMARK_V4.json; it will appear here." /></div>
+        <div className="card"><EmptyState icon="benchmark" title="No benchmark artifact available" description="Run the benchmark harness (npm run benchmark:v5 or npm run benchmark:v4) to generate a benchmark artifact; the newest available artifact will appear here." /></div>
       ) : (
         <>
           <div className="card card-pad mb-16">
@@ -138,7 +138,7 @@ export function BenchmarksPage() {
             </div>
           )}
           {latest.raw && <details className="card card-pad"><summary className="section-title" style={{ margin: 0, cursor: 'pointer' }}>Raw benchmark artifact JSON</summary><pre className="http-pre" style={{ marginTop: 12, maxHeight: 480 }}>{JSON.stringify(latest, null, 2)}</pre></details>}
-          <div className="mt-16"><InfoBanner kind="info">Reproduce locally: <span className="mono">npm run benchmark:v4</span>. CLI: <span className="mono">drift benchmark</span>. Deterministic engine results measure detector/gate correctness; scripted mock-LLM results validate orchestration/lifecycle wiring; live LLM results are optional and require a configured provider key.</InfoBanner></div>
+          <div className="mt-16"><InfoBanner kind="info">Reproduce locally: <span className="mono">npm run benchmark:v5 -- --real-apps</span> or <span className="mono">npm run benchmark:v4</span>. CLI: <span className="mono">drift benchmark</span>. Deterministic engine results measure detector/gate correctness; blind held-out/mock/reviewed datasets are separate; live LLM results are shown only when actually executed with a configured provider key.</InfoBanner></div>
         </>
       )}
     </div>

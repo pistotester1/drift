@@ -47,6 +47,8 @@ export interface BenchmarkV5Lab {
 
 export async function createBenchmarkV5Lab(): Promise<BenchmarkV5Lab> {
   let port = 0;
+  let profileRole = 'user';
+  let safeProfileRole = 'user';
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url || '/', 'http://127.0.0.1');
     const send = (status: number, body: string, headers: Record<string, string> = {}) => {
@@ -56,11 +58,16 @@ export async function createBenchmarkV5Lab(): Promise<BenchmarkV5Lab> {
     const json = (status: number, obj: unknown, headers: Record<string, string> = {}) => send(status, JSON.stringify(obj), { 'content-type': 'application/json', ...headers });
     const cookie = String(req.headers.cookie ?? '');
     const sid = cookie.match(/sid=([a-z0-9_-]+)/i)?.[1] ?? '';
-    if ((u.pathname === '/api/v5/profile' || u.pathname === '/api/v5/safe/profile') && ['PATCH', 'POST'].includes(req.method ?? '')) {
-      let raw = ''; for await (const c of req) raw += c;
-      let body: Record<string, unknown> = {}; try { body = JSON.parse(raw || '{}'); } catch { body = {}; }
-      const role = u.pathname === '/api/v5/profile' && body.role ? String(body.role) : 'user';
-      return json(200, { id: 1, name: String(body.name ?? 'alice'), role, email: 'alice@example.test' });
+    if (u.pathname === '/api/v5/profile' || u.pathname === '/api/v5/safe/profile') {
+      const vulnerable = u.pathname === '/api/v5/profile';
+      if (req.method === 'GET') return json(200, { id: 1, name: 'alice', role: vulnerable ? profileRole : safeProfileRole, email: 'alice@example.test' });
+      if (['PATCH', 'POST'].includes(req.method ?? '')) {
+        let raw = ''; for await (const c of req) raw += c;
+        let body: Record<string, unknown> = {}; try { body = JSON.parse(raw || '{}'); } catch { body = {}; }
+        const role = vulnerable && body.role ? String(body.role) : 'user';
+        if (vulnerable) profileRole = role; else safeProfileRole = role;
+        return json(200, { id: 1, name: String(body.name ?? 'alice'), role, email: 'alice@example.test' });
+      }
     }
     let m = u.pathname.match(/^\/api\/v5\/(safe\/)?users\/(\d+)$/);
     if (m) {
@@ -158,6 +165,10 @@ export function blindScenarioToolArgs(labUrl: string, s: V5Scenario): Record<str
 
 export async function createBlindHeldoutLab(): Promise<BenchmarkV5Lab> {
   let port = 0;
+  let blindProfileRole = 'user';
+  let blindSafeProfileRole = 'user';
+  let profileRole = 'user';
+  let safeProfileRole = 'user';
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url || '/', 'http://127.0.0.1');
     const send = (status: number, body: string, headers: Record<string, string> = {}) => { res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', ...headers }); res.end(body); };
@@ -174,10 +185,16 @@ export async function createBlindHeldoutLab(): Promise<BenchmarkV5Lab> {
       if (u.pathname === '/b/q2' && /['"]/.test(term)) return json(500, { error: 'PrismaClientKnownRequestError: SQL syntax error near input' });
       return json(200, { items: term === '1' ? [{ id: 1 }] : [] });
     }
-    if ((u.pathname === '/b/me9' || u.pathname === '/b/me9s') && ['PATCH', 'POST'].includes(req.method ?? '')) {
-      let raw = ''; for await (const c of req) raw += c;
-      let b: Record<string, unknown> = {}; try { b = JSON.parse(raw || '{}'); } catch { b = {}; }
-      return json(200, { id: 1, name: String(b.name ?? 'user'), role: u.pathname === '/b/me9' && b.role ? String(b.role) : 'user' });
+    if (u.pathname === '/b/me9' || u.pathname === '/b/me9s') {
+      const vulnerable = u.pathname === '/b/me9';
+      if (req.method === 'GET') return json(200, { id: 1, name: 'user', role: vulnerable ? blindProfileRole : blindSafeProfileRole });
+      if (['PATCH', 'POST'].includes(req.method ?? '')) {
+        let raw = ''; for await (const c of req) raw += c;
+        let b: Record<string, unknown> = {}; try { b = JSON.parse(raw || '{}'); } catch { b = {}; }
+        const role = vulnerable && b.role ? String(b.role) : 'user';
+        if (vulnerable) blindProfileRole = role; else blindSafeProfileRole = role;
+        return json(200, { id: 1, name: String(b.name ?? 'user'), role });
+      }
     }
     let m = u.pathname.match(/^\/b\/(acct-s\/|acct\/)?(\d+)$/);
     if (m) {

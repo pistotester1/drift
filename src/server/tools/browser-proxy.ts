@@ -5,7 +5,7 @@ import { pinnedLookup } from '../security/network.js';
 import type { ScopeEngine } from '../scope.js';
 import type { TrafficRepo } from '../repositories/traffic.js';
 import type { ResourceGovernor } from '../services/governor.js';
-import { redactHeaders, redactUrl } from '../crypto.js';
+import { redactHeaders, redactRequestHeaders, redactUrl } from '../crypto.js';
 
 export interface BrowserProxyContext {
   taskId: string;
@@ -83,7 +83,7 @@ export class BrowserEgressProxy {
         role: this.ctx.role,
         method: input.method,
         url: redactUrl(input.url),
-        requestHeaders: redactHeaders(input.reqHeaders),
+        requestHeaders: redactRequestHeaders(input.reqHeaders),
         requestBody: input.reqBody,
         status: input.status,
         responseHeaders: redactHeaders(input.respHeaders),

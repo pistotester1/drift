@@ -2,6 +2,9 @@ import type { Finding, ImpactAssessment, Severity, Task } from '../../shared/typ
 import { ImpactRepo } from '../repositories/impact.js';
 import { FindingRepo } from '../repositories/findings.js';
 import { nowIso } from '../crypto.js';
+import type { TrafficRepo } from '../repositories/traffic.js';
+import type { TaskRepo } from '../repositories/tasks.js';
+import { inspectArtifact, validateImpactEvidenceDeterministically } from './evidence-analysis.js';
 
 interface ImpactRule {
   match: RegExp; type: string; weight: number;
@@ -34,7 +37,7 @@ function endpointValue(endpoint: string): { score: number; why: string } {
 
 /** Proposes multiple ranked, controlled, authorized escalation hypotheses per promoted finding. Verified only by fresh evidence via Impact Specialist. */
 export class ImpactEngine {
-  constructor(private readonly deps: { impact: ImpactRepo; findings: FindingRepo }) {}
+  constructor(private readonly deps: { impact: ImpactRepo; findings: FindingRepo; traffic?: TrafficRepo; tasks?: TaskRepo }) {}
 
   private rank(f: Finding, rule: ImpactRule, index: number): { score: number; rationale: string[] } {
     const rationale: string[] = [];
@@ -89,6 +92,17 @@ export class ImpactEngine {
     const trafficIds = Array.isArray(evidence.traffic_ids) ? evidence.traffic_ids.map(String) : [];
     const artifactIds = Array.isArray(evidence.artifact_ids) ? evidence.artifact_ids.map(String) : [];
     if (!trafficIds.length && !artifactIds.length) return { ok: false, error: 'demonstrated assessment lacks machine-verifiable fresh evidence IDs' };
+    const sessionId = (typeof evidence.sessionId === 'string' && evidence.sessionId) ? evidence.sessionId : demo.verificationSessionId;
+    if (this.deps.traffic && this.deps.tasks) {
+      const trafficRows = trafficIds.map((id) => this.deps.traffic!.get(id));
+      const artifactRows = artifactIds.map((id) => this.deps.tasks!.getArtifactRow(id));
+      const inspected = artifactRows.map((row) => row ? inspectArtifact(row) : undefined);
+      const checks = validateImpactEvidenceDeterministically({ findingId: finding.id, assessmentId: demo.id, assessmentCreatedAt: demo.createdAt, sessionId, evidence, traffic: trafficRows, artifacts: inspected });
+      const failed = checks.filter((c) => c.blocking && !c.passed);
+      if (failed.length) return { ok: false, error: `demonstrated impact evidence failed deterministic validation: ${failed.map((c) => `${c.label}: ${c.detail}`).join('; ').slice(0, 700)}` };
+    } else if (!sessionId && trafficIds.length) {
+      return { ok: false, error: 'demonstrated assessment lacks verified impact session ownership' };
+    }
     const updated = this.deps.findings.update(finding.id, { severity: demo.additionalSeverity as Severity, impact: `${finding.impact}\n\nDemonstrated escalation (${demo.id}, ${demo.escalationType}): ${demo.demonstratedImpact}`.slice(0, 4000) });
     return { ok: true, finding: updated, assessment: demo };
   }

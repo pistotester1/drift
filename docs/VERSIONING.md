@@ -1,0 +1,33 @@
+# DRIFT Versioning Policy
+
+DRIFT uses two independent version axes:
+
+1. **Product release version** (`package.json`, `VERSION` in `src/shared/types.ts`, CLI `--version`, `/api/health`, dashboard footer, release notes, benchmark metadata).
+2. **Database schema version** (`schema_meta.schema_version`, currently **5**). The schema version is a storage/migration contract and is **not** derived from the product release version.
+
+## Historical transition (honest record)
+
+- DRIFT v2, v3, v4 and v5.0.0 were historical development labels. The v5.0.0 codebase (schema v5, 38 playbooks, 17 prompts, v5 audit/benchmark artifacts) is preserved in git history and historical docs (`docs/AUDIT_V5.md`, `docs/BENCHMARK_V5.*`, `docs/V5_DEVLOG.md`, etc.).
+- Starting with the next development cycle, product releases adopt a **controlled pre-1.0 strategy** instead of incrementing a marketing major version every iteration. The first controlled development milestone is **0.1.0**.
+- This transition is a versioning normalization, **not** a downgrade of features and **not** a schema change: database schema remains **5**, migrations remain additive/idempotent from v3/v4/v5 data, and all existing capabilities/data are preserved.
+- Historical artifacts that mention 5.0.0 remain accurate for the date they were produced. New artifacts use the pre-1.0 version sequence.
+
+## Intended progression
+
+| Version | Meaning |
+| --- | --- |
+| `0.1.0` | First controlled development milestone: audit, versioning transition, evidence/lifecycle hardening |
+| `0.1.1` | Patch/milestone: continuous planner validation, event-driven replanning, recovery, duplicate prevention |
+| `0.1.2` | Patch/milestone: chain relationship accuracy, multi-step paths, impact evidence/ranking |
+| `0.2.0` | Meaningful feature milestone: hunting actions, prompts/playbooks, Chat intelligence, model routing/evaluation |
+| `0.2.x` | Reliability/performance/migration/Windows/Linux/CI fixes and expanded benchmarks |
+| `0.3.0` | Expanded independent benchmarks, real-app ground truth, reproducible competitor comparison where executable |
+| … | Continue incrementally; **1.0.0 only when genuine release criteria are met** (stable API/schema, sustained reliability, broad benchmarks, documented limitations, independent reproducibility) |
+
+## Rules
+
+- Do not bump the product major version for file-count or iteration volume.
+- Do not rename/downgrade database schema when product version changes.
+- Keep `package.json`, shared `VERSION`, CLI/health output, dashboard display, documentation, benchmark metadata and release notes consistent.
+- Every release must document exact commit, tests actually run, benchmark results, unresolved limitations and environment-blocked items honestly.
+- No fake releases, no premature stability claims, no fabricated live-model/competitor results.

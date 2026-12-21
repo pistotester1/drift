@@ -4,6 +4,7 @@ import http from 'node:http';
 export interface LabState {
   fixed: boolean;
   requests: Array<{ method: string; url: string; ts: number }>;
+  notes?: string[];
 }
 
 export interface Lab {
@@ -15,7 +16,7 @@ export interface Lab {
 }
 
 export function createLab(): Lab {
-  const state: LabState = { fixed: false, requests: [] };
+  const state: LabState = { fixed: false, requests: [], notes: [] };
   let boundPort = 0;
   // Port 9 is closed; an image pointing there must be blocked by the browser scope filter before any network attempt.
   const closedBlockedPort = 9;
@@ -66,7 +67,12 @@ export function createLab(): Lab {
     if (u.pathname === '/api/notes' && req.method === 'POST') {
       let parsed: Record<string, unknown> = {};
       try { parsed = JSON.parse(raw || '{}'); } catch { /* ignore */ }
+      if (state.fixed) return send(403, JSON.stringify({ error: 'forbidden', fixed: true }), { 'content-type': 'application/json' });
+      if (parsed.note) state.notes!.push(String(parsed.note));
       return send(201, JSON.stringify({ created: true, note: parsed.note || '', fixed: state.fixed }), { 'content-type': 'application/json' });
+    }
+    if (u.pathname === '/api/notes' && req.method === 'GET') {
+      return send(200, JSON.stringify({ notes: state.notes ?? [], fixed: state.fixed }), { 'content-type': 'application/json' });
     }
     if (u.pathname === '/api/users') {
       return send(200, JSON.stringify({ users: Object.values(users).map((x) => ({ id: x.id, name: x.name })) }), { 'content-type': 'application/json' });

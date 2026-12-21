@@ -186,7 +186,8 @@ export class LifecycleService {
   }
 
   completePromotionRetest(task: Task, findingId: string, promo: PromotionRetest, verdict: RetestVerdict, summary: string, reasoning: string, evidence: Record<string, unknown>, comparison: Record<string, unknown>): void {
-    this.deps.promotionRetests.update(promo.id, { status: 'completed', verdict, summary, reasoning, evidence, comparison, completedAt: nowIso() });
+    const sid = typeof evidence.sessionId === 'string' && evidence.sessionId ? evidence.sessionId : promo.sessionId;
+    this.deps.promotionRetests.update(promo.id, { status: 'completed', verdict, summary, reasoning, evidence, comparison, completedAt: nowIso(), sessionId: sid });
     // 'still_present' means fresh retest reproduced the vulnerability; all other verdicts stop promotion.
     const lifecycle: FindingLifecycle = verdict === 'still_present' ? 'retested' : verdict === 'inconclusive' ? 'inconclusive' : 'rejected';
     this.deps.findings.update(findingId, { lifecycle });

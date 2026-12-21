@@ -85,3 +85,15 @@ Branch: `v5-unified-intelligence` (based on v4 `main` @ `bc73631`). This is the 
 - [x] Carbon & Signal identity preserved; UI additions: planner cycles/rationale/leases + close/retry info in task Exploration, playbook load ledger in Prompts tab, prompt evaluation/playbook trace in Prompt system, chain rank/rationale/relationship path, impact rank/rationale + demonstrated-only apply-upgrade button, 38 playbooks link.
 - [x] README, ARCHITECTURE, API, CLI, USER_GUIDE, SECURITY, FEATURE_MATRIX, TESTING, TEST_REPORT, THIRD_PARTY_NOTICES, CI example, DEVLOG, BENCHMARK_V5, COMPARISON_V5, V5_RESEARCH_MATRIX updated.
 - [x] Commit(s) on `v5-unified-intelligence` and push/verify remote; merge/update `main` (depending on branch strategy) and report exact commit/remote status honestly.
+
+
+## 10. Final delivery verification (2026-12-21)
+
+- **Typecheck/build:** `npm run typecheck` passed (server + web); `npm run build` passed.
+- **Full Linux test suite:** `npm test` → **92 tests · 90 passed · 0 failed · 2 skipped** (default skips: `tokenrouter-live` missing provider key, `windows-wine` env-gated).
+- **Windows/Wine validation:** separately executed `tests/windows-wine.test.js` with real win32 Node v22.23.3 + `/usr/lib/wine/wine64` + prefix `/var/tmp/win/prefix` → **PASS** (1 test, ~150.5s, 0 failed).
+- **Dashboard E2E:** 3 flows passed with zero console/page/HTTP errors; 33 screenshots refreshed in `docs/screenshots/`.
+- **Benchmark:** `node scripts/benchmark-v5.mjs --repeats 1 --real-apps --out docs/BENCHMARK_V5.json` → combined 72 scenarios / 19 classes (v4 36/18 + v5 dev 12 + blind held-out 24/12); dev 6 TP/0 FP/6 TN/0 FN; blind 12 TP/0 FP/12 TN/0 FN; v5 assurance all true; autonomous mock pipeline completed (planner hybrid, 2 dispatches, 2 validator triages, prompt eval 98, 75 playbook loads/10 unique); real OWASP Juice Shop v20.5.0 11/11 safe tools + httpx/nuclei adapters (36 traffic, 2 leads); live LLM **not executed**; competitor comparison **not executed**.
+- **External binaries:** nuclei v3.11.1, httpx v1.13.1, subfinder v2.17.0, katana v1.9.0, ffuf v2.3.0, semgrep 1.190.0 installed and exercised through confined adapters (real scoped execution test passed).
+- **GitHub delivery:** commit `9d24cc0` pushed to `main` and `v5-unified-intelligence` at https://github.com/pistotester1/drift (remote refs verified via `git ls-remote`). Local `.github/workflows/ci.yml` and tracked `docs/ci-example.yml` updated for v5; hosted workflow push was rejected by GitHub (`refusing to allow an OAuth App to create or update workflow .github/workflows/ci.yml without workflow scope`) and no hosted Actions run occurred. The workflow file remains locally present/untracked; hosted CI is honestly reported as not executed.
+- **Environment-blocked:** live TokenRouter/live-model benchmark and live prompt A/B (no provider key); hosted Actions (token missing `workflow` scope); competitor live benchmark (no runtime/API-key protocol execution). No fabricated metrics or competitor scores were recorded.

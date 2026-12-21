@@ -157,7 +157,7 @@ Each milestone will have independent tests, measured results, changelog, version
 - **P-09:** derived confidence/novelty/cost signals with rationale; tested differing confidence/cost for mutating multi-request multi-identity work.
 
 ### Remaining for later milestones
-- C-01..C-07 → addressed in 0.1.2 (below). H-03..H-07, R-01..R-04, I-01..I-05 → addressed in 0.2.0 (below); H-10 adapter edge cases and S-02/S-03 hardening → 0.2.1; expanded benchmarks/real-app/live-model/competitor harness → 0.3.0.
+- C-01..C-07 → addressed in 0.1.2 (below). H-03..H-07, R-01..R-04, I-01..I-05 → addressed in 0.2.0 (below); H-10 adapter edge cases and S-02/S-03 hardening → addressed in 0.2.1 (below); expanded benchmarks/real-app/live-model/competitor harness → 0.3.0.
 
 
 ### 0.1.2 (Milestone C) — C-01..C-07 addressed
@@ -179,3 +179,9 @@ Each milestone will have independent tests, measured results, changelog, version
 - **R-03/R-04:** outcome-linked prompt evaluation table joining version/role/model to tasks/runs/findings/lifecycle/evidence/validation agreement/ground-truth recall/tools/turns/latency/tokens/cost via API/CLI/UI; A/B includes outcomes; live provider contract/latency harness executed honestly (n=1 result reported including where minimal baseline outscored the long DRIFT prompt on crude regex checks).
 - **I-01/I-02:** Chat clarifications for multiple distinct targets, missing/multiple retest findings and insufficient/ambiguous chain context (no silent selection/fabricated chains); multi-intent secondary execution for steer/coverage/status/pause/resume/stop/cancel/restart/retest/chain in clause order with terminal supersession and verified state outcomes.
 - **I-03/I-04/I-05:** runtime provider health/circuit breaker (closed/open/half-open, threshold/cooldown/fail-fast/reset), capability-aware fallback (tools/reasoning constraints), fallback telemetry/provider preference preservation, honest cost-basis merging across usage/runs and fallback pricing preservation; live TokenRouter probe passed with env-only key.
+
+
+### 0.2.1 (Milestone E) — H-10, S-02/S-03 and potential reliability defects addressed
+- **H-10:** Adapter version probe cache includes binary stamp; timeout/abort/hardcap kills process group with watchdog fallback settlement even when detached descendants hold stdio; malformed JSONL lines generate warnings across adapters; oversized output hard-cap preserves bounded raw artifact; mock-binary tests cover detached-grandchild timeout, malformed lines with valid row and 9MB cap.
+- **S-02:** Artifact reads verify realpath containment inside the evidence directory with streaming hashes/bounded previews (manifest/report/evidence verification); skill files cached by mtime/size with direct lookup; large 160-node graph planning cycle bounded and tested; catalog stale core prompt version/tool copy fixed.
+- **S-03 / concurrency / recovery:** Planner active leases cannot be stolen; expired leases recovered only on claim with attempt caps; stale claim tokens rejected; expired heartbeats rejected; concurrent validator triage single-shot verified over concurrent HTTP requests; browser stale-context cleanup + in-flight close/crash recovery; restart/migration idempotence and DB quick_check verified; Windows Wine watch timeouts hardened after one transient harness timeout, rerun passed.

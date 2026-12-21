@@ -322,7 +322,7 @@ Discovery never infers authorization from DNS/public access; unrelated assets in
 
 - `POST /api/tasks/:id/steer` `{message}` delivers persisted operator steer to an active task (running/waiting_approval); also creates collab request + event/checkpoint and updates task instructions.
 - `POST /api/tasks` accepts `autonomy: 'guided'|'autonomous'`, `policyId`, `conversationId`; settings accepts all 8 `agentRoles` keys, `autonomousPlanning`, `defaultAutonomy`.
-- `GET /api/catalog` includes `promptRoles`, `promptCoreVersion`, `autonomyModes`, 26 skills, 14 specialists, v4 tools.
+- `GET /api/catalog` includes `promptRoles`, `promptCoreVersion` (shared `CORE_PROMPT_VERSION`), `autonomyModes`, 38 structured skills/playbooks, 14 specialists, full tool catalog and confined external adapter metadata.
 - `POST /api/tasks/:id/coverage` accepts rich dimensions `asset`, `parameter`, `authState`, `roleName`/`role`, `methodology`, `verificationState` in addition to endpoint/method/vulnClass/identity/status/result/notes/evidenceTrafficIds.
 - `GET /api/findings/:id` / `/lifecycle` expose chainIds, quality gate, CWE, CVSS, policy eligibility/reason and events.
 - Chain verdicts require fresh chain-analyst session evidence + combined impact for `verified`; impact `demonstrated` requires fresh evidence + demonstrated impact. Session purposes bind `chain:<id>` and `impact:<id>` to their assigned item.

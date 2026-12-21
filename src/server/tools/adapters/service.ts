@@ -76,22 +76,27 @@ export function resolveAdapterBinary(adapter: AdapterDefinition, env: NodeJS.Pro
 const versionCache = new Map<string, string>();
 
 function probeVersion(binary: string, args: string[]): Promise<string> {
-  const cacheKey = `${binary}|${args.join(' ')}`;
+  let stamp = '';
+  try { const st = fs.statSync(binary); stamp = `${st.mtimeMs}@${st.size}`; } catch { /* keep */ }
+  const cacheKey = `${binary}|${stamp}|${args.join(' ')}`;
   const cached = versionCache.get(cacheKey);
   if (cached) return Promise.resolve(cached);
   return new Promise((resolve) => {
     let out = '';
     let done = false;
-    const finish = (v: string) => { if (done) return; done = true; versionCache.set(cacheKey, v); resolve(v); };
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (v: string) => { if (done) return; done = true; if (timer) clearTimeout(timer); versionCache.set(cacheKey, v); resolve(v); };
     let child;
     try {
-      child = spawn(binary, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 4000 });
+      child = spawn(binary, args, { shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     } catch { resolve('unknown'); return; }
-    const timer = setTimeout(() => { try { child.kill(); } catch { /* ignore */ } finish('unknown'); }, 4000);
+    timer = setTimeout(() => { killTree(child); try { child.stdout?.destroy(); child.stderr?.destroy(); } catch { /* ignore */ } finish('unknown'); }, 4000);
+    timer.unref?.();
     child.stdout?.on('data', (d: Buffer) => { if (out.length < 500) out += d.toString('utf8'); });
     child.stderr?.on('data', (d: Buffer) => { if (out.length < 500) out += d.toString('utf8'); });
-    child.on('error', () => { clearTimeout(timer); finish('unknown'); });
-    child.on('exit', () => { clearTimeout(timer); const line = out.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? 'unknown'; finish(redactText(line).slice(0, 120)); });
+    child.on('error', () => finish('unknown'));
+    child.on('exit', () => { const line = out.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? 'unknown'; finish(redactText(line).slice(0, 120)); });
+    child.on('close', () => { const line = out.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? 'unknown'; finish(redactText(line).slice(0, 120)); });
   });
 }
 
@@ -239,22 +244,41 @@ export class AdapterService {
       const timeoutMs = Math.max(5, Math.min(900, limits.externalToolTimeoutSeconds)) * 1000;
       const execResult = await new Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; timedOut: boolean; canceled: boolean; truncated: boolean; spawnError?: string }>((resolve) => {
         let stdout = ''; let stderr = ''; let outBytes = 0; let errBytes = 0; let timedOut = false; let canceled = false; let truncated = false; let settled = false;
+        let timer: NodeJS.Timeout | undefined;
+        let forceTimer: NodeJS.Timeout | undefined;
         let child: ReturnType<typeof spawn>;
+        let onAbort: () => void = () => undefined;
+        const finish = (res: { code: number | null; signal: NodeJS.Signals | null; spawnError?: string }) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          if (forceTimer) clearTimeout(forceTimer);
+          signal?.removeEventListener('abort', onAbort);
+          resolve({ ...res, stdout, stderr, timedOut, canceled, truncated });
+        };
+        // Kill the process group and guarantee the promise settles even if an escaped/detached descendant keeps inherited stdio open.
+        const stopTree = (kind: 'timeout' | 'cancel' | 'hardcap') => {
+          if (kind === 'timeout') timedOut = true;
+          else if (kind === 'cancel') canceled = true;
+          else truncated = true;
+          if (child) killTree(child);
+          if (!forceTimer) {
+            forceTimer = setTimeout(() => {
+              try { child?.stdout?.destroy(); child?.stderr?.destroy(); } catch { /* ignore */ }
+              finish({ code: null, signal: 'SIGKILL' });
+            }, 1200);
+            forceTimer.unref?.();
+          }
+        };
         try {
           child = spawn(binary, build.argv, { cwd, env, shell: false, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
         } catch (err) {
           resolve({ code: null, signal: null, stdout: '', stderr: '', timedOut: false, canceled: false, truncated: false, spawnError: (err as Error).message });
           return;
         }
-        const finish = (res: { code: number | null; signal: NodeJS.Signals | null; spawnError?: string }) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          signal?.removeEventListener('abort', onAbort);
-          resolve({ ...res, stdout, stderr, timedOut, canceled, truncated });
-        };
-        const timer = setTimeout(() => { timedOut = true; killTree(child); }, timeoutMs);
-        const onAbort = () => { canceled = true; killTree(child); };
+        timer = setTimeout(() => stopTree('timeout'), timeoutMs);
+        timer.unref?.();
+        onAbort = () => stopTree('cancel');
         if (signal?.aborted) onAbort();
         else signal?.addEventListener('abort', onAbort, { once: true });
         child.stdout?.on('data', (c: Buffer) => {
@@ -262,13 +286,14 @@ export class AdapterService {
           outBytes = total;
           if (stdout.length < MAX_OUTPUT) stdout += c.subarray(0, Math.max(0, MAX_OUTPUT - stdout.length)).toString('utf8');
           if (total > MAX_OUTPUT) truncated = true;
-          if (total > MAX_OUTPUT_HARD) killTree(child);
+          if (total > MAX_OUTPUT_HARD) stopTree('hardcap');
         });
         child.stderr?.on('data', (c: Buffer) => {
           const total = errBytes + c.length;
           errBytes = total;
           if (stderr.length < 512 * 1024) stderr += c.subarray(0, Math.max(0, 512 * 1024 - stderr.length)).toString('utf8');
           if (total > MAX_OUTPUT) truncated = true;
+          if (total > MAX_OUTPUT_HARD) stopTree('hardcap');
         });
         child.on('error', (err) => finish({ code: null, signal: null, spawnError: (err as Error).message }));
         child.on('close', (code, sig) => finish({ code, signal: sig }));
@@ -287,6 +312,8 @@ export class AdapterService {
       } catch (err) {
         parsed = { format: 'text', observations: [], assets: [], results: [], stats: {}, warnings: [`Adapter parser failed: ${(err as Error).message}`] };
       }
+      const badJsonLines = Number(parsed.stats.badLines ?? 0);
+      if (badJsonLines > 0 && !parsed.warnings.some((w) => /malformed/i.test(w))) parsed.warnings.push(`${badJsonLines} malformed JSON line(s) ignored`);
       if (execResult.truncated) parsed.warnings.push('Tool output exceeded capture cap; truncated preview preserved and raw output artifact is bounded.');
       // Scope post-filter observations.
       let droppedObservations = 0;

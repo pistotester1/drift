@@ -12,6 +12,7 @@ import { ReportRepo } from '../repositories/reports.js';
 import { AuditRepo } from '../repositories/settings.js';
 import { TaskRepo } from '../repositories/tasks.js';
 import { ScopeEngine } from '../scope.js';
+import { checkArtifactPathContained } from '../services/evidence-analysis.js';
 
 export interface ReportServiceDeps {
   paths: RuntimePaths;
@@ -97,19 +98,22 @@ function redactDeep(value: unknown, maxString = 4000, depth = 0): unknown {
   return value;
 }
 
-export function buildReportModel(input: { project: Project; task: Task | null; findings: Finding[]; tasks: Task[]; findingRepo: FindingRepo; taskRepo: TaskRepo; title: string }): ReportModel {
+export function buildReportModel(input: { project: Project; task: Task | null; findings: Finding[]; tasks: Task[]; findingRepo: FindingRepo; taskRepo: TaskRepo; title: string; artifactRoot?: string }): ReportModel {
   const { project, task, findings, tasks, findingRepo, taskRepo, title } = input;
   const models: FindingModel[] = findings.map((f) => {
     const evidence: EvidenceModel[] = f.evidence.map((e) => {
       let imageDataUri: string | null = null;
       if (e.kind === 'screenshot' && e.artifactId) {
         const row = findingRepo.getEvidenceRow(e.id);
-        if (row?.file_path && fs.existsSync(row.file_path)) {
+        if (row?.file_path) {
           try {
-            const stat = fs.statSync(row.file_path);
-            if (stat.size <= 1.5 * 1024 * 1024) imageDataUri = 'data:image/png;base64,' + fs.readFileSync(row.file_path).toString('base64');
+            const checked = checkArtifactPathContained(row.file_path, input.artifactRoot ? [input.artifactRoot] : []);
+            if (checked.allowed && checked.realPath) {
+              const stat = fs.statSync(checked.realPath);
+              if (stat.isFile() && stat.size <= 1.5 * 1024 * 1024) imageDataUri = 'data:image/png;base64,' + fs.readFileSync(checked.realPath).toString('base64');
+            }
           } catch {
-            /* ignore missing image */
+            /* ignore missing/rejected image */
           }
         }
       }
@@ -648,7 +652,7 @@ export class ReportService {
     const tasks = this.deps.tasks.list({ projectId: project.id, limit: 500 });
     const scopeLines = task ? new ScopeEngine(task.scope).describe() : new ScopeEngine(this.deps.projects.listScopes(project.id)).describe();
     const title = (input.title || (task ? `${project.name} — ${task.title}` : `${project.name} — Security Assessment Report`)).slice(0, 200);
-    const model = buildReportModel({ project, task, findings, tasks, findingRepo: this.deps.findings, taskRepo: this.deps.tasks, title });
+    const model = buildReportModel({ project, task, findings, tasks, findingRepo: this.deps.findings, taskRepo: this.deps.tasks, title, artifactRoot: this.deps.paths.evidenceDir });
     model.scopeLines = scopeLines;
     const formats = input.formats?.length ? [...new Set(input.formats)] : (['markdown', 'html'] as const);
     const output: Report[] = [];

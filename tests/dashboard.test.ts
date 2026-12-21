@@ -295,7 +295,7 @@ test('dashboard v2: attack surface, knowledge CRUD, agent fleet, tools & playboo
   await page.locator('.health-hero').waitFor({ timeout: 8000 });
   await page.locator('.health-check', { hasText: 'SQLite database integrity' }).locator('.badge', { hasText: 'Ok' }).waitFor({ timeout: 8000 });
   assert.ok((await page.locator('.health-checks .health-check').count()) >= 6);
-  assert.ok((await page.locator('.page').innerText()).includes('DRIFT v0.2.0'));
+  assert.ok((await page.locator('.page').innerText()).includes('DRIFT v0.2.1'));
   await page.getByRole('button', { name: 'Run checks' }).click();
   await page.locator('.health-hero').waitFor();
   await shot('20-system-health');

@@ -71,6 +71,7 @@ interface Session {
   blocked: Array<{ url: string; reason: string; ts: string }>;
   extraHeaders: Record<string, string>;
   closing?: boolean;
+  closed?: boolean;
   proxy?: BrowserEgressProxy;
   onBlocked?: (url: string, reason: string) => void;
   sandboxDisabled: boolean;
@@ -130,8 +131,16 @@ export class BrowserManager {
     const key = this.key(taskId, role);
     const existing = this.sessions.get(key);
     if (existing) {
-      existing.onBlocked = hooks.onBlocked;
-      return existing;
+      let alive = !existing.closed && !existing.closing;
+      if (alive) {
+        try { existing.context.pages(); } catch { alive = false; }
+      }
+      if (alive) {
+        existing.onBlocked = hooks.onBlocked;
+        return existing;
+      }
+      this.sessions.delete(key);
+      await existing.proxy?.close().catch(() => undefined);
     }
     const exe = findBrowserExecutable();
     if (!exe) throw new Error('No Chromium/Chrome/Edge browser found. Install one or set DRIFT_BROWSER_PATH.');
@@ -213,6 +222,7 @@ export class BrowserManager {
     }).catch(() => undefined);
     const session: Session = { context, blocked: [], extraHeaders: {}, proxy, onBlocked: hooks.onBlocked, sandboxDisabled };
     context.on('close', () => {
+      session.closed = true;
       if (this.sessions.get(key) === session) this.sessions.delete(key);
       void proxy.close().catch(() => undefined);
     });
@@ -469,7 +479,11 @@ export class BrowserManager {
           return { ok: false, action, error: `Unknown browser action "${action}". Supported: navigate, snapshot, click, fill, press, evaluate_js, screenshot, cookies, storage, set_headers, clear_cookies, back, reload, wait, close.` };
       }
     } catch (err) {
-      return { ok: false, action, error: (err as Error).message.split('\n')[0] };
+      const msg = (err as Error).message.split('\n')[0] ?? '';
+      if (/closed|disconnected|crash|detached|target page/i.test(msg)) {
+        await this.closeRole(taskId, role, { wipeProfile: false }).catch(() => undefined);
+      }
+      return { ok: false, action, error: msg };
     }
   }
 
@@ -482,12 +496,14 @@ export class BrowserManager {
     const key = this.key(taskId, role);
     const s = this.sessions.get(key);
     if (s) {
+      s.closing = true;
       this.sessions.delete(key);
       try {
         await s.context.close();
       } catch {
         /* ignore */
       }
+      s.closed = true;
       await s.proxy?.close().catch(() => undefined);
     }
     const wipe = opts.wipeProfile ?? role === 'verifier';

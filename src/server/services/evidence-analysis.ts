@@ -2,6 +2,7 @@
 // These functions never accept model reasoning text as proof. They inspect the actual captured
 // requests/responses, artifact bytes, headers, ordering and relationships between fresh evidence.
 import fs from 'node:fs';
+import path from 'node:path';
 import crypto from 'node:crypto';
 import type { HttpTraffic } from '../../shared/types.js';
 import type { ArtifactRow } from '../repositories/tasks.js';
@@ -22,6 +23,40 @@ export interface ArtifactInspection {
   hasContent: boolean;
   text: string;
   detail: string;
+}
+
+// Artifact files are produced only inside the server-managed evidence directory. Paths are
+// checked with realpath containment before reading so DB tampering or a symlink swap cannot
+// make evidence verification/reporting read arbitrary local files.
+let artifactAllowedRoots: string[] = [];
+
+export function configureArtifactAllowedRoots(roots: string[]): void {
+  artifactAllowedRoots = roots.filter(Boolean).map((r) => path.resolve(r));
+}
+
+export function checkArtifactPathContained(filePath: string, allowedRoots: string[] = artifactAllowedRoots): { allowed: boolean; realPath?: string; detail?: string } {
+  if (!allowedRoots.length) {
+    try { return { allowed: true, realPath: fs.realpathSync(filePath) }; } catch (err) { return { allowed: false, detail: `artifact file missing or unreadable: ${(err as Error).message}` }; }
+  }
+  try {
+    const realFile = fs.realpathSync(filePath);
+    const roots = allowedRoots.map((r) => { try { return fs.realpathSync(r); } catch { return path.resolve(r); } });
+    if (!roots.some((root) => realFile === root || realFile.startsWith(root + path.sep))) {
+      return { allowed: false, detail: 'artifact file rejected: path is outside the allowed evidence directory (containment failure)' };
+    }
+    return { allowed: true, realPath: realFile };
+  } catch (err) {
+    return { allowed: false, detail: `artifact file missing or unreadable: ${(err as Error).message}` };
+  }
+}
+
+/** Stream-hash a contained artifact file without loading the full file into memory. */
+export function sha256ContainedFile(filePath: string, allowedRoots: string[] = artifactAllowedRoots): { ok: boolean; sha256: string; size: number; detail: string } {
+  const checked = checkArtifactPathContained(filePath, allowedRoots);
+  if (!checked.allowed || !checked.realPath) return { ok: false, sha256: '', size: 0, detail: checked.detail ?? 'artifact path rejected' };
+  const h = hashFileSync(checked.realPath);
+  if (!h.exists) return { ok: false, sha256: '', size: 0, detail: h.error ?? 'artifact unreadable' };
+  return { ok: true, sha256: h.sha, size: h.size, detail: 'ok' };
 }
 
 function hashFileSync(filePath: string): { exists: boolean; sha: string; size: number; preview: string; error?: string } {
@@ -65,9 +100,22 @@ export function inspectArtifact(row: ArtifactRow, expectedSha256?: string | null
   let exists = false;
   let detail = '';
   if (row.file_path) {
-    const h = hashFileSync(row.file_path);
-    exists = h.exists; actualSha = h.sha; size = h.size; text = h.preview;
-    if (!h.exists) detail = `artifact file missing or unreadable: ${h.error ?? 'not found'}`;
+    const contained = checkArtifactPathContained(row.file_path);
+    if (!contained.allowed || !contained.realPath) {
+      exists = false;
+      detail = contained.detail ?? 'artifact file rejected';
+    } else {
+      let st: fs.Stats | null = null;
+      try { st = fs.statSync(contained.realPath); } catch { st = null; }
+      if (!st || !st.isFile()) {
+        exists = false;
+        detail = 'artifact file missing or not a regular file';
+      } else {
+        const h = hashFileSync(contained.realPath);
+        exists = h.exists; actualSha = h.sha; size = h.size; text = h.preview;
+        if (!h.exists) detail = `artifact file missing or unreadable: ${h.error ?? 'not found'}`;
+      }
+    }
   } else if (row.content_text !== null && row.content_text !== undefined) {
     const buf = Buffer.from(String(row.content_text), 'utf8');
     exists = true; actualSha = crypto.createHash('sha256').update(buf).digest('hex'); size = buf.length; text = buf.subarray(0, 256 * 1024).toString('utf8');

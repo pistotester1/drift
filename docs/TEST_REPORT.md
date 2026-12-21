@@ -1,8 +1,22 @@
-# DRIFT Test Report — current pre-1.0 line (0.2.0 Milestone D) with historical records
+# DRIFT Test Report — current pre-1.0 line (0.2.1 Milestone E) with historical records
 
 Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed.
 
-> **Versioning note:** product version is **0.2.0** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema remains **5**. The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2) and D (0.2.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+> **Versioning note:** product version is **0.2.1** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema remains **5**. The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0) and E (0.2.1) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+
+## 0.2.1 Milestone E — reliability, performance, containment, concurrency/recovery and adapter edge hardening
+
+- Typecheck + build: PASS (`npm run typecheck`, `npm test` build).
+- Full Linux suite (`npm test`, final code): **124 tests · 122 passed · 0 failed · 2 skipped** (~405s; skips: env-gated Windows/Wine and key-gated TokenRouter live). No assertions weakened/skipped; Dashboard Playwright E2E flows passed.
+- New `tests/hardening-0_2_1.test.ts` (6 tests):
+  1. Artifact containment: 6MB in-evidence artifact streams/hashes with bounded preview; outside path with matching sha rejected; symlink inside evidenceDir escaping outside rejected; manifest hashes only contained artifacts (`outside/link fileSha256=null`).
+  2. Lease/concurrency recovery: active lease cannot be stolen; expired lease heartbeat rejected; expired claim recovers node (`recoveredOnClaim`) and increments attempt; stale claim token cannot complete/fail; exhausted lease not reclaimed; concurrent claims have one winner; two concurrent validator triage HTTP calls yield one success, one stored decision and one event.
+  3. Performance: skill cache hits recorded; 25 cached retrievals deterministic and fast; 160-node exploration graph + 80 coverage records plan within bounded time with cycle ledger and selected <= maxDispatch.
+  4. Adapter edges: detached grandchild holding inherited stdio after parent group kill; timeout promise still settles via watchdog near 5s timeout + 1.2s fallback; malformed JSONL emits warning and valid row still parses; 9MB output hard-capped with truncation warning and bounded artifact <6MB.
+  5. Browser recovery: closing session during in-flight wait fails cleanly, next navigate relaunches and captures traffic; idempotent closeRole/closeTask cleanup.
+  6. Restart/migration: reopen same data dir preserves project/task, schema v5, idempotent migrate, `PRAGMA quick_check=ok`, `/api/health` version `0.2.1`.
+- Windows/Wine: first run after code changes hit a transient 60s CLI `tasks watch --json` harness timeout under load; Wine watch harness timeouts were raised to 90s without changing assertions, and the rerun with real win32 Node v22.23.3 under Wine passed: **1 passed, 0 failed, 0 skipped** (~82.8s). Earlier 0.2.0 Wine run passed ~82.5s.
+- 0.2.0 live TokenRouter and live prompt A/B reports remain in `docs/PROMPT_AB_LIVE_0_2.*`; hosted GitHub Actions remains unexecuted (token lacks `workflow` scope).
 
 ## 0.2.0 Milestone D — expanded hunting, prompt contracts/retrieval/outcomes, Chat ambiguity/multi-intent, provider circuit breaker/fallback
 

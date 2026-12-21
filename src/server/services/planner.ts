@@ -512,25 +512,41 @@ export class PlannerService {
   }
 
   claimIntent(task: Task, nodeId: string, worker: string, opts: { leaseMs?: number; now?: Date } = {}): { ok: boolean; node?: ExplorationNode; error?: string } {
-    const node = this.deps.exploration.get(nodeId);
+    let node = this.deps.exploration.get(nodeId);
     if (!node || node.taskId !== task.id) return { ok: false, error: 'intent not found' };
+    const now = opts.now ?? new Date();
+    const nowIsoStr = now.toISOString();
+    // A claim on an expired lease recovers that single node first; an active lease is never stolen (prevents duplicate dispatch).
+    if (['claimed', 'in_progress'].includes(node.status)) {
+      const activeLease = node.leaseExpiresAt && node.leaseExpiresAt >= nowIsoStr;
+      if (activeLease) return { ok: false, error: `intent ${node.id} has an active lease held by ${node.claimedBy || 'another worker'} until ${node.leaseExpiresAt}; cannot claim` };
+      const priorAttempts = Number(node.attempts ?? 0);
+      const priorMax = Math.max(1, Number(node.maxAttempts ?? 2));
+      const retryable = priorAttempts < priorMax;
+      const recovered = this.deps.exploration.update(task.id, node.id, {
+        status: retryable ? 'open' : 'failed', claimToken: null, leaseExpiresAt: null, claimedBy: '', assignedTo: '', result: retryable ? '' : 'lease expired after max attempts',
+        metadata: { ...node.metadata, recoveredAt: nowIsoStr, lastError: 'worker lease expired (worker crashed/paused/timed out)', recoveredOnClaim: true },
+      });
+      if (!recovered || recovered.status !== 'open') return { ok: false, error: `intent ${node.id} lease expired after max attempts (${priorAttempts}/${priorMax}); update/reopen or create a new hypothesis with new evidence` };
+      node = recovered;
+    }
     if (!['open', 'failed'].includes(node.status)) return { ok: false, error: `intent ${node.id} is ${node.status}; cannot claim` };
     const attempts = Number(node.attempts ?? 0);
     const maxAttempts = Math.max(1, Number(node.maxAttempts ?? 2));
     if (attempts >= maxAttempts) return { ok: false, error: `intent ${node.id} exhausted max attempts (${attempts}/${maxAttempts}); update/reopen or create a new hypothesis with new evidence` };
-    const now = opts.now ?? new Date();
     const leaseMs = Math.max(5000, opts.leaseMs ?? 180000);
     const claimToken = randomToken(12);
     const updated = this.deps.exploration.update(task.id, node.id, {
-      status: 'claimed', claimedBy: worker, claimToken, claimedAt: now.toISOString(), lastHeartbeatAt: now.toISOString(), leaseExpiresAt: new Date(now.getTime() + leaseMs).toISOString(), attempts: attempts + 1, assignedTo: worker,
+      status: 'claimed', claimedBy: worker, claimToken, claimedAt: nowIsoStr, lastHeartbeatAt: nowIsoStr, leaseExpiresAt: new Date(now.getTime() + leaseMs).toISOString(), attempts: attempts + 1, assignedTo: worker,
     });
     return { ok: true, node: updated };
   }
 
   heartbeat(task: Task, nodeId: string, claimToken: string, opts: { leaseMs?: number; now?: Date } = {}): boolean {
     const node = this.deps.exploration.get(nodeId);
-    if (!node || node.taskId !== task.id || node.claimToken !== claimToken || !['claimed', 'in_progress'].includes(node.status)) return false;
+    if (!node || node.taskId !== task.id || !claimToken || node.claimToken !== claimToken || !['claimed', 'in_progress'].includes(node.status)) return false;
     const now = opts.now ?? new Date();
+    if (node.leaseExpiresAt && node.leaseExpiresAt < now.toISOString()) return false;
     const leaseMs = Math.max(5000, opts.leaseMs ?? 180000);
     this.deps.exploration.update(task.id, nodeId, { lastHeartbeatAt: now.toISOString(), leaseExpiresAt: new Date(now.getTime() + leaseMs).toISOString(), status: 'in_progress' });
     return true;
@@ -539,7 +555,7 @@ export class PlannerService {
   completeIntent(task: Task, nodeId: string, opts: { claimToken?: string; status?: 'done' | 'blocked' | 'dead'; result?: string } = {}): { ok: boolean; node?: ExplorationNode; error?: string } {
     const node = this.deps.exploration.get(nodeId);
     if (!node || node.taskId !== task.id) return { ok: false, error: 'intent not found' };
-    if (opts.claimToken && node.claimToken && opts.claimToken !== node.claimToken) return { ok: false, error: 'claim token mismatch (lease lost)' };
+    if (opts.claimToken !== undefined && opts.claimToken !== (node.claimToken ?? '')) return { ok: false, error: 'claim token mismatch (lease lost)' };
     const status = opts.status ?? 'done';
     const updated = this.deps.exploration.update(task.id, nodeId, { status, result: (opts.result ?? node.result ?? '').slice(0, 6000), claimToken: null, leaseExpiresAt: null, metadata: { ...node.metadata, completedAt: nowIso() } });
     return { ok: true, node: updated };
@@ -548,7 +564,7 @@ export class PlannerService {
   failIntent(task: Task, nodeId: string, opts: { claimToken?: string; error?: string } = {}): { ok: boolean; node?: ExplorationNode; retryable?: boolean; error?: string } {
     const node = this.deps.exploration.get(nodeId);
     if (!node || node.taskId !== task.id) return { ok: false, error: 'intent not found' };
-    if (opts.claimToken && node.claimToken && opts.claimToken !== node.claimToken) return { ok: false, error: 'claim token mismatch (lease lost)' };
+    if (opts.claimToken !== undefined && opts.claimToken !== (node.claimToken ?? '')) return { ok: false, error: 'claim token mismatch (lease lost)' };
     const attempts = Number(node.attempts ?? 0);
     const maxAttempts = Math.max(1, Number(node.maxAttempts ?? 2));
     const retryable = attempts < maxAttempts;

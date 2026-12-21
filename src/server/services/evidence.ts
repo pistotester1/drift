@@ -10,6 +10,7 @@ import { AuditRepo } from '../repositories/settings.js';
 import { EventBus } from '../events.js';
 import { safeParse } from '../repositories/settings.js';
 import type { EvidenceManifest, Task } from '../../shared/types.js';
+import { sha256ContainedFile } from './evidence-analysis.js';
 
 interface ManifestRow {
   id: string;
@@ -85,8 +86,9 @@ export class EvidenceService {
     const artifacts = this.tasks.listArtifacts(task.id).slice().reverse().map((a) => {
       const row = this.tasks.getArtifactRow(a.id);
       let fileSha: string | null = null;
-      if (row?.file_path && fs.existsSync(row.file_path)) {
-        try { fileSha = sha256(fs.readFileSync(row.file_path)); } catch { fileSha = null; }
+      if (row?.file_path) {
+        const hashed = sha256ContainedFile(row.file_path, [this.evidenceDir]);
+        fileSha = hashed.ok ? hashed.sha256 : null;
       }
       return {
         id: a.id,
@@ -113,7 +115,10 @@ export class EvidenceService {
           }
           if ((e.kind === 'screenshot' || e.kind === 'artifact') && e.artifactId) {
             const row = this.tasks.getArtifactRow(e.artifactId);
-            if (row?.file_path && fs.existsSync(row.file_path)) return sha256(fs.readFileSync(row.file_path));
+            if (row?.file_path) {
+              const hashed = sha256ContainedFile(row.file_path, [this.evidenceDir]);
+              if (hashed.ok) return hashed.sha256;
+            }
             if (row?.content_text !== null && row?.content_text !== undefined) return sha256(row.content_text);
           }
         } catch { /* fall through */ }

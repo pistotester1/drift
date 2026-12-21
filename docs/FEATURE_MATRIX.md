@@ -168,3 +168,14 @@ Limitations: live TokenRouter/LLM validation and Wine/win32 validation were not 
 | Chat intelligence | Clarification for multiple targets/retest finding context/chain components; ordered multi-intent secondary execution incl. controls/retest/chain with status/steer/coverage; explicit terminal supersession | `src/server/services/chat-intents.ts`, `src/server/services/chat.ts`, `tests/chat-0_2.test.ts` |
 | Provider resilience/cost | Runtime circuit breaker closed/open/half-open, failure threshold/cooldown, fail-fast/fallback counters, capability-aware fallback (tools/reasoning constraints), fallback telemetry/preference preservation, conservative cost-basis merging, health/reset API/CLI/UI | `src/server/providers/service.ts`, `src/server/agent/orchestrator.ts`, Providers/Settings UI, `tests/providers-0_2.test.ts` |
 | Live verification | Env-key live TokenRouter model probe passed (~55.1s); live prompt A/B executed once (~4 real requests) and reported honestly including baseline-outperforms-long-prompt result on crude regex checks; Wine/win32 Node 0.2.0 passed (~82.5s); full Linux suite 118 tests / 116 passed / 2 skipped | `docs/TEST_REPORT.md`, `docs/PROMPT_AB_LIVE_0_2.md`, `docs/TESTING.md` |
+
+
+## 8. 0.2.1 milestone hardening additions (controlled pre-1.0, schema v5 unchanged)
+
+| Area | Added in 0.2.1 | Evidence |
+| --- | --- | --- |
+| Evidence filesystem containment | Realpath containment in evidence directory for artifact verification/manifests/report embedding; streaming contained hashes; symlink/outside rejection | `src/server/services/evidence-analysis.ts`, `evidence.ts`, `reports/service.ts`, `tests/hardening-0_2_1.test.ts` |
+| Planner concurrency/leases | Active lease protection, expired-lease claim recovery with attempt caps, exact claim-token completion/failure, expired heartbeat rejection, concurrent validator triage single-shot | `src/server/services/planner.ts`, gateway/HTTP tests, `tests/hardening-0_2_1.test.ts` |
+| Performance/caching | Playbook per-file mtime/size cache + direct `getSkill`, cache diagnostics, bounded large-graph planning test, catalog core prompt version fix | `src/server/catalog.ts`, `tests/hardening-0_2_1.test.ts` |
+| Adapter/browser/recovery edges | Version cache stamp, process-tree watchdog settlement, malformed JSON warnings, oversized output cap/bounded artifact, browser stale-session cleanup + in-flight close recovery, idempotent restart/migration quick_check | `src/server/tools/adapters/service.ts`, `src/server/tools/browser.ts`, `tests/hardening-0_2_1.test.ts` |
+| Verification | Full suite 124 tests / 122 passed / 2 skipped; Wine initial watch timeout rerun passed (~82.8s) after timeout hardening; 0.2.0 live TokenRouter/prompt A/B reports retained | `docs/TEST_REPORT.md`, `docs/CHANGELOG.md` |

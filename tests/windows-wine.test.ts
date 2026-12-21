@@ -20,7 +20,7 @@ function toWin(p: string): string {
   return 'Z:' + path.resolve(p).replace(/\//g, '\\');
 }
 
-test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, verification, retest, v2 CLI parity, pause/resume, reports, stop', { skip: !enabled ? 'Set DRIFT_WINE_TEST=1, DRIFT_WINE_PREFIX and DRIFT_WIN_NODE to run' : false, timeout: 260000 }, async () => {
+test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, verification, retest, v2 CLI parity, pause/resume, reports, stop', { skip: !enabled ? 'Set DRIFT_WINE_TEST=1, DRIFT_WINE_PREFIX and DRIFT_WIN_NODE to run' : false, timeout: 320000 }, async () => {
   let lab: Lab | undefined;
   let mock: MockLlm | undefined;
   const dataLin = `/var/tmp/drift-wine-test-${process.pid}`;
@@ -34,7 +34,7 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
   fs.mkdirSync(ioDir, { recursive: true });
   let calls = 0;
 
-  const run = async (args: string[], timeoutMs = 45000): Promise<{ code: number | null; stdout: string; stderr: string }> => {
+  const run = async (args: string[], timeoutMs = 60000): Promise<{ code: number | null; stdout: string; stderr: string }> => {
     const outFile = path.join(ioDir, `out-${++calls}.txt`);
     const errFile = path.join(ioDir, `err-${++calls}.txt`);
     const outFd = fs.openSync(outFile, 'w');
@@ -96,7 +96,7 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
     // Full assessment + independent verification with real Pi child processes on Windows Node.
     const task = await json(['tasks', 'create', '--project', project.id, '--title', 'Windows assessment', '--target', lab.url, '--authorized', '--authorization-note', 'Owned Windows Wine test lab', '--allow-state-changes', '--start'], 60000);
     assert.ok(['running', 'completed'].includes(task.status));
-    const watch = await run(['tasks', 'watch', task.id, '--json'], 60000);
+    const watch = await run(['tasks', 'watch', task.id, '--json'], 90000);
     assert.equal(watch.code, 0, watch.stderr);
     const watchLines = watch.stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
     const final = [...watchLines].reverse().find((x) => x.kind === 'task' && ['completed', 'failed', 'canceled', 'stopped'].includes(x.task.status))?.task;
@@ -117,7 +117,7 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
     const xss = findings.find((f: any) => f.category === 'xss');
     lab.state.fixed = true;
     const retest = await json(['findings', 'retest', xss.id, '--notes', 'Fixed build verified on Windows']);
-    const rtw = await run(['tasks', 'watch', retest.task.id, '--json'], 60000);
+    const rtw = await run(['tasks', 'watch', retest.task.id, '--json'], 90000);
     assert.equal(rtw.code, 0, rtw.stderr);
     const rtwLines = rtw.stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
     assert.ok(rtwLines.some((x) => x.kind === 'event' && x.event.type === 'retest_result' && /FIXED/.test(x.event.message)));
@@ -180,7 +180,7 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
     const adaptersWin = await json(['adapters', 'list']);
     assert.equal(adaptersWin.adapters.length, 9);
     const healthWin = await json(['system', 'health']);
-    assert.equal(healthWin.version, '0.2.0');
+    assert.equal(healthWin.version, '0.2.1');
     assert.ok(healthWin.governor && healthWin.governor.limits);
     assert.ok(Array.isArray(healthWin.adapters) && healthWin.adapters.length === 9);
     assert.ok(Number.isFinite(healthWin.counts.toolExecutions));
@@ -200,7 +200,7 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
     mock.state.delayMs = 0;
     const resumed = await json(['tasks', 'resume', ptask.id]);
     assert.ok(['running', 'completed'].includes(resumed.status));
-    const pw = await run(['tasks', 'watch', ptask.id, '--json'], 60000);
+    const pw = await run(['tasks', 'watch', ptask.id, '--json'], 90000);
     const pLines = pw.stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
     const pFinal = [...pLines].reverse().find((x) => x.kind === 'task' && ['completed', 'failed', 'canceled', 'stopped'].includes(x.task.status))?.task;
     assert.equal(pFinal?.status, 'completed', `windows pause/resume task failed: ${pFinal?.error}`);

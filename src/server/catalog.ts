@@ -22,7 +22,7 @@ export const TOOL_CATALOG: ToolInfo[] = [
   { name: 'drift_http', label: 'HTTP gateway', category: 'Web', risk: 'network', description: 'Send an in-scope HTTP(S) request; captures redacted traffic; named cookie jars; state-changing methods need approval.', roles: ALL },
   { name: 'drift_browser', label: 'Headless browser', category: 'Browser', risk: 'network', description: 'Scope-filtered Chromium: navigate, snapshot, fill, click, press, JS evaluation, screenshots/artifacts, cookies, storage, headers.', roles: ALL },
   { name: 'drift_recon', label: 'Recon & probes', category: 'Recon', risk: 'network', description: 'dns, tls, ports, subdomains, fingerprint, robots, security_headers, cors, methods, sensitive_paths, crawl, js_analysis (AST), openapi, graphql, jwt_analyze, content_discovery, parameters, auth_surface, api_inventory, playbook.', roles: ALL },
-  { name: 'drift_test', label: 'Controlled vulnerability tests', category: 'Hunting', risk: 'network', description: 'Differential, XSS, SQLi/NoSQLi, SSTI, command injection, path traversal, open redirect, CORS, host header, cache, HPP, prototype pollution, SSRF callback, authz matrix, IDOR scan, session/tenant comparison, mass assignment with persisted read-back, workflow and race tests with baseline controls.', roles: ALL },
+  { name: 'drift_test', label: 'Controlled vulnerability tests', category: 'Hunting', risk: 'network', description: 'Deterministic controlled probes with paired controls: differential, XSS, SQLi/NoSQLi (repeated boolean controls), SSTI, command injection, path traversal, open redirect, CORS, host header, cache replay/cacheability, HPP, prototype pollution, SSRF callback, authz matrix, IDOR/session/tenant comparison (own-tenant filtering), mass assignment with persisted read-back, workflow, race with mandatory persisted before/after read-back, JWT trust, OAuth redirect_uri, GraphQL field/batch authz, file upload/download, WebSocket authz/CSWSH, API method/content-type matrix and session lifecycle probes.', roles: ALL },
   { name: 'drift_coverage', label: 'Coverage ledger', category: 'Orchestration', risk: 'internal', description: 'Inspect/record testing coverage per endpoint/method/vuln class/identity and identify gaps before finishing.', roles: ALL },
   { name: 'drift_tool', label: 'External tool adapters', category: 'Hunting', risk: 'network', description: 'Run confined external tool adapters (nuclei, httpx, subfinder, katana, naabu, dnsx, ffuf, semgrep, zap) through scope-enforced fixed argv, isolated workspaces and structured parsing.', roles: ALL },
   { name: 'drift_traffic', label: 'Traffic inspector', category: 'Evidence', risk: 'read', description: 'List or fetch captured HTTP traffic for this task.', roles: ALL },
@@ -324,24 +324,54 @@ function roleDefaultsForBundle(roleId?: string): { skills: string[]; rationale: 
   return { skills: ['web-testing', 'api-testing', 'engagement-planning', 'verification'], rationale: 'General assessment methodology baseline.' };
 }
 
+// Per-file mtime/size-validated cache: playbook retrieval and repeated catalog reads no longer re-read 38 files on every call,
+// while edits to a skill file invalidate automatically. Bounded to the fixed skill metadata set.
+const skillFileCache = new Map<string, { mtimeMs: number; size: number; skill: SkillInfo }>();
+const skillCacheStats = { hits: 0, misses: 0 };
+
+function loadSkillFile(name: string, meta: { title: string; description: string; tags: string[]; roles: string[] }, dir: string): SkillInfo {
+  const file = path.join(dir, `${name}.md`);
+  let st: fs.Stats | null = null;
+  try { st = fs.statSync(file); } catch { st = null; }
+  if (st) {
+    const cached = skillFileCache.get(file);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      skillCacheStats.hits++;
+      return cached.skill;
+    }
+  }
+  skillCacheStats.misses++;
+  let content = '';
+  try {
+    content = fs.readFileSync(file, 'utf8');
+  } catch {
+    content = `# ${meta.title}\n\nSkill file missing.`;
+  }
+  const skill: SkillInfo = { name, ...meta, content, bytes: Buffer.byteLength(content) };
+  if (st) skillFileCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, skill });
+  return skill;
+}
+
 export function listSkills(): SkillInfo[] {
   const dir = skillsDir();
   const out: SkillInfo[] = [];
-  for (const [name, meta] of Object.entries(SKILL_META)) {
-    const file = path.join(dir, `${name}.md`);
-    let content = '';
-    try {
-      content = fs.readFileSync(file, 'utf8');
-    } catch {
-      content = `# ${meta.title}\n\nSkill file missing.`;
-    }
-    out.push({ name, ...meta, content, bytes: Buffer.byteLength(content) });
-  }
+  for (const [name, meta] of Object.entries(SKILL_META)) out.push(loadSkillFile(name, meta, dir));
   return out;
 }
 
 export function getSkill(name: string): SkillInfo | undefined {
-  return listSkills().find((s) => s.name === name || s.title.toLowerCase() === name.toLowerCase());
+  const dir = skillsDir();
+  const meta = SKILL_META[name];
+  if (meta) return loadSkillFile(name, meta, dir);
+  const lower = String(name ?? '').toLowerCase();
+  const entry = Object.entries(SKILL_META).find(([n, m]) => n.toLowerCase() === lower || m.title.toLowerCase() === lower);
+  if (!entry) return undefined;
+  return loadSkillFile(entry[0], entry[1], dir);
+}
+
+/** Lightweight diagnostics for tests/health: cache hit/miss counts for skill file reads. */
+export function skillCacheDiagnostics(): { entries: number; hits: number; misses: number } {
+  return { entries: skillFileCache.size, hits: skillCacheStats.hits, misses: skillCacheStats.misses };
 }
 
 export function resolveSkillNames(input: unknown): string[] {

@@ -497,7 +497,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           specialists: SPECIALISTS,
           roles: ['assessment', 'specialist', 'verifier', 'retest', 'planner', 'validator', 'chain_analyst', 'impact_escalation', 'reporter'],
           promptRoles: rolePromptMeta(),
-          promptCoreVersion: 'core-2026.12-v4.1',
+          promptCoreVersion: CORE_PROMPT_VERSION,
           autonomyModes: AUTONOMY_MODES,
           externalTools: detectExternalTools(Boolean(url.searchParams.get('refresh'))),
           webhookEvents: WEBHOOK_EVENTS,

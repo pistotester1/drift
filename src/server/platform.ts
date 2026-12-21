@@ -45,6 +45,7 @@ import { PlannerCycleRepo } from './repositories/planner.js';
 import { PlaybookLoadRepo } from './repositories/playbooks.js';
 import { FalsePositiveIntelligenceService } from './services/false-positive.js';
 import { PromptEvaluationService } from './services/prompt-eval.js';
+import { configureArtifactAllowedRoots } from './services/evidence-analysis.js';
 
 export interface Platform {
   config: ServerConfig;
@@ -114,6 +115,7 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const port = opts.port ?? DEFAULT_PORT;
   const paths = runtimePaths(path.resolve(opts.dataDir));
   ensureRuntimeDirs(paths);
+  configureArtifactAllowedRoots([paths.evidenceDir]);
   const db = new Database(paths.dbFile);
   db.migrate();
   const masterKeyHex = loadOrCreateFileSecret(paths.masterKeyFile, 32);

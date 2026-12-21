@@ -1,5 +1,26 @@
 # DRIFT Changelog
 
+## 0.2.1 — Milestone E: reliability, performance, filesystem containment, concurrency/recovery and adapter edge hardening
+
+### Filesystem / evidence integrity
+- Artifact verification now enforces realpath containment inside the server-managed evidence directory before reading: outside paths and symlinks escaping the evidence directory fail verification with an explicit containment detail. Added `configureArtifactAllowedRoots` (configured by `createPlatform`), contained streaming file hashing (`sha256ContainedFile`), bounded 256KB previews and regular-file checks. `EvidenceService` manifest/live-hash paths and `ReportService` screenshot embedding use contained streaming hashes/reads so escaped paths are never hashed or embedded. Added test coverage with valid 6MB artifact streaming, outside file rejection despite matching sha256, symlink escape rejection and manifest `fileSha256=null` for escaped rows.
+
+### Concurrency, leases and single-shot decisions
+- Planner `claimIntent()` now refuses to steal active leases and only recovers an expired lease for that node (resetting claim state, preserving attempts/max-attempts caps and metadata `recoveredOnClaim`). Expired exhausted leases fail honestly instead of being reclaimed. `completeIntent()`/`failIntent()` now require exact claim-token equality when a token is supplied (including after recovery to null), so a stale worker can no longer complete/fail a recovered node; `heartbeat()` rejects expired leases and empty tokens. Added concurrency/lease tests including concurrent claim single-winner, stale-token rejection and concurrent validator triage HTTP requests yielding one success/one decision/one event.
+
+### Performance and catalog consistency
+- Playbook catalog now caches skill files by mtime/size (auto-invalidating on file edits), `getSkill()` reads only the requested playbook, and cache hit/miss diagnostics are exposed (`skillCacheDiagnostics`). Retrieval remains deterministic and repeated cached retrievals are fast; large 160-node exploration-graph planning cycles complete within the bounded test budget (also reusing pre-scored frontier). Fixed `/api/catalog` `promptCoreVersion` hardcode (was stale `core-2026.12-v4.1`) to use `CORE_PROMPT_VERSION`, and updated `drift_test` tool copy to describe the 0.2.0 probe set.
+
+### External adapter edge cases
+- Version probing caches by binary path+size+mtime (so replaced binaries re-probe) and kills the process tree on timeout with fallback settlement. Adapter runs now use a process-group kill + 1.2s watchdog so timeout/cancel/hard-cap promises settle even when a detached descendant keeps inherited stdout/stderr open. Oversized output hard-cap kills/settles and preserves a bounded raw-output artifact with a truncation warning; malformed JSONL lines are surfaced as a warning consistently across adapters via `parseJsonLines` stats. Added mock-binary tests for detached grandchild timeout settlement, malformed-line warning with valid row parsing, and 9MB output bounded artifact handling.
+- Browser sessions detect stale/closed contexts and remove them before relaunch; in-flight close/crash errors clean stale sessions and the next action relaunches a fresh context. Added browser test closing the session during an in-flight `wait` and verifying clean failure + relaunch/completed navigation/traffic provenance.
+- Restart/migration test reopens the same data dir, verifies schema v5, idempotent `migrate()`, `PRAGMA quick_check=ok`, preserved records and product version `0.2.1`.
+- Windows/Wine harness watch timeouts were raised from 60s to 90s (run default 45s→60s) after an initial Wine run hit a transient 60s watch-harness timeout under load; the test assertions are unchanged and the rerun passed.
+
+### Verification
+- Product version `0.2.1`; database schema remains **5**; historical v5 artifacts untouched.
+- `npm run typecheck` PASS. Full Linux suite (`npm test`): **124 tests · 122 passed · 0 failed · 2 skipped** (default skips: env-gated Wine and key-gated TokenRouter live). New `tests/hardening-0_2_1.test.ts` adds 6 tests. Windows win32 Node v22.23.3 under Wine rerun: **1 passed, 0 failed** (~82.8s; see `docs/TEST_REPORT.md` for the initial transient timeout note). Live TokenRouter probe and live prompt A/B results from 0.2.0 remain separately recorded.
+
 ## 0.2.0 — Milestone D: expanded hunting, prompt contracts/retrieval/outcomes, Chat ambiguity/multi-intent, provider circuit breaker/fallback
 
 ### Hunting engine expansion and strengthened probes

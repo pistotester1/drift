@@ -295,7 +295,7 @@ test('dashboard v2: attack surface, knowledge CRUD, agent fleet, tools & playboo
   await page.locator('.health-hero').waitFor({ timeout: 8000 });
   await page.locator('.health-check', { hasText: 'SQLite database integrity' }).locator('.badge', { hasText: 'Ok' }).waitFor({ timeout: 8000 });
   assert.ok((await page.locator('.health-checks .health-check').count()) >= 6);
-  assert.ok((await page.locator('.page').innerText()).includes('DRIFT v3.0.0'));
+  assert.ok((await page.locator('.page').innerText()).includes('DRIFT v4.0.0'));
   await page.getByRole('button', { name: 'Run checks' }).click();
   await page.locator('.health-hero').waitFor();
   await shot('20-system-health');
@@ -342,7 +342,7 @@ test('dashboard v2: attack surface, knowledge CRUD, agent fleet, tools & playboo
   await page.locator('.nav-link', { hasText: 'Agents' }).click();
   await page.locator('.page-title', { hasText: 'Agents' }).waitFor();
   assert.equal(await page.locator('.agent-role-card').count(), 3);
-  assert.equal(await page.locator('.specialist-card').count(), 8);
+  assert.equal(await page.locator('.specialist-card').count(), 14);
   const agentsText = await page.locator('.page').innerText();
   for (const tName of ['Assessment Lead', 'Independent Verifier', 'Retest Agent', 'Web Application Specialist', 'Access Control Specialist', 'Injection Specialist']) assert.ok(agentsText.includes(tName), tName);
   await shot('17-agents');
@@ -357,7 +357,7 @@ test('dashboard v2: attack surface, knowledge CRUD, agent fleet, tools & playboo
   await page.locator('.filter-bar').getByRole('button', { name: 'Clear' }).click();
   await page.locator('.tabs .tab', { hasText: 'Playbooks' }).click();
   await page.locator('.skill-card').first().waitFor();
-  assert.equal(await page.locator('.skill-card').count(), 8);
+  assert.equal(await page.locator('.skill-card').count(), 26);
   await page.locator('.skill-card', { hasText: 'Authorization Testing' }).getByRole('button', { name: 'Read playbook' }).click();
   await page.locator('.modal .playbook-content').waitFor();
   assert.ok((await page.locator('.modal .playbook-content').innerText()).length > 200);
@@ -448,4 +448,191 @@ test('dashboard v2: attack surface, knowledge CRUD, agent fleet, tools & playboo
 
   assert.deepEqual(pageErrors, [], `browser errors: ${pageErrors.join('\n')}`);
   void projectId;
+});
+
+test('dashboard v4: chat workspace (policy ask -> manual auth -> live engagement), candidates queue, chains, impact assessments, policies, prompt trace, benchmark, promoted-only findings and task v4 tabs', { timeout: 160000 }, async () => {
+  await page.goto(t.baseUrl + '/#/chat', { waitUntil: 'domcontentloaded' });
+  await page.locator('.page-title', { hasText: 'Chat workspace' }).waitFor({ timeout: 10000 });
+
+  // 1. Natural-language Chat-to-Hunt: passive discovery cannot authorize local lab -> asks operator, creates no task.
+  const composer = page.locator('.chat-composer textarea');
+  await composer.fill(`Start hunting on ${lab.url}`);
+  await page.locator('.chat-composer button[type="submit"]').click();
+  await page.waitForURL(/#\/chat\/cnv_/, { timeout: 10000 });
+  const convId = page.url().split('#/chat/')[1].split('?')[0];
+  await page.locator('.chat-bubble', { hasText: 'cannot start active testing' }).waitFor({ timeout: 15000 });
+  assert.ok((await page.locator('.chat-messages').innerText()).includes('authorization'));
+  await shot('24-chat-awaiting-authorization');
+
+  // 2. Operator provides manual scope/authorization -> structured policy + linked autonomous/guided task -> promoted findings in chat context.
+  await composer.fill(`Target ${lab.url}. Scope includes ${lab.url}. This is my authorized lab; out of scope: none. Allow state changes: yes. Guided mode.`);
+  await page.locator('.chat-composer button[type="submit"]').click();
+  await page.locator('.chat-bubble', { hasText: /Started an guided security assessment/ }).waitFor({ timeout: 20000 });
+  await page.locator('.chat-context-card', { hasText: 'LINKED ENGAGEMENT' }).waitFor({ timeout: 10000 });
+  await page.locator('.chat-header .badge-completed').waitFor({ timeout: 50000 });
+  const engagementText = await page.locator('.chat-context-card', { hasText: 'LINKED ENGAGEMENT' }).innerText();
+  assert.ok(engagementText.includes('2 promoted finding(s)'), engagementText);
+  assert.ok((await page.locator('.chat-context-card', { hasText: 'POLICY / SCOPE' }).innerText()).includes('verified'));
+  assert.ok((await page.locator('.chat-header').innerText()).includes('Open task'));
+  // Status quick button works in the UI.
+  await page.locator('.chat-controls button', { hasText: 'Status' }).click();
+  await page.locator('.chat-bubble', { hasText: /Verified\/reportable findings: 2/ }).waitFor({ timeout: 10000 });
+  await shot('25-chat-engaged');
+
+  const convDetail = await t.api('GET', `/api/conversations/${convId}`);
+  const chatTaskId = convDetail.context.task.id as string;
+  const chatTask = await t.api('GET', `/api/tasks/${chatTaskId}`);
+  const promoted = await t.api('GET', `/api/findings?task_id=${chatTaskId}`);
+  assert.equal(promoted.length, 2);
+  const xss = promoted.find((f: any) => f.category === 'xss');
+  const bola = promoted.find((f: any) => f.category === 'bola');
+  assert.ok(xss && bola);
+
+  // Create an internal rejected/policy-ineligible candidate directly in DB to exercise queue UI without polluting main findings.
+  const internal = t.platform.findings.create({
+    taskId: chatTaskId, projectId: chatTask.projectId, title: 'UI candidate excluded by policy', category: 'xss', severity: 'high', confidence: 'high',
+    description: 'Internal candidate used to verify the dashboard candidate queue keeps rejected/policy-ineligible items out of main findings.',
+    impact: 'Potential script execution but excluded by program policy.', remediation: 'n/a', endpoint: `${lab.url}/search`, method: 'GET', parameter: 'q', reproductionSteps: ['one', 'two'],
+  });
+  t.platform.findings.update(internal.id, {
+    verificationStatus: 'falsified', lifecycle: 'rejected', policyEligible: false, policyReason: 'Category xss is excluded by policy', cwe: 'CWE-79',
+    qualityGate: { decision: 'reject', eligible: false, score: 42, checks: [{ id: 'policy_eligibility', label: 'Policy/program eligibility', passed: false, detail: 'Category xss is excluded by policy', blocking: true }], reasons: ['Policy/program eligibility: Category xss is excluded by policy'], cwe: 'CWE-79', suggestedCvss: 7.5, suggestedVector: 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N', evaluatedAt: new Date().toISOString(), evaluator: 'test' },
+  });
+  t.platform.lifecycleEvents.add({ findingId: internal.id, taskId: chatTaskId, stage: 'quality_gate', decision: 'reject', details: { reasons: ['Policy/program eligibility: Category xss is excluded by policy'] }, actor: 'test' });
+
+  // 3. Candidate verification queue page + lifecycle inspection modal.
+  await page.locator('.nav-link', { hasText: 'Candidates' }).click();
+  await page.locator('.page-title', { hasText: 'Candidate verification queue' }).waitFor({ timeout: 10000 });
+  const candRow = page.locator('table.table tbody tr', { hasText: 'UI candidate excluded by policy' });
+  await candRow.waitFor({ timeout: 10000 });
+  assert.ok((await candRow.innerText()).includes('ineligible'));
+  await candRow.getByRole('button', { name: 'Inspect' }).click();
+  await page.locator('.modal', { hasText: 'Quality gate' }).waitFor({ timeout: 8000 });
+  assert.ok((await page.locator('.modal').innerText()).includes('Policy ineligible'));
+  assert.ok((await page.locator('.modal').innerText()).includes('pass') || (await page.locator('.modal').innerText()).includes('fail'));
+  await shot('26-candidates-queue');
+  await page.locator('.modal .modal-close').click();
+  await page.locator('.modal').waitFor({ state: 'detached' });
+
+  // 4. Chains page: click card to inspect hypothesis, components and sequence.
+  const uiChain = t.platform.chains.create({
+    taskId: chatTaskId, projectId: chatTask.projectId, title: 'UI chain hypothesis check: XSS → BOLA', hypothesis: 'Determine whether the UI test chain has a real prerequisite relationship; it must remain a hypothesis unless independently verified.', severity: 'high', confidence: 'low', combinedImpact: 'Unverified hypothesis only.', prerequisites: ['Verified promoted component findings', 'Independent fresh-evidence sequence verification'], testSteps: [{ method: 'GET', url: `${lab.url}/search?q=%3Cscript%3E`, note: 'component 1' }, { method: 'GET', url: `${lab.url}/api/users/2`, note: 'component 2' }], componentFindingIds: [xss.id, bola.id],
+  });
+  await page.locator('.nav-link', { hasText: 'Chains' }).click();
+  await page.locator('.page-title', { hasText: 'Vulnerability chains' }).waitFor({ timeout: 10000 });
+  const chainCard = page.locator('.chain-card', { hasText: 'UI chain hypothesis check' });
+  await chainCard.waitFor({ timeout: 10000 });
+  await chainCard.click();
+  await page.locator('.chain-detail', { hasText: uiChain.id }).waitFor({ timeout: 8000 });
+  const chainDetailText = (await page.locator('.chain-detail').innerText()).toLowerCase();
+  assert.ok(chainDetailText.includes('hypothesis') && chainDetailText.includes('prerequisites') && chainDetailText.includes('component findings'));
+  assert.ok(chainDetailText.includes('reflected xss in search query parameter'));
+  await shot('27-chains');
+
+  // 5. Impact assessments page: automatic not_demonstrated assessments are inspectable and show limitations honestly.
+  await page.locator('.nav-link', { hasText: 'Impact' }).click();
+  await page.locator('.page-title', { hasText: 'Impact & escalation assessments' }).waitFor({ timeout: 10000 });
+  const impCard = page.locator('.chain-card').first();
+  await impCard.waitFor({ timeout: 10000 });
+  await impCard.click();
+  await page.locator('.section-title', { hasText: 'Hypothesis' }).waitFor({ timeout: 8000 });
+  assert.ok((await page.locator('.page').innerText()).includes('not_demonstrated'));
+  await shot('28-impacts');
+
+  // 6. Policies page: create manual authoritative policy, inspect rules/citations, verify enforcement note, delete.
+  await page.locator('.nav-link', { hasText: 'Policies & scope' }).click();
+  await page.locator('.page-title', { hasText: 'Policy & scope intelligence' }).waitFor({ timeout: 10000 });
+  await page.getByRole('button', { name: 'Manual policy' }).click();
+  await page.locator('.modal input[placeholder^="app.example.com"]').fill('app.example.test');
+  await page.locator('.modal textarea').fill('In scope: app.example.test, api.example.test\nOut of scope: admin.example.test\nNot accepted vulnerability classes: csrf\nSafe harbor: good faith security research');
+  await page.locator('.modal').getByRole('button', { name: 'Create policy' }).click();
+  await page.locator('.toast-success', { hasText: 'Manual policy created' }).waitFor({ timeout: 10000 });
+  await page.locator('.section-title', { hasText: 'Structured rules' }).waitFor({ timeout: 8000 });
+  const policyText = await page.locator('.card', { hasText: 'Structured rules' }).last().innerText();
+  assert.ok(policyText.includes('app.example.test') && policyText.includes('admin.example.test'));
+  assert.ok(policyText.includes('csrf'));
+  await shot('29-policies');
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await page.locator('.toast-success', { hasText: 'Policy deleted' }).waitFor({ timeout: 8000 });
+
+  // 7. Prompt system: 17 versioned roles, inspect role definition and rendered prompt trace.
+  await page.locator('.nav-link', { hasText: 'Prompts' }).click();
+  await page.locator('.page-title', { hasText: 'Prompt system' }).waitFor({ timeout: 10000 });
+  await page.locator('.section-title', { hasText: 'Role prompt catalogue' }).waitFor();
+  assert.ok((await page.locator('table.table').first().locator('tbody tr').count()) >= 17);
+  assert.ok((await page.locator('.page').innerText()).includes('chain_analyst'));
+  await page.locator('table.table').first().locator('tbody tr').first().getByRole('button', { name: 'Inspect' }).click();
+  await page.locator('.modal', { hasText: 'Responsibilities' }).waitFor({ timeout: 8000 });
+  assert.ok((await page.locator('.modal').innerText()).toLowerCase().includes('methodology'));
+  await page.locator('.modal .modal-close').click();
+  await page.locator('.modal').waitFor({ state: 'detached' });
+  const historyCard = page.locator('.card', { hasText: 'Rendered prompt trace' });
+  await historyCard.locator('table.table tbody tr').first().waitFor();
+  await historyCard.locator('table.table tbody tr').first().locator('td').first().click();
+  await page.locator('.modal', { hasText: 'Rendered prompt' }).waitFor({ timeout: 8000 });
+  const modalPreText = (await page.locator('.modal .http-pre').allInnerTexts()).join('\n');
+  assert.ok(modalPreText.includes('[DRIFT AGENT ROLE:'));
+  await shot('30-prompts');
+  await page.locator('.modal .modal-close').click();
+  await page.locator('.modal').waitFor({ state: 'detached' });
+
+  // 8. Benchmarks page: latest v4 artifact shows separated datasets, limitations and scenario table.
+  await page.locator('.nav-link', { hasText: 'Benchmarks' }).click();
+  await page.locator('.page-title', { hasText: 'Benchmark results' }).waitFor({ timeout: 10000 });
+  await page.locator('.badge', { hasText: 'BENCHMARK_V4.json' }).waitFor({ timeout: 10000 });
+  const benchText = (await page.locator('.page').innerText()).toLowerCase();
+  assert.ok(benchText.includes('deterministic hunting engine'));
+  assert.ok(benchText.includes('full v4 lifecycle'));
+  assert.ok(benchText.includes('scripted mock-llm end-to-end pipeline'));
+  assert.ok(benchText.includes('live llm end-to-end benchmark'));
+  assert.ok(benchText.includes('not executed'));
+  assert.ok(benchText.includes('limitations'));
+  assert.ok((await page.locator('table.table tbody tr').count()) >= 36);
+  await shot('31-benchmarks');
+
+  // 9. Main findings list stays promoted-only; internal candidate is not listed.
+  await page.locator('.nav-link', { hasText: 'Findings' }).click();
+  await page.locator('.page-title', { hasText: 'Findings' }).waitFor();
+  await page.locator('.finding-row', { hasText: 'Reflected XSS in search query parameter' }).first().waitFor({ timeout: 8000 });
+  assert.equal(await page.locator('.finding-row', { hasText: 'UI candidate excluded by policy' }).count(), 0);
+  assert.ok((await page.locator('.page-sub').innerText()).includes('candidate queue'));
+
+  // 10. Task detail v4 tabs: candidates, exploration, chains, impacts, prompts, coverage dimensions and steer on active task.
+  await page.goto(t.baseUrl + `/#/tasks/${chatTaskId}`, { waitUntil: 'domcontentloaded' });
+  await page.locator('.task-hero h1').waitFor({ timeout: 10000 });
+  await page.locator('.tabs .tab', { hasText: 'Candidates' }).click();
+  await page.locator('table.table tbody tr', { hasText: 'UI candidate excluded by policy' }).waitFor({ timeout: 8000 });
+  await page.locator('.tabs .tab', { hasText: 'Exploration' }).click();
+  await page.locator('.section-title', { hasText: 'Exploration graph' }).waitFor();
+  await page.locator('.tabs .tab', { hasText: 'Chains' }).click();
+  await page.locator('.section-title', { hasText: 'Proposed / verified chains' }).waitFor();
+  await page.locator('.section-title').filter({ hasText: /Proposed \/ verified chains/ }).waitFor();
+  await page.locator('.tabs .tab', { hasText: 'Impacts' }).click();
+  await page.locator('.section-title', { hasText: 'Impact & escalation assessments' }).waitFor();
+  await page.locator('table.table tbody tr', { hasText: 'not_demonstrated' }).first().waitFor();
+  await page.locator('.tabs .tab', { hasText: 'Prompts' }).click();
+  await page.locator('.section-title', { hasText: 'Rendered prompt versions' }).waitFor();
+  await page.locator('table.table tbody tr').first().waitFor();
+  await page.locator('.tabs .tab', { hasText: 'Coverage' }).click();
+  await page.locator('.section-title', { hasText: 'Coverage ledger' }).waitFor();
+  await shot('32-task-v4-tabs');
+
+  // Steer input on an active task.
+  mock.state.delayMs = 600;
+  const active = await t.api('POST', '/api/tasks', { projectId: chatTask.projectId, title: 'UI steer active task', targets: [lab.url], authorized: true, authorizationNote: 'Owned local lab', allowStateChanges: true, maxTurns: 10 });
+  await t.api('POST', `/api/tasks/${active.id}/start`, {});
+  await page.goto(t.baseUrl + `/#/tasks/${active.id}`, { waitUntil: 'domcontentloaded' });
+  await page.locator('.task-hero .badge-running').waitFor({ timeout: 12000 });
+  const steerInput = page.locator('input[placeholder^="Steer the active agent"]');
+  await steerInput.waitFor({ timeout: 8000 });
+  await steerInput.fill('Focus more on API authorization in the dashboard UI test');
+  await page.getByRole('button', { name: 'Steer' }).click();
+  await page.locator('.toast-success', { hasText: 'Steer instruction delivered' }).waitFor({ timeout: 10000 });
+  const steered = await t.api('GET', `/api/tasks/${active.id}`);
+  assert.match(steered.instructions, /Focus more on API authorization in the dashboard UI test/);
+  mock.state.delayMs = 0;
+  await t.api('POST', `/api/tasks/${active.id}/cancel`, {});
+  await waitFor(async () => (await t.api('GET', `/api/tasks/${active.id}`)).status === 'canceled', { timeoutMs: 10000, intervalMs: 100 });
+
+  assert.deepEqual(pageErrors, [], `browser errors: ${pageErrors.join('\n')}`);
 });

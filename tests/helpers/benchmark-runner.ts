@@ -25,7 +25,7 @@ interface SuiteRun {
   gaps: number;
 }
 
-function scenarioToolArgs(s: BenchmarkScenario, labUrl: string): Record<string, unknown> {
+export function scenarioToolArgs(s: BenchmarkScenario, labUrl: string): Record<string, unknown> {
   const base = (path: string) => `${labUrl}${path}`;
   switch (s.vulnClass) {
     case 'xss': return { action: 'xss_scan', url: base(s.endpoint), parameter: s.parameter };
@@ -155,7 +155,7 @@ async function runSuite(t: TestServer, lab: BenchmarkLab, projectId: string, tit
   };
 }
 
-function confusion(results: SuiteRun['results']) {
+export function confusion(results: SuiteRun['results']) {
   const tp = results.filter((r) => r.outcome === 'TP').length;
   const fp = results.filter((r) => r.outcome === 'FP').length;
   const tn = results.filter((r) => r.outcome === 'TN').length;
@@ -170,7 +170,7 @@ function confusion(results: SuiteRun['results']) {
   };
 }
 
-async function runMockAgentBenchmark(): Promise<Record<string, unknown>> {
+export async function runMockAgentBenchmark(): Promise<Record<string, unknown>> {
   const lab = createLab();
   await lab.start();
   const mock = createMockLlm({ expectedKey: 'benchmark-mock-key', labUrl: lab.url });
@@ -196,20 +196,35 @@ async function runMockAgentBenchmark(): Promise<Record<string, unknown>> {
     const durationMs = Date.now() - started;
     const findings = await Promise.all((await t.api('GET', `/api/findings?task_id=${task.id}`)).map((f: any) => t.api('GET', `/api/findings/${f.id}`)));
     const confirmed = findings.filter((f: any) => f.verificationStatus === 'confirmed').length;
+    const promoted = findings.filter((f: any) => f.lifecycle === 'promoted').length;
     const duplicates = findings.filter((f: any) => f.duplicateOf).length;
     const evidenceComplete = findings.filter((f: any) => (f.evidence ?? []).some((e: any) => e.kind === 'traffic' || e.kind === 'artifact')).length;
     const runs = await t.api('GET', `/api/tasks/${task.id}/runs`);
     const verifications = findings.map((f: any) => f.verifications?.[0]).filter(Boolean);
     const freshEvidence = verifications.filter((v: any) => Array.isArray(v.evidence?.traffic_ids) && v.evidence.traffic_ids.length > 0).length;
+    const autoRetests = findings.flatMap((f: any) => f.promotionRetests ?? []);
+    const autoRetestOk = autoRetests.filter((r: any) => r.status === 'completed' && r.verdict === 'still_present').length;
+    const gatePassed = findings.filter((f: any) => f.qualityGate?.decision === 'promote').length;
+    const candidates = await t.api('GET', `/api/candidates?task_id=${task.id}`);
+    const prompts = await t.api('GET', `/api/tasks/${task.id}/prompts?limit=200`);
+    const impacts = await t.api('GET', `/api/tasks/${task.id}/impacts`);
+    const chains = await t.api('GET', `/api/chains?task_id=${task.id}`);
     return {
-      label: 'Scripted deterministic mock model (measures pipeline, verification, evidence, tokens and cost accounting — NOT model intelligence)',
+      label: 'Scripted deterministic mock model (measures pipeline, verification, auto-retest, quality gate, evidence, tokens and cost accounting — NOT model intelligence)',
       status: done.status, error: done.error || null, durationMs, turns: done.turns,
       tokensIn: done.tokensIn, tokensOut: done.tokensOut, tokensCacheRead: done.tokensCacheRead ?? 0,
       costUsd: Number(Number(done.cost ?? 0).toFixed(6)), costBasis: done.costBasis,
       runs: runs.length, runsByRole: runs.reduce((acc: Record<string, number>, r: any) => { acc[r.role] = (acc[r.role] ?? 0) + 1; return acc; }, {}),
-      findingsTotal: findings.length, confirmed, duplicates, evidenceComplete,
+      findingsTotal: findings.length, confirmed, promoted, duplicates, evidenceComplete,
       verificationRate: findings.length ? Number((confirmed / findings.length).toFixed(4)) : 0,
       freshEvidenceRate: verifications.length ? Number((freshEvidence / verifications.length).toFixed(4)) : 0,
+      autoRetestAttempts: autoRetests.length, autoRetestStillPresent: autoRetestOk,
+      autoRetestRate: autoRetests.length ? Number((autoRetestOk / autoRetests.length).toFixed(4)) : 0,
+      qualityGatePassed: gatePassed, promotionRate: findings.length ? Number((promoted / findings.length).toFixed(4)) : 0,
+      candidateQueueTotal: candidates.total,
+      promptVersionsRecorded: prompts.length, promptRolesRecorded: [...new Set(prompts.map((p: any) => p.agentRole))],
+      impactAssessments: impacts.length, impactsDemonstrated: impacts.filter((x: any) => x.status === 'demonstrated').length, impactsNotDemonstrated: impacts.filter((x: any) => x.status === 'not_demonstrated').length,
+      chainsProposed: chains.length,
       costCrossCheckUsd: Number(runs.reduce((s: number, r: any) => s + Number(r.cost ?? 0), 0).toFixed(6)),
     };
   } finally {

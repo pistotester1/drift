@@ -127,7 +127,7 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
 
     // v2 capability checks on the win32 runtime: catalog, playbooks, assets, knowledge, plan, integrity, SARIF.
     const agents = await json(['agents']);
-    assert.equal(agents.catalog.specialists.length, 8);
+    assert.equal(agents.catalog.specialists.length, 14);
     const tools = await json(['tools']);
     assert.ok(tools.catalog.tools.some((t: any) => t.name === 'drift_delegate'));
     const skill = await json(['skills', 'show', 'authz-testing']);
@@ -180,7 +180,7 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
     const adaptersWin = await json(['adapters', 'list']);
     assert.equal(adaptersWin.adapters.length, 9);
     const healthWin = await json(['system', 'health']);
-    assert.equal(healthWin.version, '3.0.0');
+    assert.equal(healthWin.version, '4.0.0');
     assert.ok(healthWin.governor && healthWin.governor.limits);
     assert.ok(Array.isArray(healthWin.adapters) && healthWin.adapters.length === 9);
     assert.ok(Number.isFinite(healthWin.counts.toolExecutions));

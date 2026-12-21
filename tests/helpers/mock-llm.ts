@@ -6,6 +6,9 @@ export interface MockLlmState {
   expectedKey: string;
   labUrl: string;
   stateChangeTest: boolean;
+  chainOutcome: 'verified' | 'rejected' | 'inconclusive';
+  impactOutcome: 'demonstrated' | 'not_demonstrated' | 'inconclusive';
+  extraCsrfFinding: boolean;
   requests: Array<{ ts: number; model: string; role: string; messages: any[]; tools: string[] }>;
   models: string[];
 }
@@ -26,7 +29,8 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
   const system = messages.filter((m) => m.role === 'system').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
   const lastUser = [...messages].reverse().find((m) => m.role === 'user');
   const lastUserText: string = !lastUser ? '' : typeof lastUser.content === 'string' ? lastUser.content : JSON.stringify(lastUser.content);
-  const role = system.includes('[DRIFT ROLE: VERIFIER]') ? 'verifier' : system.includes('[DRIFT ROLE: RETEST]') ? 'retest' : system.includes('[DRIFT ROLE: SPECIALIST]') ? 'specialist' : 'assessment';
+  const agentRole = (system.match(/\[DRIFT AGENT ROLE: ([a-z_]+)\]/) || [])[1] || '';
+  const role = agentRole === 'chain_analyst' || agentRole === 'impact_escalation' || agentRole === 'planner' || agentRole === 'validator' ? agentRole : system.includes('[DRIFT ROLE: VERIFIER]') ? 'verifier' : system.includes('[DRIFT ROLE: RETEST]') ? 'retest' : system.includes('[DRIFT ROLE: SPECIALIST]') ? 'specialist' : 'assessment';
   const assistantToolTurns = messages.filter((m) => m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0).length;
   const toolResults: string[] = messages.filter((m) => m.role === 'tool').map((m) => String(m.content || ''));
   const allText = toolResults.join('\n');
@@ -76,6 +80,23 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
         default: return { text: 'Assessment complete. Specialist results integrated and submitted for independent verification.' };
       }
     }
+    if (state.extraCsrfFinding && assistantToolTurns >= 7) {
+      if (assistantToolTurns === 7) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: `${lab}/api/notes` } } };
+      if (assistantToolTurns === 8) {
+        const tid = [...allText.matchAll(/trf_[a-f0-9]{16}/g)].map((m) => m[0]).pop();
+        return { toolCall: { name: 'drift_save_finding', args: {
+          title: 'CSRF on profile update endpoint /api/notes', category: 'csrf', severity: 'medium', confidence: 'high',
+          description: 'The profile update endpoint accepts cross-site state-changing requests without a valid anti-CSRF token or origin check.',
+          impact: 'A malicious site can submit authenticated state-changing requests as the victim, modifying account data without consent.',
+          remediation: 'Require a per-session anti-CSRF token and validate Origin/Sec-Fetch-Site headers.',
+          endpoint: `${lab}/api/notes`, method: 'GET', parameter: 'note',
+          reproduction_steps: ['Request the endpoint with an attacker-origin context and no anti-CSRF token.', 'Observe the request is accepted without origin/token validation.'],
+          evidence: [{ type: 'traffic', id: tid, title: 'CSRF state-changing request capture' }],
+        } } };
+      }
+      if (assistantToolTurns === 9) return { toolCall: { name: 'drift_finish', args: { summary: 'Completed web assessment with XSS, BOLA and CSRF candidate findings saved with HTTP evidence.', coverage: ['Scope review', 'XSS search', 'API authorization', 'CSRF profile update'], unresolved: ['Authenticated attack surface not fully tested'] } } };
+      return { text: 'Assessment complete. Three candidate findings were saved with evidence.' };
+    }
     switch (assistantToolTurns) {
       case 0: return { toolCall: { name: 'drift_scope', args: {} } };
       case 1: return { toolCall: { name: 'drift_note', args: { message: 'Scope reviewed; starting reconnaissance and mapping.', phase: 'recon', progress: 10, checkpoint: true } } };
@@ -115,6 +136,55 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
     }
   }
 
+  if (role === 'planner') {
+    if (toolResults.some((t) => /Exploration graph|frontier|hypothesis node|seed/i.test(t))) {
+      return { text: 'PLANNER SUMMARY: reviewed exploration graph frontier and coverage gaps; prioritized open hypotheses for specialist dispatch without duplicating completed work.' };
+    }
+    if (assistantToolTurns === 0) return { toolCall: { name: 'drift_planner', args: { action: 'frontier' } } };
+    if (assistantToolTurns === 1) return { toolCall: { name: 'drift_planner', args: { action: 'seed' } } };
+    return { text: 'PLANNER SUMMARY: reviewed exploration graph frontier and coverage gaps; prioritized open hypotheses for specialist dispatch without duplicating completed work.' };
+  }
+  if (role === 'validator') {
+    if (toolResults.some((t) => /Validation triage recorded/i.test(t))) return { text: 'Validation triage submitted.' };
+    const findingId = (lastUserText.match(/fnd_[a-f0-9]{16}/) || [])[0] || '';
+    if (assistantToolTurns === 0) return { toolCall: { name: 'drift_get_finding', args: { id: findingId } } };
+    return { toolCall: { name: 'drift_validate', args: { finding_id: findingId, decision: 'proceed', reasoning: 'Evidence attachment appears concrete and within test scope; an independent verifier should reproduce the claimed behavior with fresh evidence.', validation_plan: 'Independently request the same endpoint with a baseline control and the claimed attack input; capture fresh traffic and compare responses for real security impact.' } } };
+  }
+  if (role === 'chain_analyst') {
+    if (toolResults.some((t) => /Chain verdict recorded/i.test(t))) return { text: 'Chain verdict submitted.' };
+    const chainId = (lastUserText.match(/chn_[a-f0-9]{16}/) || [])[0] || '';
+    const urls = [...lastUserText.matchAll(/GET (https?:\/\/[^\s—]+)/g)].map((m) => m[1]!).slice(0, 2);
+    const step = assistantToolTurns;
+    if (step === 0) return { toolCall: { name: 'drift_chain', args: { action: 'get', id: chainId } } };
+    if (step === 1 && urls[0]) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: urls[0] } } };
+    if (step === 2 && urls[1]) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: urls[1] } } };
+    if (step === 2 || (step === 1 && !urls[1]) || step === 3) {
+      const tids = [...new Set(lastTrafficMatches)].slice(-2);
+      const verdict = state.chainOutcome;
+      return { toolCall: { name: 'drift_submit_chain', args: { chain_id: chainId, verdict, confidence: verdict === 'verified' ? 'high' : 'medium',
+        reasoning: verdict === 'verified' ? `Independently executed the full ${urls.length}-step sequence with fresh requests; combined impact confirmed beyond individual components with control comparisons.` : 'Independently evaluated the proposed chain; prerequisite relationship or combined impact was not demonstrated with fresh evidence, so the chain is rejected/inconclusive rather than asserted.',
+        combined_impact: verdict === 'verified' ? 'Chained execution demonstrates combined security impact beyond either individual finding in the authorized lab.' : undefined,
+        prerequisites: ['Verified promoted component findings', 'Sequential execution with fresh evidence'],
+        limitations: verdict === 'verified' ? 'Controlled authorized test data only.' : 'Combined sequence not demonstrated.', evidence: { notes: 'Fresh chain verification session traffic', traffic_ids: tids } } } };
+    }
+    return { text: 'Chain evaluated.' };
+  }
+  if (role === 'impact_escalation') {
+    if (toolResults.some((t) => /Impact assessment recorded/i.test(t))) return { text: 'Impact assessment submitted.' };
+    const assessmentId = (lastUserText.match(/imp_[a-f0-9]{16}/) || [])[0] || '';
+    const findingId = (lastUserText.match(/fnd_[a-f0-9]{16}/) || [])[0] || '';
+    const endpoint = (lastUserText.match(/- Endpoint: (?:GET |POST |PUT |PATCH |DELETE )?(https?:\/\/[^\s]+)/) || [])[1] || `${lab}/`;
+    const step = assistantToolTurns;
+    if (step === 0) return { toolCall: { name: 'drift_get_finding', args: { id: findingId } } };
+    if (step === 1) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: endpoint } } };
+    if (step >= 2) {
+      const status = state.impactOutcome;
+      const tids = [...new Set(lastTrafficMatches)].slice(-1);
+      return { toolCall: { name: 'drift_submit_impact', args: { assessment_id: assessmentId, status, reasoning: status === 'demonstrated' ? 'Controlled follow-up request with authorized test identity confirmed the escalation impact beyond the original finding; baseline comparison preserved.' : 'Reviewed the verified finding and attempted a controlled follow-up within authorized test constraints; no additional escalation impact was demonstrated beyond the original finding, so severity is not inflated.',
+        tested_path: { endpoint, steps: ['baseline', 'controlled follow-up'] }, demonstrated_impact: status === 'demonstrated' ? 'Controlled escalation demonstrated cross-boundary sensitive access beyond the original finding in the authorized test lab.' : '', additional_severity: status === 'demonstrated' ? 'high' : undefined, limitations: 'Only authorized test accounts/data used; no destructive or persistent actions.', evidence: { notes: 'Impact stage fresh request capture', traffic_ids: tids } } } };
+    }
+    return { text: 'Impact assessment submitted.' };
+  }
   if (role === 'verifier') {
     const findingId = (lastUserText.match(/fnd_[a-f0-9]{16}/) || [])[0] || '';
     const title = (lastUserText.match(/- Title: (.+)/) || [])[1] || 'finding';
@@ -176,6 +246,9 @@ export function createMockLlm(opts: { expectedKey?: string; delayMs?: number; la
     expectedKey: opts.expectedKey ?? 'mock-secret-key',
     labUrl: opts.labUrl ?? 'http://127.0.0.1:4100',
     stateChangeTest: Boolean(opts.stateChangeTest),
+    chainOutcome: (opts as any).chainOutcome ?? 'rejected',
+    impactOutcome: (opts as any).impactOutcome ?? 'not_demonstrated',
+    extraCsrfFinding: Boolean((opts as any).extraCsrfFinding),
     requests: [],
     models: opts.models ?? ['mock-prover', 'mock-sonnet'],
   };
@@ -203,7 +276,8 @@ export function createMockLlm(opts: { expectedKey?: string; delayMs?: number; la
       }
       const messages = body.messages || [];
       const system = messages.filter((m: any) => m.role === 'system').map((m: any) => String(typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
-      const role = system.includes('[DRIFT ROLE: VERIFIER]') ? 'verifier' : system.includes('[DRIFT ROLE: RETEST]') ? 'retest' : system.includes('[DRIFT ROLE: SPECIALIST]') ? 'specialist' : 'assessment';
+      const agentRole = (system.match(/\[DRIFT AGENT ROLE: ([a-z_]+)\]/) || [])[1] || '';
+  const role = agentRole === 'chain_analyst' || agentRole === 'impact_escalation' || agentRole === 'planner' || agentRole === 'validator' ? agentRole : system.includes('[DRIFT ROLE: VERIFIER]') ? 'verifier' : system.includes('[DRIFT ROLE: RETEST]') ? 'retest' : system.includes('[DRIFT ROLE: SPECIALIST]') ? 'specialist' : 'assessment';
       state.requests.push({ ts: Date.now(), model: body.model, role, messages, tools: (body.tools || []).map((t: any) => t.function?.name) });
       let aborted = false;
       res.on('close', () => { if (!res.writableEnded) aborted = true; });

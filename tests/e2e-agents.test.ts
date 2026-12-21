@@ -82,6 +82,7 @@ test('E2E: task -> real Pi assessment -> independent verification -> confirmed f
     assert.ok(trafficEvidence?.traffic, 'evidence includes original HTTP capture');
     assert.equal(trafficEvidence.traffic.role, 'assessment');
     assert.ok(f.verifications?.length === 1);
+    assert.ok(f.promotionRetests?.some((x: any) => x.verdict === 'still_present' && x.status === 'completed'), 'automatic pre-promotion retest history recorded');
     const v = f.verifications[0];
     assert.equal(v.verdict, 'confirmed');
     assert.equal(v.kind, 'initial');
@@ -196,8 +197,9 @@ test('E2E: task -> real Pi assessment -> independent verification -> confirmed f
 
 test('E2E multi-agent: lead delegates to a web specialist Pi session, specialist saves finding + memory, lead integrates, verifier confirms, sessions are revoked', async () => {
   lab.state.fixed = false;
+  const delegationProject = await t.api('POST', '/api/projects', { name: 'Delegation Project' });
   const task = await t.api('POST', '/api/tasks', {
-    projectId,
+    projectId: delegationProject.id,
     title: 'Delegation assessment',
     goal: 'Assess /search using a specialist web workstream',
     instructions: '[DELEGATE_TEST] Delegate the /search XSS workstream to a web specialist, integrate results, and finish.',
@@ -233,11 +235,11 @@ test('E2E multi-agent: lead delegates to a web specialist Pi session, specialist
   assert.equal(detail.source, 'specialist:web');
   assert.equal(detail.verificationStatus, 'confirmed', 'specialist finding is independently verified after lead finishes');
   assert.match(detail.verifications[0].reasoning, /Independently executed/);
-  const knowledge = await t.api('GET', `/api/knowledge?project_id=${projectId}&category=endpoint`);
+  const knowledge = await t.api('GET', `/api/knowledge?project_id=${delegationProject.id}&category=endpoint`);
   assert.ok(knowledge.some((k: any) => k.title.includes('/search reflects q')));
-  const findingMemory = await t.api('GET', `/api/knowledge?project_id=${projectId}&category=finding`);
+  const findingMemory = await t.api('GET', `/api/knowledge?project_id=${delegationProject.id}&category=finding`);
   assert.ok(findingMemory.some((k: any) => k.key === `finding:${f.id}`));
-  const assets = await t.api('GET', `/api/assets?project_id=${projectId}&search=/search`);
+  const assets = await t.api('GET', `/api/assets?project_id=${delegationProject.id}&search=/search`);
   assert.ok(assets.some((a: any) => a.type === 'endpoint'));
 
   // Plan has both lead and specialist items. Specialist plan item is persisted against the same task.

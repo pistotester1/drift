@@ -44,12 +44,12 @@ async function tool(taskId: string, role: string, token: string, name: string, a
 
 test('v2 catalog: identity, tools, specialists, skills and optional external tools are exposed', async () => {
   const cat = await t.api('GET', '/api/catalog');
-  assert.deepEqual(cat.app, { name: 'DRIFT', version: '3.0.0' });
+  assert.deepEqual(cat.app, { name: 'DRIFT', version: '4.0.0' });
   const names = cat.tools.map((x: any) => x.name);
   for (const n of ['drift_delegate', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_http', 'drift_submit_verdict']) assert.ok(names.includes(n), n);
   assert.equal(cat.tools.find((x: any) => x.name === 'drift_delegate').roles.join(','), 'assessment');
-  assert.deepEqual(cat.specialists.map((s: any) => s.id).sort(), ['api', 'auth', 'authz', 'business-logic', 'injection', 'recon', 'review', 'web']);
-  assert.equal(cat.skills.length, 8);
+  assert.deepEqual(cat.specialists.map((s: any) => s.id).sort(), ['api', 'auth', 'authz', 'browser', 'business-logic', 'chain-analyst', 'impact-escalation', 'injection', 'planner', 'recon', 'reporter', 'review', 'validator', 'web']);
+  assert.equal(cat.skills.length, 26);
   assert.ok(cat.skills.some((s: any) => s.name === 'authz-testing' && s.tags.includes('idor')));
   assert.ok(Array.isArray(cat.externalTools));
   assert.deepEqual(cat.reportFormats, ['markdown', 'html', 'json', 'sarif']);
@@ -179,7 +179,7 @@ test('v2 knowledge/memory + engagement plan: agents read/write, verifier is read
   assert.equal(skill.ok, true);
   assert.match(skill.text, /Access-Control|Authorization|Access Control/i);
   const skills = await tool(taskId, 'verifier', vtok, 'drift_skill', { action: 'list' });
-  assert.equal(skills.data.length, 8);
+  assert.equal(skills.data.length, 26);
 
   // Specialist sessions can read/write memory, read plans, load playbooks, but cannot delegate or finish.
   const stok = randomToken(24);
@@ -250,6 +250,7 @@ test('v2 evidence integrity, SARIF export, webhooks notifications and system hea
   const vGet = await tool(taskId, 'verifier', vtok, 'drift_http', { method: 'GET', url: `${lab.url}/app.js` });
   const verdict = await tool(taskId, 'verifier', vtok, 'drift_submit_verdict', { finding_id: findingId, verdict: 'confirmed', confidence: 'medium', reasoning: 'Independently fetched /app.js and confirmed the asset is publicly exposed as claimed.', negative_control: 'Baseline check of a nonexistent static path returned 404 while /app.js returned 200 JavaScript content.', impact_assessment: 'Public exposure of the script asset matches the reported information disclosure without exposing credentials.', security_relevant: true, reproduced: true, evidence: { traffic_ids: [vGet.data.traffic_id], notes: 'Fresh verifier capture' } });
   assert.equal(verdict.ok, true, verdict.text);
+  t.platform.findings.update(findingId, { lifecycle: 'promoted', policyEligible: true, qualityGate: { decision: 'promote', eligible: true, score: 100, checks: [], reasons: [], cwe: 'CWE-200', suggestedCvss: null, suggestedVector: '', evaluatedAt: new Date().toISOString(), evaluator: 'test' } });
   const savedFalse = await tool(taskId, 'assessment', token, 'drift_save_finding', { title: 'False candidate for SARIF exclusion', category: 'other', severity: 'low', description: 'This candidate will be marked falsified and must be excluded from SARIF results.', endpoint: `${lab.url}/about`, method: 'GET', reproduction_steps: ['GET /about'], evidence: [{ type: 'note', title: 'n', content: 'note' }] });
   // note: assessment token was revoked by switchRole; create a fresh assessment token and save using existing tool requires valid token
   assert.equal(savedFalse.ok, false); // revoked lead token cannot act after role switch (intended)
@@ -334,7 +335,7 @@ test('v2 evidence integrity, SARIF export, webhooks notifications and system hea
   // System health + audit coverage
   const health = await t.api('GET', '/api/system/health');
   assert.equal(health.ok, health.checks.every((c: any) => c.status !== 'fail'));
-  assert.equal(health.version, '3.0.0');
+  assert.equal(health.version, '4.0.0');
   const dbCheck = health.checks.find((c: any) => c.id === 'database');
   assert.equal(dbCheck.status, 'ok');
   assert.ok(health.checks.find((c: any) => c.id === 'storage'));

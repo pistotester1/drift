@@ -106,7 +106,7 @@ test('v3 API: settings limits validation, system health governor/adapters, opera
   await t.api('PUT', '/api/settings', { limits: defaultLimits() });
   // Health includes v3 subsystems.
   const health = await t.api('GET', '/api/system/health');
-  assert.equal(health.version, '3.0.0');
+  assert.equal(health.version, '4.0.0');
   assert.ok(health.governor && health.governor.limits);
   assert.ok(Array.isArray(health.adapters) && health.adapters.length === 9);
   assert.ok(health.counts.toolExecutions >= 0 && health.counts.evidenceManifests >= 0 && health.counts.coverageCells >= 0);

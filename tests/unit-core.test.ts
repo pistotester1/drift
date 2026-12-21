@@ -186,7 +186,7 @@ test('reports: markdown/html/json generation, HTML escaping, redaction, verifica
     platform.findings.addEvidence(f.id, t.id, { kind: 'note', title: 'Reflected payload', contentText: 'Cookie: session=supersecretvalue123; Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345\nRaw <script>alert(1)</script> reflected.' });
     platform.findings.addEvidence(f.id, t.id, { kind: 'traffic', title: 'Capture', trafficId: platform.traffic.add({ taskId: t.id, role: 'assessment', method: 'GET', url: 'https://app.example.test/search?q=<script>', requestHeaders: { cookie: '[REDACTED]' }, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<script>alert(1)</script>', responseTruncated: false, durationMs: 22, error: null }).id });
     platform.findings.addVerification({ findingId: f.id, taskId: t.id, round: 1, kind: 'initial', verdict: 'confirmed', confidence: 'high', reasoning: 'Independently reproduced with fresh evidence. Verifier traffic trf_0123456789abcdef.', evidence: { notes: 'Confirmed raw reflection', traffic_ids: ['trf_0123456789abcdef'], artifact_ids: [] }, trafficIds: ['trf_0123456789abcdef'] });
-    platform.findings.update(f.id, { verificationStatus: 'confirmed', confidence: 'high', verifiedAt: new Date().toISOString() });
+    platform.findings.update(f.id, { verificationStatus: 'confirmed', confidence: 'high', verifiedAt: new Date().toISOString(), lifecycle: 'promoted', policyEligible: true, promotedAt: new Date().toISOString(), qualityGate: { decision: 'promote', eligible: true, score: 100, checks: [], reasons: [], cwe: 'CWE-79', suggestedCvss: null, suggestedVector: '', evaluatedAt: new Date().toISOString(), evaluator: 'test' } });
     const f2 = platform.findings.create({ taskId: t.id, projectId: project.id, title: 'False positive candidate', category: 'info_disclosure', severity: 'low', description: 'Expected behaviour mistaken for a leak by the assessor.', endpoint: 'https://app.example.test/health', method: 'GET', reproductionSteps: ['GET /health'], impact: 'None', remediation: 'None' });
     platform.findings.addVerification({ findingId: f2.id, taskId: t.id, round: 1, kind: 'initial', verdict: 'falsified', confidence: 'high', reasoning: 'Independently tested; response is intended public health status with no sensitive data.', evidence: {}, trafficIds: [] });
     platform.findings.update(f2.id, { verificationStatus: 'falsified', confidence: 'high', verifiedAt: new Date().toISOString() });
@@ -206,6 +206,7 @@ test('reports: markdown/html/json generation, HTML escaping, redaction, verifica
       assert.ok(out.includes('Detailed Findings'));
       assert.ok(out.includes('Reflected XSS'));
       assert.ok(out.includes('Falsified and not-reproduced candidates'));
+      assert.ok(!out.includes('False positive candidate'), 'falsified candidates stay in internal queues, not promoted reports');
       assert.ok(out.includes('Retest History') || out.includes('Retest history'));
       assert.ok(/fixed/i.test(out));
       assert.ok(!out.includes('sk-abcdef1234567890'), 'provider-style key must be redacted');
@@ -218,9 +219,9 @@ test('reports: markdown/html/json generation, HTML escaping, redaction, verifica
     assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
     assert.ok(html.includes('Content-Security-Policy') === false);
     assert.ok(html.includes('@media print'));
-    assert.equal(json.summary.total, 2);
+    assert.equal(json.summary.total, 1);
     assert.equal(json.findings.length, 1);
-    assert.equal(json.falsified.length, 1);
+    assert.equal(json.falsified.length, 0);
     assert.equal(json.findings[0].severity, 'high');
     assert.ok(!JSON.stringify(json).includes('sk-abcdef1234567890'));
     assert.deepEqual(reports.map((r) => r.format).sort(), ['html', 'json', 'markdown']);

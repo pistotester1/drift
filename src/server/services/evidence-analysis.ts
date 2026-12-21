@@ -765,13 +765,26 @@ export function analyzeVulnerabilityEvidence(input: { category: string; traffic:
   if (['ssti', 'command_injection', 'path_traversal', 'lfi', 'xxe'].includes(cat)) return analyzeInjectionGeneric(cat, traffic);
   if (cat === 'info_disclosure') return analyzeInfoDisclosure(traffic);
   if (cat === 'file_upload') {
-    const upload = traffic.find((t) => ['POST', 'PUT'].includes((t.method ?? '').toUpperCase()) && /multipart\/form-data|filename=/i.test(`${headerVal(t.requestHeaders, 'content-type')} ${t.requestBody ?? ''}`));
-    if (!upload) return { passed: false, detail: 'no fresh file upload request found' };
-    const marker = String(upload.requestBody ?? '').match(/(driftfile[a-z0-9]{6,})/i)?.[1] ?? '';
-    const readback = marker ? traffic.find((t) => t.id !== upload.id && is2xx(t) && bodyOf(t).includes(marker)) : undefined;
-    const acceptedDangerous = is2xx(upload) && /\.(?:html?|svg|php|jsp|aspx?|exe|js)\b/i.test(String(upload.requestBody ?? ''));
-    if (readback && acceptedDangerous) return { passed: true, detail: 'file-upload proof: uploaded executable/active content accepted by server and retrievable marker observed in fresh read-back' };
+    const uploads = traffic.filter((t) => ['POST', 'PUT'].includes((t.method ?? '').toUpperCase()) && /multipart\/form-data|filename=/i.test(`${headerVal(t.requestHeaders, 'content-type')} ${t.requestBody ?? ''}`));
+    if (!uploads.length) return { passed: false, detail: 'no fresh file upload request found' };
+    for (const upload of uploads) {
+      const body = String(upload.requestBody ?? '');
+      const acceptedDangerous = is2xx(upload) && /\.(?:html?|svg|php|jsp|aspx?|exe|js)\b/i.test(body);
+      if (!acceptedDangerous) continue;
+      const marker = body.match(/(driftfile[a-z0-9]{6,})/i)?.[1] ?? body.match(/filename="([^"]+)"/i)?.[1]?.split('.')[0] ?? '';
+      const readback = marker ? traffic.find((t) => t.id !== upload.id && is2xx(t) && bodyOf(t).includes(marker)) : undefined;
+      if (readback) return { passed: true, detail: `file-upload proof: uploaded executable/active content accepted by server and retrievable marker observed in fresh read-back` };
+    }
     return { passed: false, detail: 'file upload lacks accepted active/executable file plus retrievable read-back evidence' };
+  }
+  if (cat === 'file_download') {
+    const sensitiveRe = /root:x:0:0:|DB_PASSWORD|DATABASE_URL|STRIPE_SECRET|AWS_SECRET|api[_-]?key|private key|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY|password\s*[:=]|secret\s*[:=]|bearer\s+[a-z0-9._-]{16,}/i;
+    const attack = traffic.find((t) => is2xx(t) && sensitiveRe.test(bodyOf(t)));
+    if (!attack) return { passed: false, detail: 'no fresh 2xx file/download response with sensitive file/secret content found' };
+    const marker = bodyOf(attack).match(sensitiveRe)?.[0] ?? '';
+    const controlDenied = traffic.some((t) => t.id !== attack.id && (statusOf(t) === 401 || statusOf(t) === 403 || (is2xx(t) && !bodyOf(t).includes(marker))));
+    if (controlDenied) return { passed: true, detail: `file-download proof: fresh 2xx response exposed sensitive file/secret content (${marker.slice(0, 24)}…) while a control context was denied or lacked the marker` };
+    return { passed: false, detail: 'file download lacks a denied/control context comparison' };
   }
   if (cat === 'websocket' || cat === 'websocket_authz') {
     const upgrade = traffic.find((t) => statusOf(t) === 101 || /upgrade/i.test(headerVal(t.requestHeaders, 'connection')) || /upgrade/i.test(headerVal(t.requestHeaders, 'upgrade')));
@@ -1036,7 +1049,9 @@ export function validateValidationPlan(category: string, planInput: string): { o
     graphql_authz: /query|mutation|field|alias|identity|graphql/,
     oauth: /redirect|state|pkce|callback|client|token|oauth/,
     file_upload: /upload|file|filename|content-type|retriev|read[- ]?back/,
-    websocket: /websocket|upgrade|handshake|frame|session/,
+    file_download: /download|file|content-type|attachment|identity|authoriz|secret|control/,
+    websocket: /websocket|upgrade|handshake|frame|session|origin|101/,
+    session: /session|logout|revok|rotat|fixat|token|cookie|login/,
   };
   const term = classTerms[cat] ?? /(?:fresh|baseline|control|traffic|artifact|identity|state|reproduc)/;
   if (!term.test(lower)) return { ok: false, error: `validation_plan is not specific enough for category "${cat}": include concrete class-specific reproduction/control steps` };

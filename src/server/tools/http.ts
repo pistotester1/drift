@@ -39,6 +39,8 @@ export interface RawHttpRequestOptions {
   maxResponseBytes?: number;
   /** Hard cap on decompressed response bytes. */
   maxDecompressedBytes?: number;
+  /** Keep Connection/Upgrade headers and resolve a 101 Switching Protocols handshake (WebSocket probes). */
+  allowUpgrade?: boolean;
 }
 
 /** Maximum bytes persisted in the traffic body/Pi output. */
@@ -79,7 +81,8 @@ export function rawHttpRequest(opts: RawHttpRequestOptions): Promise<RawHttpResp
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(opts.headers ?? {})) {
       const lower = k.toLowerCase();
-      if (['connection', 'content-length', 'transfer-encoding', 'accept-encoding'].includes(lower)) continue;
+      if (['content-length', 'transfer-encoding', 'accept-encoding'].includes(lower)) continue;
+      if (lower === 'connection' && !opts.allowUpgrade) continue;
       headers[lower] = String(v);
     }
     headers['accept-encoding'] = 'gzip, deflate, br';
@@ -207,6 +210,27 @@ export function rawHttpRequest(opts: RawHttpRequestOptions): Promise<RawHttpResp
         if (!responded) finalize();
       });
     });
+    if (opts.allowUpgrade) {
+      req.on('upgrade', (res, socket, _head) => {
+        const rawHeaders = flattenRawHeaders(res.rawHeaders);
+        const headerRecord = headersToStringRecord(rawHeaders);
+        try { socket.destroy(); } catch { /* ignore */ }
+        finish(() => resolve({
+          status: res.statusCode ?? 101,
+          statusText: res.statusMessage ?? 'Switching Protocols',
+          headers: headerRecord,
+          rawHeaders,
+          body: null,
+          bodyBytes: 0,
+          wireBytes: 0,
+          bodyTruncated: false,
+          decompressedLimitExceeded: false,
+          durationMs: Date.now() - started,
+          binary: false,
+          pinnedAddress: opts.pinnedAddress,
+        }));
+      });
+    }
     if (opts.signal) {
       if (opts.signal.aborted) {
         onAbort();
@@ -241,6 +265,7 @@ export interface HttpToolParams {
   timeout_ms?: number;
   insecure_tls?: boolean;
   session?: string;
+  allow_upgrade?: boolean;
 }
 
 export interface HttpToolContext {
@@ -413,6 +438,7 @@ export async function executeHttpTool(params: HttpToolParams, ctx: HttpToolConte
         pinnedAddress: check.pinnedAddress,
         maxResponseBytes,
         maxDecompressedBytes,
+        allowUpgrade: Boolean(params.allow_upgrade),
       });
     } catch (err) {
       release?.();

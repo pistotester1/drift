@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { del, errorMessage, get, patch, post } from '../api';
-import type { ProviderPublic, ProviderTestResult } from '../../../src/shared/types';
+import type { ProviderHealthSummary, ProviderPublic, ProviderRuntimeHealth, ProviderTestResult } from '../../../src/shared/types';
 
 interface ProbeStep { name: string; ok: boolean; status?: number | null; latencyMs?: number; attempts?: number; chunks?: number; error?: string | null; contentPreview?: string }
 interface ProbeResult { ok: boolean; message?: string; model?: string; capabilities?: { chat: boolean; streaming: boolean; toolCalling: boolean; structuredJson: boolean; reasoningParameter: boolean | null }; steps?: ProbeStep[]; usage?: Record<string, unknown> | null; latencyMs?: number }
@@ -96,6 +96,7 @@ export function ProvidersPage() {
   const toast = useToast();
   const { subscribe } = useLiveState();
   const [providers, setProviders] = useState<ProviderPublic[] | null>(null);
+  const [health, setHealth] = useState<ProviderHealthSummary | null>(null);
   const [error, setError] = useState('');
   const [modal, setModal] = useState<null | { mode: 'add' | 'edit'; provider?: ProviderPublic }>(null);
   const [deleteTarget, setDeleteTarget] = useState<ProviderPublic | null>(null);
@@ -103,13 +104,23 @@ export function ProvidersPage() {
   const [busyId, setBusyId] = useState('');
   const [probes, setProbes] = useState<Record<string, ProbeResult>>({});
 
-  const load = () => get<ProviderPublic[]>('/api/providers').then((p) => { setProviders(p); setError(''); }).catch((e) => setError(errorMessage(e)));
+  const load = () => Promise.all([get<ProviderPublic[]>('/api/providers'), get<ProviderHealthSummary>('/api/providers/health')])
+    .then(([p, h]) => { setProviders(p); setHealth(h); setError(''); })
+    .catch((e) => setError(errorMessage(e)));
   useEffect(() => {
     load();
-    const off = subscribe((ev) => { if (ev.type === 'provider.updated') load(); });
+    const off = subscribe((ev) => { if (ev.type === 'provider.updated' || ev.type === 'provider.health' || ev.type === 'provider.fallback') load(); });
     return off;
   }, [subscribe]);
 
+  const resetCircuit = async (p: ProviderPublic) => {
+    setBusyId(p.id);
+    try {
+      const h = await post<ProviderRuntimeHealth>(`/api/providers/${p.id}/reset-circuit`, {});
+      toast.push(`${p.name} circuit reset (${h.state})`, 'success');
+      await load();
+    } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusyId(''); }
+  };
   const testProvider = async (p: ProviderPublic) => {
     setBusyId(p.id);
     try {
@@ -175,6 +186,17 @@ export function ProvidersPage() {
                   <span style={{ color: p.lastTestOk ? 'var(--green)' : 'var(--red)' }}>{p.lastTestOk ? '✔' : '✘'} {p.lastTestMessage || (p.lastTestOk ? 'Connected' : 'Connection failed')} <span className="muted">· {timeAgo(p.lastTestedAt)}</span></span>
                 ) : <span className="muted">Connection not tested yet.</span>}
               </div>
+              {health?.providers.find((h) => h.providerId === p.id) && (() => {
+                const h = health.providers.find((x) => x.providerId === p.id)!;
+                return (
+                  <div className="small">
+                    <span className="muted">Runtime circuit: </span>
+                    <span style={{ color: h.state === 'closed' ? 'var(--green)' : h.state === 'open' ? 'var(--red)' : 'var(--yellow, orange)' }}>{h.state}</span>
+                    <span className="muted"> · {h.consecutiveFailures}/{h.failureThreshold} consecutive failures · {h.totalSuccesses} success(es) · {h.fallbackCount} fallback(s){h.lastError ? ` · last error: ${truncate(h.lastError, 90)}` : ''}</span>
+                    {h.state !== 'closed' && <button className="btn btn-ghost btn-sm" style={{ marginLeft: 8 }} onClick={() => resetCircuit(p)} disabled={busyId === p.id}>Reset circuit</button>}
+                  </div>
+                );
+              })()}
               <div>
                 <div className="small muted mb-8">Models <span className="mono">({p.models.length})</span>{p.defaultModel && <> · default <span className="mono" style={{ color: 'var(--accent-strong)' }}>{p.defaultModel}</span></>}</div>
                 {p.models.length === 0 ? <div className="small muted">No models cached. Test the connection to refresh the catalogue, or edit the provider to add models.</div> : (

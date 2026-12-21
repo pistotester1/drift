@@ -50,6 +50,8 @@ export interface BenchmarkLab {
 export function createBenchmarkLab(): BenchmarkLab {
   let port = 0;
   let redeemCount = 0;
+  const redemptionIds: string[] = [];
+  const safeRedemptionIds: string[] = [];
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url || '/', 'http://127.0.0.1');
     const send = (status: number, body: string, headers: Record<string, string> = {}) => {
@@ -174,11 +176,19 @@ export function createBenchmarkLab(): BenchmarkLab {
     if (u.pathname === '/api/safe-workflow/step1') return json(200, { next: '/api/safe-workflow/checkout?token=step1-ok' });
     if (u.pathname === '/api/redeem') {
       redeemCount++;
-      return json(200, { redeemed: true, redemptionId: `rdm_${redeemCount}`, code: u.searchParams.get('code') ?? '' });
+      const rid = `rdm_${redeemCount}`;
+      redemptionIds.push(rid);
+      return json(200, { redeemed: true, redemptionId: rid, code: u.searchParams.get('code') ?? '' });
+    }
+    if (u.pathname === '/api/redeem-state') {
+      return json(200, { redeemedCount: redemptionIds.length, redemptionIds, state: redemptionIds.length ? 'redeemed' : 'available' });
     }
     if (u.pathname === '/api/safe-redeem') {
-      if (redeemCount === 0) { redeemCount++; return json(200, { redeemed: true, redemptionId: 'rdm_once' }); }
+      if (safeRedemptionIds.length === 0) { safeRedemptionIds.push('rdm_once'); return json(200, { redeemed: true, redemptionId: 'rdm_once' }); }
       return json(409, { error: 'coupon already redeemed' });
+    }
+    if (u.pathname === '/api/safe-redeem-state') {
+      return json(200, { redeemedCount: safeRedemptionIds.length, redemptionIds: safeRedemptionIds, state: safeRedemptionIds.length ? 'redeemed' : 'available' });
     }
     if (u.pathname === '/api/health') return json(200, { status: 'ok' });
     return send(404, 'not found');
@@ -188,6 +198,6 @@ export function createBenchmarkLab(): BenchmarkLab {
     get url() { return `http://127.0.0.1:${port}`; },
     start: () => new Promise<number>((resolve) => server.listen(0, '127.0.0.1', () => { port = (server.address() as { port: number }).port; resolve(port); })),
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
-    reset: () => { redeemCount = 0; },
+    reset: () => { redeemCount = 0; redemptionIds.length = 0; safeRedemptionIds.length = 0; },
   };
 }

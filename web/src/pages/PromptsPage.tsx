@@ -9,6 +9,7 @@ export function PromptsPage() {
   const [data, setData] = useState<any | null>(null);
   const [history, setHistory] = useState<any[]>([]);
   const [evaluation, setEvaluation] = useState<any | null>(null);
+  const [outcomes, setOutcomes] = useState<any | null>(null);
   const [playbookLoads, setPlaybookLoads] = useState<any | null>(null);
   const [error, setError] = useState('');
   const [roleDetail, setRoleDetail] = useState<any | null>(null);
@@ -16,8 +17,8 @@ export function PromptsPage() {
   const [busy, setBusy] = useState('');
 
   const load = () => {
-    Promise.all([get<any>('/api/prompts'), get<any[]>('/api/prompts/history?limit=100'), get<any>('/api/prompts/evaluation?limit=200').catch(() => null), get<any>('/api/playbook-loads?limit=100').catch(() => null)])
-      .then(([d, h, ev, pl]) => { setData(d); setHistory(h); setEvaluation(ev); setPlaybookLoads(pl); setError(''); })
+    Promise.all([get<any>('/api/prompts'), get<any[]>('/api/prompts/history?limit=100'), get<any>('/api/prompts/evaluation?limit=200').catch(() => null), get<any>('/api/playbook-loads?limit=100').catch(() => null), get<any>('/api/prompts/outcomes?limit=200').catch(() => null)])
+      .then(([d, h, ev, pl, oc]) => { setData(d); setHistory(h); setEvaluation(ev); setPlaybookLoads(pl); setOutcomes(oc); setError(''); })
       .catch((e) => setError(errorMessage(e)));
   };
   useEffect(() => { load(); }, []);
@@ -111,6 +112,31 @@ export function PromptsPage() {
             </div>
           )}
 
+          {outcomes && (outcomes.rows ?? []).length > 0 && (
+            <div className="card card-pad mb-16">
+              <div className="between wrap">
+                <div className="section-title" style={{ margin: 0 }}><Icon name="activity" size={14} /> Outcome-linked prompt telemetry</div>
+                <span className="badge badge-outline">{outcomes.rows.length} role/version/model group(s) · observational joins</span>
+              </div>
+              <div className="small muted mt-8">{outcomes.note}</div>
+              <div className="table-wrap mt-12" style={{ maxHeight: 320, overflowY: 'auto' }}>
+                <table className="table">
+                  <thead><tr><th>Role / version / model</th><th>Prompts</th><th>Tasks</th><th>Promoted / Rejected</th><th>Precision</th><th>Evidence</th><th>Validation</th><th>Tools/task</th><th>Latency</th><th>Cost</th></tr></thead>
+                  <tbody>
+                    {outcomes.rows.slice(0, 60).map((r: any, i: number) => (
+                      <tr key={`${r.agentRole}-${r.version}-${r.model}-${i}`}>
+                        <td><div className="mono small">{r.agentRole}</div><div className="tiny muted">{r.version} · {r.model}</div></td>
+                        <td className="mono">{r.prompts}</td><td className="mono">{r.tasks}</td><td className="mono">{r.promoted} / {r.rejected}</td>
+                        <td className="mono">{r.precision ?? '—'}</td><td className="mono">{r.evidenceQuality ?? '—'}</td><td className="mono">{r.validationAccuracy ?? '—'}</td>
+                        <td className="mono">{r.toolCallsPerTask ?? '—'}</td><td className="mono">{r.avgLatencyMs ? `${r.avgLatencyMs}ms` : '—'}</td><td className="mono">${Number(r.costUsd ?? 0).toFixed(4)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-2" style={{ alignItems: 'start' }}>
             <div className="card card-pad">
               <div className="section-title"><Icon name="activity" size={14} /> Usage by role</div>
@@ -157,7 +183,7 @@ export function PromptsPage() {
           <div className="stack">
             <div className="row wrap" style={{ gap: 6 }}><span className="badge badge-kind">{roleDetail.baseRole}</span><span className="badge badge-outline mono">{roleDetail.version}</span>{(roleDetail.defaultSkills ?? []).map((s: string) => <Link key={s} to={`/tools?skill=${encodeURIComponent(s)}`} className="chip">{s}</Link>)}</div>
             <div className="small pre">{roleDetail.identity}</div>
-            {[['Responsibilities', roleDetail.responsibilities], ['Methodology', roleDetail.methodology], ['Required knowledge', roleDetail.knowledge], ['Evidence requirements', roleDetail.evidence], ['Output structure', roleDetail.output], ['Quality criteria', roleDetail.quality], ['Completion conditions', roleDetail.completion], ['Workflow', roleDetail.workflow]].map(([title, arr]: any) => (
+            {[['Responsibilities', roleDetail.responsibilities], ['Explicit permissions/restrictions', roleDetail.permissions], ['Required inputs', roleDetail.inputs], ['Failure conditions', roleDetail.failureConditions], ['Methodology', roleDetail.methodology], ['Required knowledge', roleDetail.knowledge], ['Evidence requirements', roleDetail.evidence], ['Output structure', roleDetail.output], ['Quality criteria', roleDetail.quality], ['Completion conditions', roleDetail.completion], ['Workflow', roleDetail.workflow]].map(([title, arr]: any) => (
               arr?.length ? <div key={title}><div className="section-title">{title}</div><ul className="small" style={{ paddingLeft: 18 }}>{arr.map((x: string, i: number) => <li key={i}>{x}</li>)}</ul></div> : null
             ))}
           </div>

@@ -3,7 +3,7 @@ import { VERSION } from '../shared/types.js';
 import { ApiError, getClient, type CliOptions } from './client.js';
 import { pc } from './render.js';
 import { runDoctor, runLogs, runRestart, runServe, runStart, runStatus, runStop } from './commands/server.js';
-import { providersAdd, providersDefault, providersDelete, providersList, providersModels, providersProbe, providersSetKey, providersShow, providersTest, providersUpdate } from './commands/providers.js';
+import { providersAdd, providersDefault, providersDelete, providersHealth, providersList, providersModels, providersProbe, providersResetCircuit, providersSetKey, providersShow, providersTest, providersUpdate } from './commands/providers.js';
 import { projectsCreate, projectsDelete, projectsList, projectsShow, projectsUpdate, scopesAdd, scopesList, scopesRemove } from './commands/projects.js';
 import { tasksAction, tasksCreate, tasksDelete, tasksList, tasksLogs, tasksRestart, tasksShow, tasksSteer, tasksWatch } from './commands/tasks.js';
 import { findingsDelete, findingsEvidence, findingsIntegrity, findingsList, findingsRetest, findingsShow, findingsUpdate } from './commands/findings.js';
@@ -12,7 +12,7 @@ import { runRepl } from './repl.js';
 import { settingsSet, settingsShow } from './commands/settings.js';
 import { assetsDelete, assetsEdges, assetsList, assetsSummary, catalogView, integrationsAdd, integrationsDelete, integrationsList, integrationsTest, integrationsToggle, integrationsUpdate, knowledgeAdd, knowledgeDelete, knowledgeList, knowledgeUpdate, planAdd, planDelete, planShow, planUpdate, systemHealth } from './commands/ops.js';
 import { adaptersList, adaptersRun, evidenceCreate, evidenceList, evidenceShow, evidenceVerify, tasksArtifacts, tasksCoverage, tasksRuns, tasksTestRun, tasksToolRun, tasksTools, tasksTraffic } from './commands/v3.js';
-import { benchmarkView, candidatesList, candidatesShow, chainsGraph, chainsList, chainsPropose, chainsShow, conversationsCreate, conversationsDelete, conversationsList, conversationsSend, conversationsShow, explorationView, impactsList, impactsPropose, impactsShow, playbooksList, policiesAdd, policiesDelete, policiesDiscover, policiesList, policiesShow, policiesUpdate, promptsAb, promptsEval, promptsHistory, promptsList, promptsShow } from './commands/v4.js';
+import { benchmarkView, candidatesList, candidatesShow, chainsGraph, chainsList, chainsPropose, chainsShow, conversationsCreate, conversationsDelete, conversationsList, conversationsSend, conversationsShow, explorationView, impactsList, impactsPropose, impactsShow, playbooksList, policiesAdd, policiesDelete, policiesDiscover, policiesList, policiesShow, policiesUpdate, promptsAb, promptsEval, promptsHistory, promptsList, promptsOutcomes, promptsShow } from './commands/v4.js';
 
 function collect(value: string, previous: string[]): string[] {
   return [...(previous ?? []), value];
@@ -196,6 +196,14 @@ export function buildProgram(): Command {
     .command('default <id>')
     .description('Set the default provider')
     .action(action(async (id, _o, cmd) => providersDefault(await getClient(globals(cmd)), id, globals(cmd))));
+  providers
+    .command('health [id]')
+    .description('Show runtime circuit-breaker health for all providers or one provider')
+    .action(action(async (id, _o, cmd) => providersHealth(await getClient(globals(cmd)), { ...globals(cmd), id })));
+  providers
+    .command('reset-circuit <id>')
+    .description('Reset an open provider circuit breaker')
+    .action(action(async (id, _o, cmd) => providersResetCircuit(await getClient(globals(cmd)), id, globals(cmd))));
   providers
     .command('delete <id>')
     .description('Delete a provider (not allowed while used by active tasks)')
@@ -701,6 +709,7 @@ export function buildProgram(): Command {
   promptsCmd.command('history').description('List rendered prompt versions').option('--task <id>').option('--role <role>').option('--limit <n>').action(action(async (opts, cmd) => promptsHistory(await getClient(globals(cmd)), { ...globals(cmd), task: opts.task, role: opts.role, limit: intOpt(opts.limit) })));
   promptsCmd.command('eval').description('Deterministic prompt-quality evaluation over rendered prompts').option('--task <id>').option('--role <role>').action(action(async (opts, cmd) => promptsEval(await getClient(globals(cmd)), { ...globals(cmd), task: opts.task, role: opts.role })));
   promptsCmd.command('ab').description('Compare two prompt version groups (rubric + observed outcome telemetry)').requiredOption('--role <role>').requiredOption('--a <version>').requiredOption('--b <version>').action(action(async (opts, cmd) => promptsAb(await getClient(globals(cmd)), { ...globals(cmd), role: opts.role, a: opts.a, b: opts.b })));
+  promptsCmd.command('outcomes').description('Join rendered prompt version/role/model to runs, tasks, findings, validation agreement, tools, latency and cost').option('--task <id>').option('--role <role>').option('--version <v>').action(action(async (opts, cmd) => promptsOutcomes(await getClient(globals(cmd)), { ...globals(cmd), task: opts.task, role: opts.role, version: opts.version })));
   program.command('playbooks').description('List the structured security playbook library and preview budgeted retrieval').option('--role <role>').option('--query <q>').option('--budget <tokens>').action(action(async (opts, cmd) => playbooksList(await getClient(globals(cmd)), { ...globals(cmd), role: opts.role, query: opts.query, budget: intOpt(opts.budget) })));
 
   const explorationCmd = program.command('exploration').alias('planner').description('Exploration graph and coverage frontier');

@@ -123,8 +123,8 @@ test('v3 hunting engine: deterministic tests detect every positive benchmark sce
   assert.equal(wfPos.data.results[1].status, 200);
   const wfNeg = await check('workflow negative', 'workflow', { action: 'workflow', base_url: lab.url, steps: [{ name: 'step1', url: `${lab.url}/api/safe-workflow/step1`, extract: { next: 'json:next' } }, { name: 'checkout', url: '{{next}}&discount=100', expect_status: 400 }] }, false);
   assert.equal(wfNeg.data.results[1].expectationMet, true);
-  await check('race positive', 'race', { action: 'race', request: { method: 'GET', url: `${lab.url}/api/redeem?code=ONCE` }, count: 5, expected_success: 1 });
-  await check('race negative', 'race', { action: 'race', request: { method: 'GET', url: `${lab.url}/api/safe-redeem?code=ONCE` }, count: 5, expected_success: 1 }, false);
+  await check('race positive', 'race', { action: 'race', readback_url: `${lab.url}/api/redeem-state?code=ONCE`, request: { method: 'GET', url: `${lab.url}/api/redeem?code=ONCE` }, count: 5, expected_success: 1 });
+  await check('race negative', 'race', { action: 'race', readback_url: `${lab.url}/api/safe-redeem-state?code=ONCE`, request: { method: 'GET', url: `${lab.url}/api/safe-redeem?code=ONCE` }, count: 5, expected_success: 1 }, false);
   // Differential baseline vs attack + negative control on safe endpoint
   const diff = await check('diff positive', 'diff', { action: 'diff', url: `${lab.url}/api/products`, baseline_url: `${lab.url}/api/products?id=1%20AND%201=1`, attack_url: `${lab.url}/api/products?id=1%20AND%201=2`, vuln_class: 'sqli' });
   assert.ok(diff.data.differences.bodyHash);

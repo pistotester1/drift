@@ -169,6 +169,7 @@ export async function createBlindHeldoutLab(): Promise<BenchmarkV5Lab> {
   let blindSafeProfileRole = 'user';
   let profileRole = 'user';
   let safeProfileRole = 'user';
+  const blindCache = new Map<string, { body: string; headers: Record<string, string> }>();
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url || '/', 'http://127.0.0.1');
     const send = (status: number, body: string, headers: Record<string, string> = {}) => { res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', ...headers }); res.end(body); };
@@ -218,8 +219,17 @@ export async function createBlindHeldoutLab(): Promise<BenchmarkV5Lab> {
       return json(200, { ok: true });
     }
     if (u.pathname === '/b/cview' || u.pathname === '/b/cview-s') {
-      const h = u.pathname === '/b/cview' ? String(req.headers['x-forwarded-host'] ?? '') : '';
-      return send(200, `<!doctype html><html><body><a href="https://${h}/x">home</a></body></html>`);
+      if (u.pathname === '/b/cview') {
+        const key = `${u.pathname}${u.search}`;
+        const cached = blindCache.get(key);
+        if (cached) return send(200, cached.body, { ...cached.headers, 'x-cache': 'HIT', age: '1' });
+        const h = String(req.headers['x-forwarded-host'] ?? '');
+        const body = `<!doctype html><html><body><a href="https://${h}/x">home</a></body></html>`;
+        const headers = { 'cache-control': 'public, max-age=60', 'x-cache': 'MISS' };
+        blindCache.set(key, { body, headers });
+        return send(200, body, headers);
+      }
+      return send(200, '<!doctype html><html><body><a href="/x">home</a></body></html>', { 'cache-control': 'public, max-age=60', 'x-cache': 'MISS' });
     }
     if (u.pathname === '/b/fetchit' || u.pathname === '/b/fetchit-s') {
       const target = u.searchParams.get('u') ?? '';

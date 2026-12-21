@@ -33,6 +33,7 @@ export function createBenchmarkV4ExtraLab(): BenchmarkV4ExtraLab {
   let fixed = false;
   let profileRole = 'user';
   let safeProfileRole = 'user';
+  const cacheStore = new Map<string, { body: string; headers: Record<string, string> }>();
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url || '/', 'http://127.0.0.1');
     const send = (status: number, body: string, headers: Record<string, string> = {}) => {
@@ -66,10 +67,16 @@ export function createBenchmarkV4ExtraLab(): BenchmarkV4ExtraLab {
       return json(403, { error: 'forbidden' });
     }
     if (u.pathname === '/cache-vuln') {
+      const key = `${u.pathname}${u.search}`;
+      const cached = cacheStore.get(key);
+      if (cached) return send(200, cached.body, { ...cached.headers, 'x-cache': 'HIT', age: '1' });
       const h = String(req.headers['x-forwarded-host'] ?? '');
-      return send(200, `<!doctype html><html><head><title>Cache</title></head><body><h1>Welcome</h1><a href="https://${h}/account">Account</a></body></html>`);
+      const body = `<!doctype html><html><head><title>Cache</title></head><body><h1>Welcome</h1><a href="https://${h}/account">Account</a></body></html>`;
+      const headers = { 'cache-control': 'public, max-age=60', 'x-cache': 'MISS' };
+      cacheStore.set(key, { body, headers });
+      return send(200, body, headers);
     }
-    if (u.pathname === '/cache-safe') return send(200, '<!doctype html><html><head><title>Cache</title></head><body><h1>Welcome</h1><a href="/account">Account</a></body></html>');
+    if (u.pathname === '/cache-safe') return send(200, '<!doctype html><html><head><title>Cache</title></head><body><h1>Welcome</h1><a href="/account">Account</a></body></html>', { 'cache-control': 'public, max-age=60', 'x-cache': 'MISS' });
     if (u.pathname === '/hpp' || u.pathname === '/safe-hpp') {
       const vals = u.searchParams.getAll('q');
       const out = u.pathname === '/hpp' ? `q=${vals.join(',')}` : `q=${vals[0] ?? ''}`;
@@ -95,7 +102,7 @@ export function createBenchmarkV4ExtraLab(): BenchmarkV4ExtraLab {
     get url() { return `http://127.0.0.1:${port}`; },
     start: () => new Promise<number>((resolve) => server.listen(0, '127.0.0.1', () => { port = (server.address() as { port: number }).port; resolve(port); })),
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
-    reset: () => { fixed = false; profileRole = 'user'; safeProfileRole = 'user'; },
+    reset: () => { fixed = false; profileRole = 'user'; safeProfileRole = 'user'; cacheStore.clear(); },
     setFixed: (v: boolean) => { fixed = v; },
   };
 }

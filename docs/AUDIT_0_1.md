@@ -157,7 +157,7 @@ Each milestone will have independent tests, measured results, changelog, version
 - **P-09:** derived confidence/novelty/cost signals with rationale; tested differing confidence/cost for mutating multi-request multi-identity work.
 
 ### Remaining for later milestones
-- C-01..C-07 → addressed in 0.1.2 (below). Remaining: H-03..H-07/H-10, R-01..R-04, I-01..I-05 → 0.2.0; S-02/S-03 hardening → 0.2.1; expanded benchmarks/real-app/live-model/competitor harness → 0.3.0.
+- C-01..C-07 → addressed in 0.1.2 (below). H-03..H-07, R-01..R-04, I-01..I-05 → addressed in 0.2.0 (below); H-10 adapter edge cases and S-02/S-03 hardening → 0.2.1; expanded benchmarks/real-app/live-model/competitor harness → 0.3.0.
 
 
 ### 0.1.2 (Milestone C) — C-01..C-07 addressed
@@ -166,3 +166,16 @@ Each milestone will have independent tests, measured results, changelog, version
 - **C-04:** scoring includes grounding weight/kinds, cross-service/trust/identity boundaries, evidence quality and prior rejected/inconclusive counterevidence penalty/rationale; exact rejected ordered paths pruned; tests cover rejected-path pruning and overlapping counterevidence.
 - **C-06:** context-aware impact ranking uses identities/roles/tenants, technologies, controls, workflow/object/sensitivity context, state-changing/approval constraints and related findings/verified chains, with context notes in hypotheses/steps; tests cover identities, tenants, HttpOnly/CSP controls, workflow/state approval constraints, sensitive data and related finding rationale.
 - **C-07:** demonstrated-only upgrade validates applicable escalation type, verification-session ownership/evidence match, freshness after assessment+verification, endpoint/service relevance, meaningful sensitive/state substance, concrete demonstrated-impact narrative and strictly higher advisory severity; tests reject type/session/role/relevance/substance/severity/claim/reasoning/pre-verification failures and accept a consistent demonstrated assessment.
+
+
+### 0.2.0 (Milestone D) — H-03..H-07, R-01..R-04, I-01..I-05 addressed
+- **H-03:** SQLi boolean differential uses repeated paired true/false controls, stable baseline, reflected-echo stripping and explicit repeat/stability details; echo-only reflections rejected (`tests/hunting-0_2.test.ts`).
+- **H-04:** `race` requires `readback_url`, proves persisted before/after state/IDs/counts/invariants and cites before+burst+after traffic; transient response-only anomalies are inconclusive; atomic safe controls negative.
+- **H-05:** `cache_probe` checks cacheability headers and requires sequential replay without the poison header; uncacheable/no-store reflections are inconclusive; cached replay positive verified.
+- **H-06:** new actions `jwt_trust`/`jwt_scan`, `oauth_redirect`/`oauth_uri`, `graphql_authz`/`graphql_batch`, `file_upload`, `file_download`, `websocket_authz`/`websocket` (HTTP 101 upgrade support), `api_methods`/`method_matrix`, `session_lifecycle`/`auth_session`; labs/vulnerable+safe controls and deterministic evidence validator `file_download` analyzer verified.
+- **H-07:** `session_compare` filters own-tenant responses by baseline owner/tenant markers; cross-tenant marker exposure positive, own-tenant negative.
+- **R-01:** explicit `permissions`, `inputs`, `failureConditions` on all 17 roles, rendered by composer and exposed via API/UI.
+- **R-02:** retrieval signals for identities/roles/tenants/workflows/relationships plus top-5 precision/recall fixture.
+- **R-03/R-04:** outcome-linked prompt evaluation table joining version/role/model to tasks/runs/findings/lifecycle/evidence/validation agreement/ground-truth recall/tools/turns/latency/tokens/cost via API/CLI/UI; A/B includes outcomes; live provider contract/latency harness executed honestly (n=1 result reported including where minimal baseline outscored the long DRIFT prompt on crude regex checks).
+- **I-01/I-02:** Chat clarifications for multiple distinct targets, missing/multiple retest findings and insufficient/ambiguous chain context (no silent selection/fabricated chains); multi-intent secondary execution for steer/coverage/status/pause/resume/stop/cancel/restart/retest/chain in clause order with terminal supersession and verified state outcomes.
+- **I-03/I-04/I-05:** runtime provider health/circuit breaker (closed/open/half-open, threshold/cooldown/fail-fast/reset), capability-aware fallback (tools/reasoning constraints), fallback telemetry/provider preference preservation, honest cost-basis merging across usage/runs and fallback pricing preservation; live TokenRouter probe passed with env-only key.

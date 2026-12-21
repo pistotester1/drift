@@ -744,6 +744,8 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           ['plannerMaxCycles', 0, 500],
           ['maxParallelSpecialists', 1, 6],
           ['promptTokenBudget', 4000, 160000],
+          ['providerFailureThreshold', 1, 20],
+          ['providerCooldownSeconds', 1, 3600],
         ];
         for (const [key, min, max] of numFields) {
           if (body[key] !== undefined) {
@@ -752,7 +754,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
             patch[key] = Math.min(max, Math.max(min, Math.round(n)));
           }
         }
-        for (const key of ['autoVerify', 'autoReportOnComplete', 'requireApprovalForStateChanges', 'browserEnabled', 'defaultAllowStateChanges', 'autonomousPlanning', 'plannerUseLlm', 'validatorMandatory']) {
+        for (const key of ['autoVerify', 'autoReportOnComplete', 'requireApprovalForStateChanges', 'browserEnabled', 'defaultAllowStateChanges', 'autonomousPlanning', 'plannerUseLlm', 'validatorMandatory', 'providerFallbackEnabled']) {
           if (body[key] !== undefined) patch[key] = Boolean(body[key]);
         }
         if (body.defaultAutonomy !== undefined) {
@@ -804,6 +806,10 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
       }
 
       // ---- Providers ----
+      if (pathname === '/api/providers/health' && method === 'GET') {
+        sendJson(res, 200, providers.healthSummary());
+        return;
+      }
       if (pathname === '/api/providers' && method === 'GET') {
         sendJson(res, 200, providers.list());
         return;
@@ -859,7 +865,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           return;
         }
       }
-      m = pathname.match(/^\/api\/providers\/([^/]+)\/(test|refresh-models|default|models|probe)$/);
+      m = pathname.match(/^\/api\/providers\/([^/]+)\/(test|refresh-models|default|models|probe|health|reset-circuit)$/);
       if (m) {
         const id = decodeURIComponent(m[1]);
         const action = m[2];
@@ -883,6 +889,16 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         }
         if (action === 'models' && method === 'GET') {
           sendJson(res, 200, providers.getPublic(id).models);
+          return;
+        }
+        if (action === 'health' && method === 'GET') {
+          sendJson(res, 200, providers.getProviderHealth(id));
+          return;
+        }
+        if (action === 'reset-circuit' && method === 'POST') {
+          const health = providers.resetProviderCircuit(id);
+          audit.add(actor, 'provider.circuit_reset', 'provider', id, {});
+          sendJson(res, 200, health);
           return;
         }
       }
@@ -1272,10 +1288,16 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         sendJson(res, 200, {
           core: { version: CORE_PROMPT_VERSION },
           roles: rolePromptMeta(),
-          definitions: Object.values(AGENT_PROMPT_ROLES).map((r) => ({ id: r.id, title: r.title, baseRole: r.baseRole, version: r.version, identity: r.identity, responsibilities: r.responsibilities, methodology: r.methodology, knowledge: r.knowledge, tools: r.tools, workflow: r.workflow, evidence: r.evidence, output: r.output, quality: r.quality, completion: r.completion, defaultSkills: r.defaultSkills })),
+          definitions: Object.values(AGENT_PROMPT_ROLES).map((r) => ({ id: r.id, title: r.title, baseRole: r.baseRole, version: r.version, identity: r.identity, responsibilities: r.responsibilities, permissions: r.permissions, inputs: r.inputs, failureConditions: r.failureConditions, methodology: r.methodology, knowledge: r.knowledge, tools: r.tools, workflow: r.workflow, evidence: r.evidence, output: r.output, quality: r.quality, completion: r.completion, defaultSkills: r.defaultSkills })),
           usage: prompts.stats(),
           note: 'Dynamic prompts compose global core + specialized role + target/phase/coverage/findings/policy/playbook/model context. Every rendered prompt is versioned/hashed and persisted per run.',
         });
+        return;
+      }
+      if (pathname === '/api/prompts/outcomes' && method === 'GET') {
+        const taskRef = queryOne(url, 'task_id');
+        const task = taskRef ? orchestrator.resolveTask(taskRef) : undefined;
+        sendJson(res, 200, promptEval.outcomeTable({ taskId: task?.id, agentRole: queryOne(url, 'agent_role'), version: queryOne(url, 'version'), limit: toInt(queryOne(url, 'limit'), 500) }));
         return;
       }
       if (pathname === '/api/prompts/evaluation' && method === 'GET') {

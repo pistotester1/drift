@@ -17,7 +17,9 @@ test('TokenRouter live: store key, test /models, refresh catalogue and run the f
     const updated = await t.api('PATCH', `/api/providers/${tr.id}`, { apiKey: key });
     assert.equal(updated.hasKey, true);
     assert.ok(!JSON.stringify(updated).includes(key));
-    const result = await t.api('POST', `/api/providers/${tr.id}/test`, {});
+    const testRes = await t.request('POST', `/api/providers/${tr.id}/test`, {}, { timeoutMs: 60000 });
+    assert.equal(testRes.status, 200, `provider test HTTP ${testRes.status}`);
+    const result = testRes.data;
     assert.equal(result.ok, true, result.message);
     assert.ok(result.modelCount > 0, 'live TokenRouter catalogue should return models');
     const fresh = await t.api('GET', `/api/providers/${tr.id}`);
@@ -26,7 +28,9 @@ test('TokenRouter live: store key, test /models, refresh catalogue and run the f
     const model = fresh.models.find((m: any) => m.id === fresh.defaultModel) ?? fresh.models[0];
     assert.ok(model?.id);
     assert.ok(Array.isArray(model.supportedEndpoints) || model.supportedEndpoints === undefined);
-    const probe = await t.api('POST', `/api/providers/${tr.id}/probe`, { model: model.id, thinking: 'low' });
+    const probeRes = await t.request('POST', `/api/providers/${tr.id}/probe`, { model: model.id, thinking: 'low' }, { timeoutMs: 240000 });
+    assert.equal(probeRes.status, 200, `probe HTTP ${probeRes.status}`);
+    const probe = probeRes.data;
     assert.equal(probe.ok, true, `probe failed: ${JSON.stringify(probe).slice(0, 1200)}`);
     assert.equal(probe.model, model.id);
     assert.equal(probe.capabilities.chat, true);

@@ -134,6 +134,14 @@ export interface SkillRecommendationInput {
   authTypes?: string[];
   endpoints?: string[];
   keywords?: string[];
+  /** Available test identities/sessions, roles and tenants/orgs enrich multi-identity/authz retrieval. */
+  identities?: string[];
+  roles?: string[];
+  tenants?: string[];
+  /** Observed application workflows/object types (e.g. checkout, order, role-change). */
+  workflows?: string[];
+  /** Attack-surface relationships (e.g. trusts-issuer, loads-script, form-submits-to, shared-origin). */
+  relationships?: string[];
   /** Free-form hypothesis / observation text for retrieval scoring. */
   query?: string;
   limit?: number;
@@ -185,8 +193,27 @@ export function scoreSkills(input: SkillRecommendationInput): SkillScore[] {
     reviewer: ['verification', 'engagement-planning', 'reporting'],
   };
   for (const n of roleDefaults[roleId] ?? roleDefaults.lead ?? []) add(n, 8, `role-default:${roleId}`);
-  const hay = [...(input.technologies ?? []), ...(input.categories ?? []), ...(input.authTypes ?? []), ...(input.endpoints ?? []), ...(input.keywords ?? []), input.query ?? '', input.profile ?? ''].join(' ').toLowerCase();
+  const hay = [...(input.technologies ?? []), ...(input.categories ?? []), ...(input.authTypes ?? []), ...(input.endpoints ?? []), ...(input.keywords ?? []), ...(input.identities ?? []), ...(input.roles ?? []), ...(input.tenants ?? []), ...(input.workflows ?? []), ...(input.relationships ?? []), input.query ?? '', input.profile ?? ''].join(' ').toLowerCase();
   const match = (re: RegExp, names: string[], weight = 6, label = 'signal') => { if (re.test(hay)) for (const n of names) add(n, weight, `${label}:${re.source.slice(0, 28)}`); };
+  // Structured target-context signals: available identities/roles/tenants, workflows and attack-surface relationships.
+  if ((input.identities?.length ?? 0) > 0 || (input.roles?.length ?? 0) > 0) {
+    for (const n of ['authz-testing', 'tenant-isolation-authz', 'authentication']) add(n, 4, 'identity-context:available-test-identities');
+  }
+  if ((input.tenants?.length ?? 0) > 0 || /multi[- ]?tenant/.test(hay)) {
+    for (const n of ['tenant-isolation-authz', 'multi-tenant-deep', 'authz-testing']) add(n, 6, 'tenant-context:known-tenants');
+  }
+  if ((input.roles?.length ?? 0) > 1 || /(?:admin|owner|member|billing|role).*\b(?:admin|owner|member|billing|role)/.test((input.roles ?? []).join(' ').toLowerCase())) {
+    for (const n of ['authz-testing', 'authentication', 'business-workflow-modeling']) add(n, 3, 'role-context:known-roles');
+  }
+  if ((input.identities?.length ?? 0) > 1) for (const n of ['session-management-deep', 'session-jwt-oauth']) add(n, 2, 'identity-context:multi-session');
+  if ((input.workflows?.length ?? 0) > 0) {
+    for (const n of ['business-workflow-modeling', 'api-workflows-mass-assignment']) add(n, 6, 'workflow-context:observed-workflows');
+    if ((input.workflows ?? []).some((w) => /coupon|redeem|refund|transfer|balance|checkout|payment|quota|limit/i.test(w))) for (const n of ['race-advanced', 'race-conditions']) add(n, 4, 'workflow-context:concurrency-sensitive');
+  }
+  const relationshipText = (input.relationships ?? []).join(' ').toLowerCase();
+  if (/oauth|issuer|trusts-|identity|redirect|token|sso/.test(relationshipText)) for (const n of ['oauth-oidc-deep', 'session-jwt-oauth', 'modern-architecture-microservices']) add(n, 5, 'relationship-context:identity-trust-edge');
+  if (/loads-script|form-submits|references-endpoint|links-to|redirects/.test(relationshipText)) for (const n of ['browser-testing', 'xss', 'modern-architecture-microservices']) add(n, 4, 'relationship-context:application-flow-edge');
+  if (/websocket|subscribe|realtime/.test(relationshipText)) for (const n of ['websocket-realtime', 'graphql-advanced']) add(n, 6, 'relationship-context:realtime-edge');
   match(/graphql/, ['graphql-security', 'graphql-advanced', 'api-testing'], 7, 'graphql');
   match(/jwt|oauth|oidc|sso|saml|login|session|token|cookie|mfa|otp|password|reset|forgot|recovery/, ['authentication', 'session-jwt-oauth', 'oauth-oidc-deep', 'session-management-deep', 'password-reset-account-recovery'], 6, 'auth-signal');
   match(/react|vue|angular|next|nuxt|spa|dom|frontend|javascript|typescript|bff|ssr/, ['browser-testing', 'xss', 'technology-stacks', 'modern-architecture-microservices'], 6, 'frontend-signal');

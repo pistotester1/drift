@@ -157,3 +157,14 @@ Legend: **●** first-class / strong; **◐** partial or adjacent; **○** not a
 | Docs/audit | AUDIT_V4, V4_RESEARCH_MATRIX, BENCHMARK_V4, updated README/API/CLI/ARCHITECTURE/SECURITY/TESTING/TEST_REPORT/DEVLOG/USER_GUIDE, CI example/workflow | docs/*, `.github/workflows/ci.yml` |
 
 Limitations: live TokenRouter/LLM validation and Wine/win32 validation were not run in this environment (no key / no Wine); hosted CI not executed and workflow upload depends on GitHub `workflow` scope; synthetic benchmarks do not establish real-world model performance.
+
+
+## 7. 0.2.0 milestone additions (controlled pre-1.0, schema v5 unchanged)
+
+| Area | Added in 0.2.0 | Evidence |
+| --- | --- | --- |
+| Hunting engine | New actions `jwt_trust`/`jwt_scan`, `oauth_redirect`/`oauth_uri`, `graphql_authz`/`graphql_batch`, `file_upload`, `file_download`, `websocket_authz`/`websocket`, `api_methods`/`method_matrix`, `session_lifecycle`/`auth_session`; repeated SQLi boolean controls with echo stripping; race persisted read-back; cache cacheability+sequential replay; own-tenant session_compare filtering | `src/server/hunting/engine.ts`, `src/server/services/evidence-analysis.ts`, `tests/helpers/lab-0_2.ts`, `tests/hunting-0_2.test.ts` |
+| Prompt contracts/retrieval/evaluation | Explicit permissions/inputs/failureConditions on 17 roles; identities/roles/tenants/workflows/relationships retrieval signals + precision/recall fixture; prompt outcome linkage API/CLI/UI (precision/recall/evidence/validation/tools/latency/cost); live A/B harness with env-only key and honest n=1 execution report | `src/server/agent/prompting/*`, `src/server/services/prompt-eval.ts`, `src/server/services/prompt-ab-live.ts`, `scripts/prompt-ab.mjs`, `docs/PROMPT_AB_LIVE_0_2.*`, `tests/prompts-0_2.test.ts` |
+| Chat intelligence | Clarification for multiple targets/retest finding context/chain components; ordered multi-intent secondary execution incl. controls/retest/chain with status/steer/coverage; explicit terminal supersession | `src/server/services/chat-intents.ts`, `src/server/services/chat.ts`, `tests/chat-0_2.test.ts` |
+| Provider resilience/cost | Runtime circuit breaker closed/open/half-open, failure threshold/cooldown, fail-fast/fallback counters, capability-aware fallback (tools/reasoning constraints), fallback telemetry/preference preservation, conservative cost-basis merging, health/reset API/CLI/UI | `src/server/providers/service.ts`, `src/server/agent/orchestrator.ts`, Providers/Settings UI, `tests/providers-0_2.test.ts` |
+| Live verification | Env-key live TokenRouter model probe passed (~55.1s); live prompt A/B executed once (~4 real requests) and reported honestly including baseline-outperforms-long-prompt result on crude regex checks; Wine/win32 Node 0.2.0 passed (~82.5s); full Linux suite 118 tests / 116 passed / 2 skipped | `docs/TEST_REPORT.md`, `docs/PROMPT_AB_LIVE_0_2.md`, `docs/TESTING.md` |

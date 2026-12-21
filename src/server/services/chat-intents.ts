@@ -9,8 +9,16 @@ export interface ChatIntent {
   confidence: number;
   raw: string;
   reason: string;
+  /** Original clause order in the user message (lower = earlier). */
+  order?: number;
   entities?: ChatEntities;
   plan?: string[];
+}
+
+export interface ChatAmbiguity {
+  type: 'multiple_targets' | 'retest_missing_finding' | 'retest_multiple_findings' | 'chain_context';
+  message: string;
+  options?: string[];
 }
 
 export interface ChatEntities {
@@ -29,6 +37,8 @@ export interface ChatEntities {
   referencesPreviousTarget?: boolean;
   referencesPreviousFinding?: boolean;
   targetMismatch?: string;
+  ambiguousTargets?: string[];
+  ambiguity?: ChatAmbiguity;
 }
 
 export interface ChatParseContext {
@@ -157,28 +167,33 @@ export class ChatIntentEngine {
     const clauses = clauseSplit(raw);
     const intents: ChatIntent[] = [];
     const seen = new Set<ChatIntentName>();
-    for (const clause of clauses.length ? clauses : [raw]) {
+    const clauseList = clauses.length ? clauses : [raw];
+    clauseList.forEach((clause, idx) => {
       const intent = parseClause(clause);
-      if (!intent || seen.has(intent)) continue;
+      if (!intent || seen.has(intent)) return;
       // A bare target mention in an ongoing task should be context resolution/steer, not a new hunt.
       if (intent === 'start_hunt' && ctx.taskId && !/\b(?:start|new|begin|launch|hunt on|assess)\b/i.test(clause) && !/\bnew (?:task|assessment|hunt)\b/i.test(clause)) {
-        const alt: ChatIntent = { intent: 'steer', confidence: 0.55, raw: clause, reason: 'target mention with linked task (no explicit new hunt)' };
+        const alt: ChatIntent = { intent: 'steer', confidence: 0.55, raw: clause, reason: 'target mention with linked task (no explicit new hunt)', order: idx };
         if (!seen.has('steer')) { seen.add('steer'); intents.push(alt); }
-        continue;
+        return;
       }
       seen.add(intent);
-      intents.push({ intent, confidence: intent === 'unknown' ? 0.2 : intent === 'steer' ? 0.7 : 0.86, raw: clause, reason: `matched ${intent} phrasing` });
-    }
+      intents.push({ intent, confidence: intent === 'unknown' ? 0.2 : intent === 'steer' ? 0.7 : 0.86, raw: clause, reason: `matched ${intent} phrasing`, order: idx });
+    });
     if (!intents.length) {
-      if (ctx.pendingTarget && /\b(?:authoriz\w*|owned|scope|permission|yes|allow|proceed|lab)\b/i.test(lower)) intents.push({ intent: 'authorize', confidence: 0.8, raw, reason: 'authorization reply to pending target' });
-      else intents.push({ intent: 'unknown', confidence: 0.2, raw, reason: 'no supported intent detected' });
+      if (ctx.pendingTarget && /\b(?:authoriz\w*|owned|scope|permission|yes|allow|proceed|lab)\b/i.test(lower)) intents.push({ intent: 'authorize', confidence: 0.8, raw, reason: 'authorization reply to pending target', order: 0 });
+      else intents.push({ intent: 'unknown', confidence: 0.2, raw, reason: 'no supported intent detected', order: 0 });
     }
     // If a status-like word appears alongside steer e.g. "focus on API and report remaining coverage": clauses split at "and" only when followed by action; handle coverage + status both.
     if (/\b(?:remaining|left|untested|gaps?|coverage)\b/i.test(raw) && !seen.has('coverage') && (ctx.taskId || /\b(?:status|report|show|explain)\b/i.test(raw))) {
-      seen.add('coverage'); intents.push({ intent: 'coverage', confidence: 0.82, raw, reason: 'remaining-coverage request phrasing' });
+      seen.add('coverage'); intents.push({ intent: 'coverage', confidence: 0.82, raw, reason: 'remaining-coverage request phrasing', order: clauseList.length });
     }
     // "Start hunting on X and focus on API" -> start primary; keep steer as secondary intent.
-    intents.sort((a, b) => PRIORITY[b.intent] - PRIORITY[a.intent] || b.confidence - a.confidence);
+    intents.sort((a, b) => PRIORITY[b.intent] - PRIORITY[a.intent] || b.confidence - a.confidence || (a.order ?? 0) - (b.order ?? 0));
+    // Pause + resume without a higher-priority action: execute in the operator's textual order instead of fixed priority.
+    if (intents.some((i) => i.intent === 'pause') && intents.some((i) => i.intent === 'resume') && !intents.some((i) => ['retest', 'chain', 'cancel', 'stop', 'restart'].includes(i.intent))) {
+      intents.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    }
     const primary = intents[0]!;
 
     const targets = extractTargetsFromText(raw);
@@ -219,6 +234,30 @@ export class ChatIntentEngine {
     if (scopeOut.length) entities.scopeExcludes = scopeOut;
     entities.referencesPreviousTarget = refsPrevTarget;
     entities.referencesPreviousFinding = refsPrevFinding;
+    // Ambiguity discipline: never silently choose among multiple targets or missing/multiple retest findings.
+    const distinctTargetOrigins = [...new Set(targets.map((t) => originOf(t)))];
+    if (targets.length > 1 && distinctTargetOrigins.length > 1) {
+      entities.ambiguousTargets = targets;
+      entities.ambiguity = {
+        type: 'multiple_targets',
+        message: `Your message references multiple distinct targets (${targets.join(', ')}). I did not silently choose one. Reply with exactly one target (or start a separate conversation for each target).`,
+        options: targets,
+      };
+    } else if (primary.intent === 'retest') {
+      if (findingIds.length === 0) {
+        entities.ambiguity = {
+          type: 'retest_missing_finding',
+          message: 'A retest needs a specific verified finding. No finding ID was provided and this conversation has no previously referenced finding context. Specify the finding ID, for example: Retest finding fnd_<id>.',
+          options: [],
+        };
+      } else if (findingIds.length > 1) {
+        entities.ambiguity = {
+          type: 'retest_multiple_findings',
+          message: `Multiple finding IDs were referenced for a retest (${findingIds.join(', ')}). Specify exactly one finding to retest.`,
+          options: findingIds,
+        };
+      }
+    }
     // Conversation/target isolation: never silently steer an existing engagement to a different target.
     if (ctx.taskId && (ctx.taskTarget || ctx.conversationTarget) && targets.length) {
       const currentHost = originOf(ctx.taskTarget || ctx.conversationTarget || '');
@@ -250,8 +289,10 @@ export class ChatIntentEngine {
       text: raw, normalized: raw.replace(/\s+/g, ' ').trim().toLowerCase(), intents: ordered, primary: primaryOut, entities, taskPlan,
       contextResolution: {
         linkedTaskId: ctx.taskId, linkedTaskStatus: ctx.taskStatus, conversationTarget: ctx.conversationTarget ?? null, taskTarget: ctx.taskTarget ?? null,
-        pendingTarget: ctx.pendingTarget ?? null, resolvedTarget: targets[0] ?? null, resolvedFindingIds: findingIds, resolvedSpecialist: inf.specialist ?? null,
+        pendingTarget: ctx.pendingTarget ?? null, resolvedTarget: entities.ambiguity?.type === 'multiple_targets' ? null : targets[0] ?? null, targetOptions: targets,
+        resolvedFindingIds: findingIds, resolvedSpecialist: inf.specialist ?? null,
         referencesPreviousTarget: refsPrevTarget, referencesPreviousFinding: refsPrevFinding, targetMismatch: entities.targetMismatch ?? null,
+        ambiguity: entities.ambiguity ?? null,
       },
       confidence: primaryOut.confidence,
     };

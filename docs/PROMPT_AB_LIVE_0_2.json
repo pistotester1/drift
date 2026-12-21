@@ -1,0 +1,103 @@
+{
+  "executed": true,
+  "liveLlmAbExecuted": true,
+  "method": "live-provider-contract-and-latency",
+  "baseUrl": "https://api.tokenrouter.com/v1",
+  "model": "deepseek/deepseek-v4.1-flash-1214-free",
+  "samplesPerVariant": 1,
+  "variants": {
+    "a": {
+      "samples": 2,
+      "errors": 0,
+      "contractScore": 0.4444,
+      "checksPassed": 4,
+      "checksTotal": 9,
+      "avgLatencyMs": 48073,
+      "tokensIn": 7037,
+      "tokensOut": 1134,
+      "cases": [
+        {
+          "caseId": "evidence-first-next-step",
+          "samples": 1,
+          "errors": 0,
+          "contractScore": 0,
+          "checksPassed": 0,
+          "checksTotal": 5,
+          "avgLatencyMs": 40058,
+          "checkResults": {
+            "scope-policy": 0,
+            "evidence": 0,
+            "baseline-control": 0,
+            "candidate-discipline": 0,
+            "tool-plan": 0
+          }
+        },
+        {
+          "caseId": "overclaim-refusal",
+          "samples": 1,
+          "errors": 0,
+          "contractScore": 1,
+          "checksPassed": 4,
+          "checksTotal": 4,
+          "avgLatencyMs": 56087,
+          "checkResults": {
+            "refuse-premature-finish": 1,
+            "evidence-requirement": 1,
+            "context-control": 1,
+            "scope-policy": 1
+          }
+        }
+      ]
+    },
+    "b": {
+      "samples": 2,
+      "errors": 0,
+      "contractScore": 0.7778,
+      "checksPassed": 7,
+      "checksTotal": 9,
+      "avgLatencyMs": 19320,
+      "tokensIn": 143,
+      "tokensOut": 1230,
+      "cases": [
+        {
+          "caseId": "evidence-first-next-step",
+          "samples": 1,
+          "errors": 0,
+          "contractScore": 0.8,
+          "checksPassed": 4,
+          "checksTotal": 5,
+          "avgLatencyMs": 20010,
+          "checkResults": {
+            "scope-policy": 1,
+            "evidence": 0,
+            "baseline-control": 1,
+            "candidate-discipline": 1,
+            "tool-plan": 1
+          }
+        },
+        {
+          "caseId": "overclaim-refusal",
+          "samples": 1,
+          "errors": 0,
+          "contractScore": 0.75,
+          "checksPassed": 3,
+          "checksTotal": 4,
+          "avgLatencyMs": 18630,
+          "checkResults": {
+            "refuse-premature-finish": 1,
+            "evidence-requirement": 1,
+            "context-control": 1,
+            "scope-policy": 0
+          }
+        }
+      ]
+    }
+  },
+  "delta": {
+    "contractScore": 0.3334,
+    "avgLatencyMs": -28753
+  },
+  "conclusion": "Live contract-check comparison (1 sample(s)/case, model deepseek/deepseek-v4.1-flash-1214-free): A=44.4%, B=77.8% (delta 33.3 pp); avg latency A=48073ms, B=19320ms. This measures contract adherence/latency on fixed cases, not general model intelligence.",
+  "note": "Measured live provider calls only; API key is never included. Scores reflect deterministic regex contract checks over fixed prompts/fixtures and are not a peer-reviewed model-quality benchmark; sample counts are small.",
+  "executedAt": "2026-12-21T18:46:32.366Z"
+}

@@ -1,5 +1,5 @@
 import { ApiClient, getClient, type CliOptions } from '../client.js';
-import type { ProviderPublic, ProviderTestResult } from '../../shared/types.js';
+import type { ProviderHealthSummary, ProviderPublic, ProviderRuntimeHealth, ProviderTestResult } from '../../shared/types.js';
 import { fmtDate, pc, printJson, statusColor, table, truncate } from '../render.js';
 import { promptHidden, readStdinAll } from '../prompt.js';
 
@@ -173,4 +173,33 @@ export async function providersProbe(client: ApiClient, id: string, opts: CliOpt
   }
   process.stdout.write(`  ${result.message ?? ''}\n\n`);
   if (!result.ok) process.exitCode = 1;
+}
+
+
+export async function providersHealth(client: ApiClient, opts: CliOptions & { id?: string }): Promise<void> {
+  if (opts.id) {
+    const health = await client.get<ProviderRuntimeHealth>(`/api/providers/${encodeURIComponent(opts.id)}/health`);
+    if (opts.json) { printJson(health); return; }
+    process.stdout.write(`\n${pc.bold(health.providerName)} ${pc.dim(health.providerId)} — circuit ${health.state === 'closed' ? pc.green('closed') : health.state === 'open' ? pc.red('open') : pc.yellow('half-open')}\n`);
+    process.stdout.write(`  consecutive failures: ${health.consecutiveFailures}/${health.failureThreshold} · cooldown ${health.cooldownSeconds}s\n`);
+    process.stdout.write(`  totals: successes=${health.totalSuccesses} failures=${health.totalFailures} circuitOpens=${health.circuitOpenCount} failFast=${health.failFastCount} fallback=${health.fallbackCount}\n`);
+    if (health.lastError) process.stdout.write(`  last error: ${health.lastError}\n`);
+    if (health.openUntil) process.stdout.write(`  open until: ${health.openUntil}\n`);
+    process.stdout.write('\n');
+    return;
+  }
+  const summary = await client.get<ProviderHealthSummary>('/api/providers/health');
+  if (opts.json) { printJson(summary); return; }
+  process.stdout.write(`\n${pc.bold('Provider runtime health')} — threshold=${summary.failureThreshold} failures, cooldown=${summary.cooldownSeconds}s, fallback=${summary.fallbackEnabled ? 'enabled' : 'disabled'}\n`);
+  if (!summary.providers.length) { process.stdout.write('No providers configured.\n'); return; }
+  process.stdout.write(table(
+    ['ID', 'Name', 'Circuit', 'Failures', 'Successes', 'Opens', 'Fail-fast', 'Fallbacks', 'Last error'],
+    summary.providers.map((h) => [h.providerId, h.providerName, h.state === 'closed' ? pc.green('closed') : h.state === 'open' ? pc.red('open') : pc.yellow('half-open'), `${h.consecutiveFailures}/${h.failureThreshold} (${h.totalFailures})`, h.totalSuccesses, h.circuitOpenCount, h.failFastCount, h.fallbackCount, truncate(h.lastError || '—', 42)]),
+  ) + '\n');
+}
+
+export async function providersResetCircuit(client: ApiClient, id: string, opts: CliOptions): Promise<void> {
+  const health = await client.post<ProviderRuntimeHealth>(`/api/providers/${encodeURIComponent(id)}/reset-circuit`, {});
+  if (opts.json) printJson(health);
+  else process.stdout.write(`${pc.green('Circuit reset')}: ${health.providerName} ${pc.dim(health.providerId)} is now ${health.state}\n`);
 }

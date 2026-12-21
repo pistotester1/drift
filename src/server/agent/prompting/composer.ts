@@ -160,8 +160,11 @@ export function composeSystemPrompt(input: ComposeInput): ComposedPrompt {
   roleLines.push('## Thinking and testing methodology'); roleLines.push(bulletList(role.methodology)); roleLines.push('');
   roleLines.push('## Required security knowledge'); roleLines.push(bulletList(role.knowledge)); roleLines.push('');
   roleLines.push('## Available tools and permissions'); roleLines.push(role.tools.length ? bulletList(role.tools) : '- No external tools; reasoning/analysis only.');
+  if (role.permissions?.length) { roleLines.push(''); roleLines.push('### Explicit permissions and restrictions'); roleLines.push(bulletList(role.permissions)); }
   if (input.dynamic?.availableTools?.length) roleLines.push(`Gateway-enforced tool allowlist for this session: ${input.dynamic.availableTools.join(', ')}.`);
   roleLines.push('');
+  roleLines.push('## Required inputs and context'); roleLines.push(bulletList(role.inputs ?? [])); roleLines.push('');
+  roleLines.push('## Failure conditions and fail-closed rules'); roleLines.push(bulletList(role.failureConditions ?? [])); roleLines.push('');
   roleLines.push('## Workflow'); roleLines.push(role.workflow.map((w, i) => `${i + 1}. ${w}`).join('\n')); roleLines.push('');
   roleLines.push('## Evidence requirements'); roleLines.push(bulletList(role.evidence)); roleLines.push('');
   roleLines.push('## Output and collaboration structure'); roleLines.push(bulletList(role.output)); roleLines.push('');

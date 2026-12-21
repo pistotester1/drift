@@ -1,4 +1,4 @@
-import type { ApiType, ModelInfo, ProviderKind, ProviderPublic, ProviderTestResult } from '../../shared/types.js';
+import type { ApiType, ModelCapabilities, ModelInfo, ProviderHealthSummary, ProviderKind, ProviderPublic, ProviderRuntimeHealth, ProviderTestResult } from '../../shared/types.js';
 import { API_TYPES, PROVIDER_KINDS } from '../../shared/types.js';
 import { SecretBox, maskKeyHint, nowIso, redactText } from '../crypto.js';
 import { EventBus } from '../events.js';
@@ -33,6 +33,24 @@ export interface ResolvedModel {
   thinking: string;
   piProvider: string;
   role: string;
+  /** Set when the preferred provider's circuit was open and a capability-compatible fallback was selected. */
+  fallbackFrom?: { providerId: string; providerName: string; model: string; reason: string };
+}
+
+interface RuntimeHealthRecord {
+  providerId: string;
+  state: 'closed' | 'open' | 'half_open';
+  consecutiveFailures: number;
+  totalFailures: number;
+  totalSuccesses: number;
+  lastFailureMs: number | null;
+  lastSuccessMs: number | null;
+  openedAtMs: number | null;
+  openUntilMs: number | null;
+  lastError: string;
+  circuitOpenCount: number;
+  failFastCount: number;
+  fallbackCount: number;
 }
 
 function normalizeBaseUrl(raw: string): string {
@@ -122,6 +140,20 @@ export function parseModelsPayload(payload: unknown, kind: ProviderKind): ModelI
     const explicitFree = m.free === true || /(?:^|[-_/])free(?:$|[-_/:])/i.test(idLower) || tagList.some((t) => /^free$/i.test(t));
     if (explicitFree) pricing = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, source: 'inferred-free' };
     else if (pricing && pricing.input === 0 && pricing.output === 0) pricing = { ...pricing, source: 'inferred-free' };
+    const rawCaps = (m.capabilities && typeof m.capabilities === 'object' ? m.capabilities : {}) as Record<string, unknown>;
+    const boolOrUndef = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : undefined);
+    const toolCalling = boolOrUndef(rawCaps.toolCalling ?? rawCaps.tool_calling ?? m.supports_tools ?? m.supportsToolCalling)
+      ?? (tagList.some((t) => /^(?:tools?|tool.?calling|function.?calling)$/i.test(t)) || supportedEndpoints?.some((e) => /openai|responses/i.test(e)) ? true : undefined);
+    const structuredJson = boolOrUndef(rawCaps.structuredJson ?? rawCaps.structured_json ?? m.supports_json_mode ?? m.structured_output)
+      ?? (supportedEndpoints?.some((e) => /responses/i.test(e)) ? true : undefined);
+    const streaming = boolOrUndef(rawCaps.streaming ?? m.streaming)
+      ?? (supportedEndpoints?.some((e) => /chat|complet|openai|responses/i.test(e)) ? true : undefined);
+    const reasoningCap = boolOrUndef(rawCaps.reasoning ?? rawCaps.thinking);
+    const capabilities: ModelCapabilities = {};
+    if (toolCalling !== undefined) capabilities.toolCalling = toolCalling;
+    if (structuredJson !== undefined) capabilities.structuredJson = structuredJson;
+    if (streaming !== undefined) capabilities.streaming = streaming;
+    if (reasoningCap !== undefined) capabilities.reasoning = reasoningCap;
     push({
       id,
       name: typeof name === 'string' && name !== id ? name : undefined,
@@ -131,6 +163,7 @@ export function parseModelsPayload(payload: unknown, kind: ProviderKind): ModelI
       input,
       tags: tagList.length ? tagList : undefined,
       supportedEndpoints,
+      capabilities: Object.keys(capabilities).length ? capabilities : undefined,
       pricing: pricing ?? null,
       free: explicitFree || undefined,
       source: 'live',
@@ -142,6 +175,7 @@ export function parseModelsPayload(payload: unknown, kind: ProviderKind): ModelI
 export class ProviderService {
   readonly repo: ProviderRepo;
   private readonly box: SecretBox;
+  private readonly runtimeHealth = new Map<string, RuntimeHealthRecord>();
 
   constructor(
     private readonly db: Database,
@@ -362,6 +396,181 @@ export class ProviderService {
     }
   }
 
+  private healthRecord(providerId: string): RuntimeHealthRecord {
+    let rec = this.runtimeHealth.get(providerId);
+    if (!rec) {
+      rec = { providerId, state: 'closed', consecutiveFailures: 0, totalFailures: 0, totalSuccesses: 0, lastFailureMs: null, lastSuccessMs: null, openedAtMs: null, openUntilMs: null, lastError: '', circuitOpenCount: 0, failFastCount: 0, fallbackCount: 0 };
+      this.runtimeHealth.set(providerId, rec);
+    }
+    return rec;
+  }
+
+  private healthThreshold(): number {
+    const n = Number(this.settings.get().providerFailureThreshold ?? 2);
+    return Number.isFinite(n) ? Math.min(20, Math.max(1, Math.round(n))) : 2;
+  }
+
+  private healthCooldownMs(): number {
+    const n = Number(this.settings.get().providerCooldownSeconds ?? 30);
+    return (Number.isFinite(n) ? Math.min(3600, Math.max(1, Math.round(n))) : 30) * 1000;
+  }
+
+  private refreshHalfOpen(rec: RuntimeHealthRecord): void {
+    if (rec.state === 'open' && rec.openUntilMs !== null && Date.now() >= rec.openUntilMs) {
+      rec.state = 'half_open';
+    }
+  }
+
+  private healthView(providerId: string, providerName?: string): ProviderRuntimeHealth {
+    const rec = this.healthRecord(providerId);
+    this.refreshHalfOpen(rec);
+    const iso = (ms: number | null): string | null => (ms === null ? null : new Date(ms).toISOString());
+    return {
+      providerId,
+      providerName: providerName ?? this.repo.getRow(providerId)?.name ?? providerId,
+      state: rec.state,
+      consecutiveFailures: rec.consecutiveFailures,
+      totalFailures: rec.totalFailures,
+      totalSuccesses: rec.totalSuccesses,
+      failureThreshold: this.healthThreshold(),
+      cooldownSeconds: Math.round(this.healthCooldownMs() / 1000),
+      lastFailureAt: iso(rec.lastFailureMs),
+      lastSuccessAt: iso(rec.lastSuccessMs),
+      openedAt: iso(rec.openedAtMs),
+      openUntil: iso(rec.openUntilMs),
+      lastError: rec.lastError,
+      circuitOpenCount: rec.circuitOpenCount,
+      failFastCount: rec.failFastCount,
+      fallbackCount: rec.fallbackCount,
+    };
+  }
+
+  private emitHealth(providerId: string): void {
+    try { this.bus.emit('provider.health', { providerId, health: this.healthView(providerId) }); } catch { /* best effort */ }
+  }
+
+  healthSummary(): ProviderHealthSummary {
+    const rows = this.repo.listRows();
+    return {
+      generatedAt: nowIso(),
+      failureThreshold: this.healthThreshold(),
+      cooldownSeconds: Math.round(this.healthCooldownMs() / 1000),
+      fallbackEnabled: this.settings.get().providerFallbackEnabled !== false,
+      providers: rows.map((r) => this.healthView(r.id, r.name)),
+    };
+  }
+
+  getProviderHealth(idOrPrefix: string): ProviderRuntimeHealth {
+    const row = this.resolveRow(idOrPrefix);
+    return this.healthView(row.id, row.name);
+  }
+
+  canAttemptProvider(idOrPrefix: string): { allowed: boolean; state: RuntimeHealthRecord['state']; reason?: string } {
+    let row: ProviderRow | undefined;
+    try { row = this.repo.getRow(idOrPrefix) ?? this.repo.resolve(idOrPrefix); } catch { row = undefined; }
+    const id = row?.id ?? idOrPrefix;
+    const rec = this.healthRecord(id);
+    this.refreshHalfOpen(rec);
+    if (rec.state === 'open') {
+      const waitMs = Math.max(0, (rec.openUntilMs ?? Date.now()) - Date.now());
+      return { allowed: false, state: rec.state, reason: `circuit open for ${Math.ceil(waitMs / 1000)}s (${rec.consecutiveFailures} consecutive failures)` };
+    }
+    return { allowed: true, state: rec.state };
+  }
+
+  recordProviderSuccess(idOrPrefix: string): ProviderRuntimeHealth | null {
+    const row = this.repo.getRow(idOrPrefix);
+    if (!row) return null;
+    const rec = this.healthRecord(row.id);
+    rec.state = 'closed';
+    rec.consecutiveFailures = 0;
+    rec.totalSuccesses++;
+    rec.lastSuccessMs = Date.now();
+    rec.openedAtMs = null;
+    rec.openUntilMs = null;
+    rec.lastError = '';
+    this.emitHealth(row.id);
+    return this.healthView(row.id, row.name);
+  }
+
+  recordProviderFailure(idOrPrefix: string, error: string): ProviderRuntimeHealth | null {
+    const row = this.repo.getRow(idOrPrefix);
+    if (!row) return null;
+    const rec = this.healthRecord(row.id);
+    const wasHalfOpen = rec.state === 'half_open';
+    rec.consecutiveFailures++;
+    rec.totalFailures++;
+    rec.lastFailureMs = Date.now();
+    let errorText = String(error ?? 'provider run failed');
+    try { const key = this.decryptKey(row); if (key) errorText = redactText(errorText, [key]); } catch { /* keep */ }
+    rec.lastError = redactText(errorText).replace(/\s+/g, ' ').trim().slice(0, 300);
+    if (wasHalfOpen || rec.consecutiveFailures >= this.healthThreshold()) {
+      rec.state = 'open';
+      rec.openedAtMs = Date.now();
+      rec.openUntilMs = rec.openedAtMs + this.healthCooldownMs();
+      rec.circuitOpenCount++;
+    }
+    this.emitHealth(row.id);
+    return this.healthView(row.id, row.name);
+  }
+
+  resetProviderCircuit(idOrPrefix: string): ProviderRuntimeHealth {
+    const row = this.resolveRow(idOrPrefix);
+    const rec = this.healthRecord(row.id);
+    rec.state = 'closed';
+    rec.consecutiveFailures = 0;
+    rec.openedAtMs = null;
+    rec.openUntilMs = null;
+    rec.lastError = '';
+    this.emitHealth(row.id);
+    return this.healthView(row.id, row.name);
+  }
+
+  /** Capability compatibility for a role; explicit incompatibility rejects, unknown capabilities are allowed but rank lower. */
+  private capabilityFit(model: ModelInfo, role: string): number | null {
+    if (Array.isArray(model.input) && model.input.length > 0 && !model.input.includes('text')) return null;
+    const caps = model.capabilities ?? {};
+    // Every DRIFT agent role operates through gateway tools; an explicitly non-tool model is incompatible.
+    if (caps.toolCalling === false) return null;
+    const highStakes = ['verifier', 'validator', 'chain_analyst', 'impact_escalation', 'planner'].includes(role);
+    if (highStakes && caps.reasoning === false) return null;
+    let score = 0;
+    if (caps.toolCalling === true) score += 4;
+    if (caps.structuredJson === true) score += 2;
+    if (caps.reasoning === true || model.reasoning === true) score += 2;
+    if (model.free) score += 1;
+    return score;
+  }
+
+  private findFallbackModel(role: string, excludeIds: Set<string>, excludeBaseUrls: Set<string>, preferredDifferentFrom?: string | null): { row: ProviderRow; modelId: string; modelInfo: ModelInfo } | null {
+    const rows = this.repo.listRows().slice().sort((a, b) => {
+      const prefA = preferredDifferentFrom && a.id !== preferredDifferentFrom ? 1 : 0;
+      const prefB = preferredDifferentFrom && b.id !== preferredDifferentFrom ? 1 : 0;
+      return prefB - prefA || Number(b.is_default) - Number(a.is_default) || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+    });
+    for (const row of rows) {
+      if (excludeIds.has(row.id)) continue;
+      if (excludeBaseUrls.has(row.base_url.replace(/\/+$/, '').toLowerCase())) continue;
+      let apiKey = '';
+      try { apiKey = this.decryptKey(row); } catch { apiKey = ''; }
+      if (!apiKey) continue;
+      if (!this.canAttemptProvider(row.id).allowed) continue;
+      const models = safeParse<ModelInfo[]>(row.models_json, []);
+      const ids: string[] = [];
+      if (row.default_model) ids.push(row.default_model);
+      for (const m of models) if (!ids.includes(m.id)) ids.push(m.id);
+      if (!ids.length) continue;
+      const candidates = ids.map((id) => {
+        const modelInfo = models.find((m) => m.id === id) ?? { id, input: ['text'] as ('text' | 'image')[], source: 'fallback' };
+        const fit = this.capabilityFit(modelInfo, role);
+        return fit === null ? null : { id, modelInfo, fit, isDefault: id === row.default_model };
+      }).filter((x): x is NonNullable<typeof x> => Boolean(x))
+        .sort((a, b) => b.fit - a.fit || Number(b.isDefault) - Number(a.isDefault) || a.id.localeCompare(b.id));
+      if (candidates.length) return { row, modelId: candidates[0]!.id, modelInfo: candidates[0]!.modelInfo };
+    }
+    return null;
+  }
+
   /** Resolve provider, model, API key and thinking level atomically for a role (provider/model pairs never mix). */
   resolveForRole(role: 'assessment' | 'verifier' | 'retest' | 'planner' | 'validator' | 'chain_analyst' | 'impact_escalation' | 'reporter', task: { providerId: string | null; model: string; verifierProviderId: string | null; verifierModel: string; thinking: string }): ResolvedModel {
     const settings = this.settings.get();
@@ -393,14 +602,11 @@ export class ProviderService {
       else if (fallbackCfg.providerId || fallbackCfg.model) { providerId = fallbackCfg.providerId ?? ''; modelId = fallbackCfg.model ?? ''; }
       else { providerId = task.providerId ?? ''; modelId = task.model ?? ''; }
     } else if (roleCfg.providerId || roleCfg.model) {
-      providerId = roleCfg.providerId ?? '';
-      modelId = roleCfg.model ?? '';
+      providerId = roleCfg.providerId ?? ''; modelId = roleCfg.model ?? '';
     } else if (fallbackCfg.providerId || fallbackCfg.model) {
-      providerId = fallbackCfg.providerId ?? '';
-      modelId = fallbackCfg.model ?? '';
+      providerId = fallbackCfg.providerId ?? ''; modelId = fallbackCfg.model ?? '';
     } else if (task.providerId || task.model) {
-      providerId = task.providerId ?? '';
-      modelId = task.model ?? '';
+      providerId = task.providerId ?? ''; modelId = task.model ?? '';
     }
     let row: ProviderRow | undefined;
     if (providerId) {
@@ -418,6 +624,27 @@ export class ProviderService {
     const modelInfo = models.find((m) => m.id === modelId) ?? { id: modelId, contextWindow: 128000, maxTokens: 16384, reasoning: false, input: ['text'] as ('text' | 'image')[], source: 'fallback' };
     const roleThinking = roleCfg.thinking || (highStakes ? (verifierCfg.thinking || assessmentCfg.thinking) : role === 'assessment' ? (task.thinking || assessmentCfg.thinking || 'medium') : (assessmentCfg.thinking || 'medium')) || 'medium';
     const thinking = configThinking || roleThinking;
+    const rec = this.healthRecord(row.id);
+    const attempt = this.canAttemptProvider(row.id);
+    if (!attempt.allowed) {
+      rec.failFastCount++;
+      this.emitHealth(row.id);
+      if (settings.providerFallbackEnabled !== false) {
+        const fb = this.findFallbackModel(role, new Set([row.id]), new Set([row.base_url.replace(/\/+$/, '').toLowerCase()]), role === 'assessment' ? null : task.providerId);
+        if (fb) {
+          const fbKey = this.decryptKey(fb.row);
+          const fbRec = this.healthRecord(fb.row.id);
+          rec.fallbackCount++;
+          fbRec.fallbackCount++;
+          const fallbackFrom = { providerId: row.id, providerName: row.name, model: modelId, reason: attempt.reason ?? 'circuit open' };
+          const resolved: ResolvedModel = { provider: fb.row, model: fb.modelId, modelInfo: fb.modelInfo, apiKey: fbKey, thinking, piProvider: piProviderId(fb.row.id), role: role as ResolvedModel['role'], fallbackFrom };
+          this.emitHealth(fb.row.id);
+          try { this.bus.emit('provider.fallback', { taskProviderId: task.providerId, role, from: fallbackFrom, to: { providerId: fb.row.id, providerName: fb.row.name, model: fb.modelId } }); } catch { /* best effort */ }
+          return resolved;
+        }
+      }
+      throw new HttpError(503, `Provider ${row.name} circuit is open (${attempt.reason ?? 'temporary failure'}); ${settings.providerFallbackEnabled !== false ? 'no healthy fallback provider with a compatible model is available' : 'fallback is disabled'}.`);
+    }
     return { provider: row, model: modelId, modelInfo, apiKey, thinking, piProvider: piProviderId(row.id), role: role as ResolvedModel['role'] };
   }
 
@@ -514,7 +741,7 @@ export class ProviderService {
     const steps: Array<Record<string, unknown>> = [];
     const testedAt = nowIso();
     // 1. Chat + streaming basic.
-    const chat = await this.modelProbeRequest({ baseUrl: row.base_url, apiKey, model, body: { model, messages: [{ role: 'user', content: 'Reply with exactly: DRIFT_PROBE_OK' }], max_tokens: 24, temperature: 0 } });
+    const chat = await this.modelProbeRequest({ baseUrl: row.base_url, apiKey, model, body: { model, messages: [{ role: 'user', content: 'Reply with exactly: DRIFT_PROBE_OK' }], max_tokens: 512, temperature: 0 } });
     steps.push({ name: 'chat_streaming', ok: chat.ok && chat.content.length > 0, status: chat.status, latencyMs: chat.latencyMs, attempts: chat.attempts, chunks: chat.chunks, contentPreview: redactText(chat.content).slice(0, 160), finishReason: chat.finishReason, usage: chat.usage, error: chat.error ?? null });
     // 2. Tool calling (forced single harmless echo tool).
     const toolRes = await this.modelProbeRequest({ baseUrl: row.base_url, apiKey, model, body: { model, messages: [{ role: 'user', content: 'Call the drift_probe_echo tool with text "hello". Do not answer in prose.' }], max_tokens: 64, temperature: 0, tools: [{ type: 'function', function: { name: 'drift_probe_echo', description: 'Echoes text back', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } } }], tool_choice: { type: 'function', function: { name: 'drift_probe_echo' } } } });
@@ -600,6 +827,12 @@ export function normalizeModelInfo(input: unknown): ModelInfo | null {
     input: Array.isArray(m.input) ? (m.input.filter((x) => x === 'text' || x === 'image') as ('text' | 'image')[]) : undefined,
     tags: Array.isArray(m.tags) ? m.tags.map(String) : undefined,
     supportedEndpoints: Array.isArray(m.supportedEndpoints) ? m.supportedEndpoints.map(String) : undefined,
+    capabilities: m.capabilities && typeof m.capabilities === 'object' ? (() => {
+      const raw = m.capabilities as Record<string, unknown>;
+      const out: ModelCapabilities = {};
+      for (const k of ['toolCalling', 'structuredJson', 'reasoning', 'streaming'] as const) if (typeof raw[k] === 'boolean') out[k] = raw[k] as boolean;
+      return Object.keys(out).length ? out : undefined;
+    })() : undefined,
     pricing: m.pricing && typeof m.pricing === 'object' ? {
       input: Number((m.pricing as Record<string, unknown>).input ?? 0), output: Number((m.pricing as Record<string, unknown>).output ?? 0),
       cacheRead: (m.pricing as Record<string, unknown>).cacheRead !== undefined ? Number((m.pricing as Record<string, unknown>).cacheRead) : undefined,

@@ -42,6 +42,9 @@ export function defaultSettings(): AppSettings {
     maxParallelSpecialists: 2,
     promptTokenBudget: 24000,
     validatorMandatory: true,
+    providerFailureThreshold: 2,
+    providerCooldownSeconds: 30,
+    providerFallbackEnabled: true,
     limits: defaultLimits(),
   };
 }

@@ -3,7 +3,7 @@
  * No Node-only imports here: this file is bundled into the browser app.
  */
 
-export const VERSION = '0.1.2';
+export const VERSION = '0.2.0';
 
 export const TASK_STATUSES = [
   'queued',
@@ -85,6 +85,7 @@ export const FINDING_CATEGORIES = [
   'csrf',
   'open_redirect',
   'file_upload',
+  'file_download',
   'path_traversal',
   'lfi',
   'info_disclosure',
@@ -106,6 +107,7 @@ export const FINDING_CATEGORIES = [
   'mass_assignment',
   'jwt',
   'graphql_authz',
+  'websocket',
   'webhook',
   'other',
 ] as const;
@@ -132,6 +134,14 @@ export type FindingLifecycle = (typeof FINDING_LIFECYCLES)[number];
 export const SCOPE_TYPES = ['domain', 'url', 'ip', 'cidr'] as const;
 export type ScopeType = (typeof SCOPE_TYPES)[number];
 
+export interface ModelCapabilities {
+  /** Explicit capability flags when the provider/catalogue reports them; undefined means not reported (unknown, not assumed). */
+  toolCalling?: boolean;
+  structuredJson?: boolean;
+  reasoning?: boolean;
+  streaming?: boolean;
+}
+
 export interface ModelInfo {
   id: string;
   name?: string;
@@ -142,6 +152,7 @@ export interface ModelInfo {
   source?: string;
   tags?: string[];
   supportedEndpoints?: string[];
+  capabilities?: ModelCapabilities;
   /** USD per 1M tokens. null/undefined means pricing was not provided by the provider/catalogue. */
   pricing?: ModelPricing | null;
   /** True only when the provider/catalogue explicitly marks this model as free. */
@@ -194,6 +205,33 @@ export interface ProviderTestResult {
   latencyMs?: number;
   models?: ModelInfo[];
   testedAt: string;
+}
+
+export interface ProviderRuntimeHealth {
+  providerId: string;
+  providerName: string;
+  state: 'closed' | 'open' | 'half_open';
+  consecutiveFailures: number;
+  totalFailures: number;
+  totalSuccesses: number;
+  failureThreshold: number;
+  cooldownSeconds: number;
+  lastFailureAt: string | null;
+  lastSuccessAt: string | null;
+  openedAt: string | null;
+  openUntil: string | null;
+  lastError: string;
+  circuitOpenCount: number;
+  failFastCount: number;
+  fallbackCount: number;
+}
+
+export interface ProviderHealthSummary {
+  generatedAt: string;
+  failureThreshold: number;
+  cooldownSeconds: number;
+  fallbackEnabled: boolean;
+  providers: ProviderRuntimeHealth[];
 }
 
 export interface Project {
@@ -254,6 +292,12 @@ export interface AppSettings {
   maxParallelSpecialists?: number;
   promptTokenBudget?: number;
   validatorMandatory?: boolean;
+  /** Runtime provider circuit breaker: consecutive failed agent runs before opening the circuit. */
+  providerFailureThreshold?: number;
+  /** How long an opened provider circuit stays open before a half-open probe is allowed. */
+  providerCooldownSeconds?: number;
+  /** Controlled fallback to another healthy, capability-compatible provider when the primary circuit is open. */
+  providerFallbackEnabled?: boolean;
   limits: ResourceLimits;
 }
 

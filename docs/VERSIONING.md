@@ -19,7 +19,8 @@ DRIFT uses two independent version axes:
 | `0.1.0` | Delivered: audit, versioning transition, evidence/lifecycle hardening |
 | `0.1.1` | Delivered: continuous multi-cycle planner, event-driven replanning, recovery/retries, duplicate prevention, bounded parallel specialist dispatch |
 | `0.1.2` | Delivered: relationship-grounded cross-service chains, counterevidence/pruning, per-step fresh chain proof, context-aware impact ranking and evidence-checked demonstrated-only upgrade |
-| `0.2.0` | Meaningful feature milestone: hunting actions, prompts/playbooks, Chat intelligence, model routing/evaluation |
+| `0.2.0` | Delivered: expanded hunting actions/labs, explicit role prompt contracts/retrieval signals/outcome-linked evaluation + live A/B harness, Chat ambiguity + multi-intent execution, provider circuit breaker/capability-aware fallback/cost basis |
+| `0.2.1` | Planned: reliability/performance/migration/Windows/Linux/CI fixes, adapter edge cases and concurrency/recovery hardening |
 | `0.2.x` | Reliability/performance/migration/Windows/Linux/CI fixes and expanded benchmarks |
 | `0.3.0` | Expanded independent benchmarks, real-app ground truth, reproducible competitor comparison where executable |
 | … | Continue incrementally; **1.0.0 only when genuine release criteria are met** (stable API/schema, sustained reliability, broad benchmarks, documented limitations, independent reproducibility) |

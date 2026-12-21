@@ -150,6 +150,9 @@ export class ChatService {
       lastIntent: context.lastIntent ?? null,
       lastEntities: context.lastEntities ?? null,
       lastTaskPlan: context.lastTaskPlan ?? null,
+      lastFindingId: context.lastFindingId ?? null,
+      lastChainId: context.lastChainId ?? null,
+      lastClarification: context.lastClarification ?? null,
       preferences: context.preferences ?? {},
       workspace: { target: context.target ?? task?.target ?? '', completed: task?.finishSummary ?? '', limitations: task?.runState?.limitations ?? [] },
     };
@@ -244,16 +247,45 @@ export class ChatService {
   private async handleChainRequest(conv: Conversation, text: string, actor: string): Promise<{ reply: string; data: Record<string, unknown> }> {
     const task = conv.taskId ? this.deps.tasks.resolve(conv.taskId) : undefined;
     if (!task) return { reply: 'No engagement task is linked yet. Start a hunt first.', data: { status: 'no_task' } };
-    const ids = [...text.matchAll(/fnd_[a-f0-9]{16}/g)].map((m) => m[0]);
+    const ids = [...new Set([...text.matchAll(/fnd_[a-f0-9]{16}/g)].map((m) => m[0]))];
     const promoted = this.deps.findings.list({ taskId: task.id, lifecycle: 'promoted', limit: 100 });
-    let components: Finding[] = ids.length >= 2 ? ids.map((id) => this.deps.findings.resolve(id)).filter((f): f is Finding => Boolean(f)) : [];
-    if (components.length < 2) components = promoted.slice(0, 2);
-    if (components.length < 2) return { reply: `I need at least two verified promoted findings to analyze a chain. Currently promoted: ${promoted.length}. Candidates in the verification queue cannot be chained until they pass verification, automatic retest and quality gate.`, data: { status: 'insufficient_findings', promoted: promoted.length } };
+    const clarify = (message: string, options: string[]): { reply: string; data: Record<string, unknown> } => ({
+      reply: message,
+      data: {
+        status: 'clarification_required',
+        ambiguity: { type: 'chain_context', message, options },
+      },
+    });
+    if (ids.length > 2) {
+      return clarify(`Multiple findings were referenced (${ids.join(', ')}). Chain analysis compares exactly two component findings; specify the pair explicitly (or let me analyze the only pair when exactly two findings are promoted).`, ids);
+    }
+    let components: Finding[] = [];
+    if (ids.length === 1) {
+      const one = this.deps.findings.resolve(ids[0]!);
+      if (!one || one.taskId !== task.id) return { reply: `Finding ${ids[0]} was not found for this engagement.`, data: { status: 'finding_not_found', findingId: ids[0] } };
+      if (one.lifecycle !== 'promoted' || promoted.length < 2) {
+        return { reply: `I need a second verified promoted finding to chain with ${one.id}. Currently promoted: ${promoted.length}. Unverified candidates cannot be used to fabricate chains.`, data: { status: 'insufficient_findings', promoted: promoted.length } };
+      }
+      const others = promoted.filter((f) => f.id !== one.id);
+      return clarify(`Specify the second finding to chain with ${one.id} (${one.title}).\nVerified candidates for the other component:\n${others.map((f) => `- ${f.id} — ${f.title}`).join('\n')}`, [one.id, ...others.map((f) => f.id)]);
+    }
+    if (ids.length >= 2) {
+      const resolved = ids.map((id) => this.deps.findings.resolve(id));
+      const missing = ids.filter((id, i) => !resolved[i] || resolved[i]!.taskId !== task.id);
+      if (missing.length) return { reply: `Finding(s) not found for this engagement: ${missing.join(', ')}.`, data: { status: 'finding_not_found', missing } };
+      components = resolved as Finding[];
+    } else if (promoted.length < 2) {
+      return { reply: `I need at least two verified promoted findings to analyze a chain. Currently promoted: ${promoted.length}. Candidates in the verification queue cannot be chained until they pass verification, automatic retest and quality gate.`, data: { status: 'insufficient_findings', promoted: promoted.length } };
+    } else if (promoted.length === 2) {
+      components = promoted.slice(0, 2);
+    } else {
+      return clarify(`This engagement has ${promoted.length} verified findings; multiple chain pairs are possible, so I did not silently select components. Specify two finding IDs (for example: "Check whether findings ${promoted[0]!.id} and ${promoted[1]!.id} can be chained").\nPromoted findings:\n${promoted.map((f) => `- ${f.id} [${f.severity}] ${f.title}`).join('\n')}`, promoted.map((f) => f.id));
+    }
     if (components.some((f) => f.lifecycle !== 'promoted' || f.taskId !== task.id)) return { reply: 'Both component findings must be promoted verified findings of this engagement. Unverified candidates cannot be used to fabricate chains.', data: { status: 'not_promoted' } };
     // Ensure a proposed chain exists for this pair (rule-based or operator-requested hypothesis, still requires independent verification).
-    let chain = this.deps.chainEngine.propose(task).find((c) => components.every((f) => c.componentFindingIds.includes(f.id)));
+    let chain = this.deps.chainEngine.propose(task).find((c) => c.componentFindingIds.length === components.length && components.every((f) => c.componentFindingIds.includes(f.id)));
     if (!chain) {
-      const existing = this.deps.chains.list({ taskId: task.id, limit: 200 }).find((c) => components.every((f) => c.componentFindingIds.includes(f.id)));
+      const existing = this.deps.chains.list({ taskId: task.id, limit: 200 }).find((c) => c.componentFindingIds.length === components.length && components.every((f) => c.componentFindingIds.includes(f.id)));
       chain = existing ?? this.deps.chains.create({
         taskId: task.id, projectId: task.projectId, title: `Operator-requested chain check: ${components[0]!.title.slice(0, 60)} → ${components[1]!.title.slice(0, 60)}`,
         description: `Operator asked whether ${components.map((c) => c.id).join(' and ')} can be chained.`,
@@ -286,8 +318,8 @@ export class ChatService {
     try {
       const task = conv.taskId ? this.deps.tasks.resolve(conv.taskId) : undefined;
       const pending = conv.context.pendingIntent as { target?: string } | undefined;
-      const lastFinding = task ? this.deps.findings.list({ taskId: task.id, limit: 5 }).find((f) => f.lifecycle === 'promoted') : undefined;
-      const lastFindingId = String(conv.context.lastFindingId ?? lastFinding?.id ?? '');
+      // Only an explicitly remembered finding reference counts as retest context; never silently pick the first promoted finding.
+      const lastFindingId = String(conv.context.lastFindingId ?? '');
       const parsed = new ChatIntentEngine().parse(text, {
         conversationTarget: conv.context.target ? String(conv.context.target) : undefined,
         taskTarget: task?.target, taskStatus: task?.status, taskId: task?.id,
@@ -296,6 +328,30 @@ export class ChatService {
       });
       const intentNames = parsed.intents.map((x) => x.intent);
       const primaryIntent = parsed.primary.intent;
+      const parsedPublic = { intents: parsed.intents.map((x) => ({ intent: x.intent, confidence: x.confidence, reason: x.reason, order: x.order, plan: x.plan })), entities: parsed.entities, taskPlan: parsed.taskPlan, contextResolution: parsed.contextResolution, confidence: parsed.confidence };
+      // Ambiguity discipline: clarify instead of silently choosing a target/finding; execute nothing.
+      if (parsed.entities.ambiguity) {
+        const ambiguity = { ...parsed.entities.ambiguity };
+        let options = ambiguity.options ? [...ambiguity.options] : [];
+        let msg = ambiguity.message;
+        if (ambiguity.type === 'retest_missing_finding' && task) {
+          const promoted = this.deps.findings.list({ taskId: task.id, lifecycle: 'promoted', limit: 20 });
+          if (promoted.length) {
+            options = promoted.map((f) => `${f.id} — ${f.title}`);
+            msg += `\nVerified findings in this engagement:\n${promoted.map((f) => `- ${f.id} [${f.severity}] ${f.title}`).join('\n')}`;
+          } else {
+            msg += '\nNo verified/promoted findings exist in this engagement yet.';
+          }
+        }
+        ambiguity.options = options;
+        reply = msg;
+        data = { status: 'clarification_required', ambiguity, parsedIntent: parsedPublic };
+        this.deps.conversations.update(conv.id, { context: { ...(this.deps.conversations.get(conv.id)!.context ?? {}), lastClarification: { at: nowIso(), ...ambiguity }, lastIntent: primaryIntent, lastEntities: parsed.entities, lastTaskPlan: parsed.taskPlan } });
+        const assistantMsg = this.deps.conversations.addMessage(conv.id, { role: 'assistant', content: reply, data, taskId: conv.taskId });
+        this.deps.bus.emit('conversation.message', { conversationId: conv.id, message: assistantMsg });
+        this.deps.bus.emit('conversation.updated', { conversationId: conv.id, taskId: conv.taskId });
+        return { conversation: this.deps.conversations.get(conv.id)!, userMessage: userMsg, assistantMessage: assistantMsg, messages: this.deps.conversations.messages(conv.id, 300), context: this.engagementSummary(this.deps.conversations.get(conv.id)!), ...data };
+      }
       // Conversation/target isolation: never silently retarget an existing engagement.
       if (parsed.entities.targetMismatch && task) {
         reply = `I did not retarget the existing engagement (task ${task.id}, target ${task.target}). ${parsed.entities.targetMismatch}`;
@@ -316,7 +372,6 @@ export class ChatService {
       const statusIntent = intentNames.includes('status') && !authReply && !chainIntent && !retestMatch && primaryIntent !== 'start_hunt' && primaryIntent !== 'coverage';
       const startIntent = intentNames.includes('start_hunt');
       const target = parsed.entities.targets[0] || (pending?.target && !statusIntent && !retestMatch && !chainIntent && !coverageIntent ? pending.target : '');
-      const parsedPublic = { intents: parsed.intents.map((x) => ({ intent: x.intent, confidence: x.confidence, reason: x.reason, plan: x.plan })), entities: parsed.entities, taskPlan: parsed.taskPlan, contextResolution: parsed.contextResolution, confidence: parsed.confidence };
       data.parsedIntent = parsedPublic;
       const storeIntentContext = (extra: Record<string, unknown> = {}) => {
         this.deps.conversations.update(conv.id, { context: { ...(this.deps.conversations.get(conv.id)!.context ?? {}), lastIntent: primaryIntent, lastEntities: parsed.entities, lastTaskPlan: parsed.taskPlan, ...extra } });
@@ -408,17 +463,20 @@ export class ChatService {
         reply = `I can run an authorized security assessment from this conversation. Try:\n- "Start hunting on <target>" (I will check security.txt/program policy; I will ask for scope if no verified authorization exists)\n- "Start hunting on <target>. Scope includes <target>. This is my authorized lab." (manual policy)\n- When a task is linked: "Focus more on API security", "Check whether findings fnd_1 and fnd_2 can be chained", "Retest finding fnd_x", "Pause", "Continue where you stopped", "Stop this assessment".\nCurrent context: ${task ? `task ${task.id} (${task.status})` : 'no active task'}.`;
         data = { status: 'help' };
       }
-      // Multi-intent secondary processing (e.g. "Focus on API and show remaining coverage", "Start hunting on X and focus on auth").
-      const secondary = parsed.intents.filter((x) => x.intent !== primaryIntent && ['steer', 'coverage', 'status'].includes(x.intent));
+      // Multi-intent secondary processing: execute remaining actions in clause order (controls + status/steer/coverage/retest/chain).
+      const secondary = parsed.intents.filter((x) => x.intent !== primaryIntent && ['steer', 'coverage', 'status', 'pause', 'resume', 'stop', 'cancel', 'restart', 'retest', 'chain'].includes(x.intent));
       if (secondary.length) {
         const secondaryResults: Array<Record<string, unknown>> = [];
-        const activeTask = taskForMsg ? this.deps.tasks.get(taskForMsg) : task;
-        for (const extra of secondary) {
+        const orderedSecondary = secondary.slice().sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+        const primaryIsTerminalControl = ['cancel', 'stop'].includes(primaryIntent);
+        const isTerminalStatus = (status: string) => ['completed', 'failed', 'canceled', 'stopped'].includes(status);
+        for (const extra of orderedSecondary) {
+          const activeTask = taskForMsg ? this.deps.tasks.get(taskForMsg) : task;
           if (extra.intent === 'steer' && activeTask) {
             const focus = extra.entities?.focus ?? parsed.entities.focus ?? parsed.entities.scopeIncludes?.[0] ?? 'operator focus';
             const specialist = extra.entities?.specialist ?? parsed.entities.specialist ?? 'web';
             try {
-              if (activeTask.status === 'running') await this.deps.orchestrator.steerTask(activeTask.id, parsed.text, `chat:${actor}`);
+              if (!isTerminalStatus(activeTask.status)) await this.deps.orchestrator.steerTask(activeTask.id, parsed.text, `chat:${actor}`);
               const node = this.deps.exploration.create({ taskId: activeTask.id, kind: 'operator_focus', title: `Operator focus: ${focus}`.slice(0, 240), description: parsed.text.slice(0, 2000), priority: 1, target: activeTask.target, specialist, skillNames: parsed.entities.skillBundle ?? [], expectedEvidence: 'Evidence-backed result aligned with operator focus.', metadata: { fromConversation: conv.id, operatorSteer: true, multiIntent: true, specialist }, createdBy: `operator:${actor}` });
               this.deps.bus.emit('exploration.updated', { taskId: activeTask.id, nodeId: node.id });
               reply += `\n\nSecondary intent — focus assigned to specialist ${specialist}: "${focus}" (node ${node.id}).`;
@@ -433,6 +491,83 @@ export class ChatService {
           } else if (extra.intent === 'status') {
             reply += `\n\n${this.findingSummaryText(this.deps.conversations.get(conv.id)!)}`;
             secondaryResults.push({ intent: 'status', ok: true });
+          } else if (['pause', 'resume', 'stop', 'cancel', 'restart'].includes(extra.intent)) {
+            const controlTask = activeTask ?? task;
+            if (!controlTask) { secondaryResults.push({ intent: extra.intent, ok: false, reason: 'no_task' }); continue; }
+            if (primaryIsTerminalControl) {
+              secondaryResults.push({ intent: extra.intent, ok: true, skipped: true, reason: `superseded by terminal ${primaryIntent}` });
+              reply += `\n\nSecondary intent — ${extra.intent} skipped: ${primaryIntent} already supersedes it.`;
+              continue;
+            }
+            try {
+              let resultTask: Task | null = null;
+              let skippedReason = '';
+              if (extra.intent === 'pause') {
+                if (['running', 'waiting_approval'].includes(controlTask.status)) resultTask = await this.deps.orchestrator.pauseTask(controlTask.id, `chat:${actor}`, 'Paused from chat conversation');
+                else skippedReason = `task is ${controlTask.status}`;
+              } else if (extra.intent === 'resume') {
+                if (controlTask.status === 'paused') resultTask = await this.deps.orchestrator.resumeTask(controlTask.id, `chat:${actor}`);
+                else if (isTerminalStatus(controlTask.status) && /continue|keep going|carry on/i.test(lower)) {
+                  resultTask = await this.deps.orchestrator.restartTask(controlTask.id, { start: true }, `chat:${actor}`);
+                  taskForMsg = resultTask.id;
+                  this.deps.conversations.update(conv.id, { taskId: resultTask.id, context: { ...(this.deps.conversations.get(conv.id)!.context ?? {}), taskId: resultTask.id, previousTaskId: controlTask.id } });
+                } else skippedReason = `task is ${controlTask.status}`;
+              } else if (extra.intent === 'stop') {
+                if (['running', 'waiting_approval'].includes(controlTask.status)) resultTask = await this.deps.orchestrator.stopTask(controlTask.id, `chat:${actor}`);
+                else if (controlTask.status === 'stopping') skippedReason = 'stop already requested';
+                else skippedReason = `task is ${controlTask.status}`;
+              } else if (extra.intent === 'cancel') {
+                if (!isTerminalStatus(controlTask.status)) resultTask = await this.deps.orchestrator.cancelTask(controlTask.id, `chat:${actor}`);
+                else skippedReason = `task is already ${controlTask.status}`;
+              } else if (extra.intent === 'restart') {
+                resultTask = await this.deps.orchestrator.restartTask(controlTask.id, { start: true }, `chat:${actor}`);
+                taskForMsg = resultTask.id;
+                this.deps.conversations.update(conv.id, { taskId: resultTask.id, context: { ...(this.deps.conversations.get(conv.id)!.context ?? {}), target: resultTask.target, taskId: resultTask.id, previousTaskId: controlTask.id } });
+              }
+              if (resultTask) {
+                secondaryResults.push({ intent: extra.intent, ok: true, status: resultTask.status, taskId: resultTask.id });
+                reply += `\n\nSecondary intent — ${extra.intent}: task ${resultTask.id} is ${resultTask.status}.`;
+              } else {
+                secondaryResults.push({ intent: extra.intent, ok: true, skipped: true, reason: skippedReason || `task is ${controlTask.status}` });
+                reply += `\n\nSecondary intent — ${extra.intent} skipped: ${skippedReason || `task is ${controlTask.status}`}.`;
+              }
+            } catch (err) {
+              const msg = (err as Error).message;
+              secondaryResults.push({ intent: extra.intent, ok: false, error: msg });
+              reply += `\n\nSecondary intent — ${extra.intent} failed: ${msg}`;
+            }
+          } else if (extra.intent === 'retest') {
+            const retestTask = activeTask ?? task;
+            if (!retestTask) secondaryResults.push({ intent: 'retest', ok: false, reason: 'no_task' });
+            else if (!parsed.entities.findingIds.length) {
+              secondaryResults.push({ intent: 'retest', ok: false, reason: 'missing_finding_context', clarificationRequired: true });
+              reply += '\n\nSecondary intent — retest needs a specific verified finding ID; no finding was selected.';
+            } else {
+              const finding = this.deps.findings.resolve(parsed.entities.findingIds[0]!);
+              if (!finding || finding.taskId !== retestTask.id) {
+                secondaryResults.push({ intent: 'retest', ok: false, reason: 'finding_not_found' });
+                reply += `\n\nSecondary intent — finding ${parsed.entities.findingIds[0]} was not found for this engagement.`;
+              } else if (finding.lifecycle !== 'promoted' && finding.verificationStatus !== 'confirmed') {
+                secondaryResults.push({ intent: 'retest', ok: false, reason: 'not_promoted' });
+                reply += `\n\nSecondary intent — finding ${finding.id} is not verified/promoted yet; retest not started.`;
+              } else {
+                const res = await this.deps.orchestrator.requestRetest(finding.id, { notes: `Requested from chat conversation ${conv.id} (multi-intent)`, start: true, requestedBy: `chat:${actor}` });
+                storeIntentContext({ lastFindingId: finding.id });
+                secondaryResults.push({ intent: 'retest', ok: true, status: 'retest_started', retestId: res.retest.id, findingId: finding.id, taskId: res.task.id });
+                reply += `\n\nSecondary intent — retest started for finding ${finding.id}: attempt ${res.retest.attempt}, task ${res.task.id} (${res.task.status}).`;
+              }
+            }
+          } else if (extra.intent === 'chain') {
+            try {
+              const res = await this.handleChainRequest(conv, text, actor);
+              reply += `\n\nSecondary intent — ${res.reply}`;
+              const chainObj = res.data.chain as { id?: string } | undefined;
+              if (chainObj?.id) storeIntentContext({ lastChainId: chainObj.id });
+              secondaryResults.push({ intent: 'chain', ok: res.data.status !== 'error', status: res.data.status, chainId: chainObj?.id });
+            } catch (err) {
+              secondaryResults.push({ intent: 'chain', ok: false, error: (err as Error).message });
+              reply += `\n\nSecondary intent — chain analysis failed: ${(err as Error).message}`;
+            }
           }
         }
         data.secondaryIntentResults = secondaryResults;

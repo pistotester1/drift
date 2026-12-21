@@ -120,6 +120,8 @@ interface ActiveRun {
   runDbId: string;
   agentName: string;
   model: string;
+  providerId: string;
+  fallbackFrom?: { providerId: string; providerName: string; model: string; reason: string };
   promptVersionId: string;
   modelPricing?: { input: number; output: number; cacheRead?: number; cacheWrite?: number } | null;
   modelFree: boolean;
@@ -131,6 +133,19 @@ interface ActiveRun {
   runTokensCacheWrite: number;
   runCost: number;
   runCostBasis: 'reported' | 'estimated' | 'free' | 'unknown';
+}
+
+type CostBasis = 'reported' | 'estimated' | 'free' | 'unknown';
+
+/** Merge cost-basis provenance across usage events/runs without silently promoting derived costs to provider-reported. */
+function mergeCostBasis(prev: CostBasis, next: CostBasis): CostBasis {
+  if (prev === 'unknown') return next;
+  if (next === 'unknown') return prev;
+  if (prev === next) return prev;
+  if (prev === 'free') return next;
+  if (next === 'free') return prev;
+  // reported + estimated stays conservatively estimated (total mixes exact and derived components).
+  return 'estimated';
 }
 
 function delay(ms: number): Promise<void> {
@@ -357,6 +372,12 @@ export class Orchestrator {
       }
       const err = run.settleInfo?.error || run.limitExceeded || run.timeoutExceeded || '';
       this.deps.runs.finalize(run.runDbId, status, err);
+      if (run.providerId) {
+        try {
+          if (status === 'failed') this.deps.providers.recordProviderFailure(run.providerId, err || 'agent run failed');
+          else if (status === 'completed' || status === 'limited') this.deps.providers.recordProviderSuccess(run.providerId);
+        } catch { /* health telemetry is best effort */ }
+      }
       if (task && (run.auxiliary || run.role === 'specialist')) {
         // Specialist usage is included in task token/cost aggregates, but turn count stays lead-owned.
       }
@@ -1130,8 +1151,15 @@ export class Orchestrator {
       if (task.model !== resolved.model) persist.model = resolved.model;
       if (task.thinking !== resolved.thinking) persist.thinking = resolved.thinking as ThinkingLevel;
     }
-    if (Object.keys(persist).length) this.deps.tasks.update(taskId, persist);
+    if (Object.keys(persist).length && !resolved.fallbackFrom) this.deps.tasks.update(taskId, persist);
     const effectiveTask = this.deps.tasks.get(taskId)!;
+    if (resolved.fallbackFrom) {
+      this.addEvent(taskId, {
+        type: 'provider_fallback', level: 'warn', source: 'provider',
+        message: `Provider ${resolved.fallbackFrom.providerName} circuit unavailable (${resolved.fallbackFrom.reason}); using fallback ${resolved.provider.name} / ${resolved.model} for ${String(role)}`,
+        data: { role: String(role), from: resolved.fallbackFrom, to: { providerId: resolved.provider.id, providerName: resolved.provider.name, model: resolved.model }, costBasis: resolved.modelInfo.free ? 'free' : resolved.modelInfo.pricing ? 'estimated' : 'unknown' },
+      });
+    }
 
     const runDbId = newId('run');
     const runId = runDbId.slice(4);
@@ -1170,6 +1198,9 @@ export class Orchestrator {
     const promptTokenBudget = Math.max(4000, Math.min(160000, Number(settingsNow.promptTokenBudget ?? 24000)));
     const retrieval = retrievePlaybooks({
       roleId: promptRoleId, profile: effectiveTask.profile, technologies: profile?.technologies, authTypes: profile?.authTypes, endpoints: profile?.endpoints,
+      identities: profile?.identities, roles: profile?.roles, tenants: profile?.tenants,
+      workflows: [...new Set([...(existingForRec.map((f) => f.parameter).filter(Boolean)), ...(profile?.endpoints ?? []).map((e) => { try { return new URL(e, 'http://local').pathname; } catch { return e; } })])].slice(0, 20),
+      relationships: (() => { try { return (this.deps as unknown as { assets?: { edges?: (projectId: string) => Array<{ relation: string }> } }).assets?.edges?.(effectiveTask.projectId)?.map((e) => e.relation) ?? []; } catch { return []; } })(),
       categories: [...new Set([...(finding ? [finding.category] : []), ...existingForRec.map((f) => f.category)])],
       keywords: [finding?.title ?? '', auxiliary?.assignment ?? '', opts.chain?.hypothesis ?? '', opts.impact?.hypothesis ?? '', effectiveTask.goal ?? ''],
       limit: 8, tokenBudget: Math.max(3000, Math.floor(promptTokenBudget * 0.45)), maxSkills: 5,
@@ -1271,7 +1302,7 @@ export class Orchestrator {
       model: resolved.model,
       agentRole: promptRoleId,
       promptVersion: composed.version,
-      metadata: { runId: runDbId, sessionId: agentSessionId ?? null, promptFile, promptVersion: composed.version, promptVersionId: promptVersionRecord.id, promptHash: composed.hash, purpose: sessionPurpose, resume: Boolean(resumeFile), thinking: resolved.thinking, apiType: resolved.provider.api_type, specialistTitle: auxiliary?.title ?? null },
+      metadata: { runId: runDbId, sessionId: agentSessionId ?? null, promptFile, promptVersion: composed.version, promptVersionId: promptVersionRecord.id, promptHash: composed.hash, purpose: sessionPurpose, resume: Boolean(resumeFile), thinking: resolved.thinking, apiType: resolved.provider.api_type, specialistTitle: auxiliary?.title ?? null, ...(resolved.fallbackFrom ? { fallbackFrom: resolved.fallbackFrom } : {}) },
     });
 
     const thinking = (['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as string[]).includes(resolved.thinking) ? resolved.thinking : 'medium';
@@ -1331,6 +1362,8 @@ export class Orchestrator {
       runDbId: taskRun.id,
       agentName,
       model: resolved.model,
+      providerId: resolved.provider.id,
+      fallbackFrom: resolved.fallbackFrom,
       promptVersionId: promptVersionRecord.id,
       modelPricing: resolved.modelInfo.pricing ?? null,
       modelFree: Boolean(resolved.modelInfo.free),
@@ -1506,7 +1539,7 @@ export class Orchestrator {
         const addOut = rawOut;
         const reportedTotal = Number(cost.total ?? 0) || 0;
         let addCost = 0;
-        let basis: 'reported' | 'estimated' | 'free' | 'unknown' = run.runCostBasis;
+        let basis: CostBasis = 'unknown';
         if (run.modelFree) { addCost = 0; basis = 'free'; }
         else if (run.modelPricing) {
           const p = run.modelPricing;
@@ -1521,7 +1554,7 @@ export class Orchestrator {
         run.runTokensCacheRead += cacheRead;
         run.runTokensCacheWrite += cacheWrite;
         run.runCost += addCost;
-        run.runCostBasis = basis;
+        run.runCostBasis = mergeCostBasis(run.runCostBasis, basis);
         const fresh = this.deps.tasks.get(taskId);
         if (fresh) {
           this.deps.tasks.update(taskId, {
@@ -1530,13 +1563,13 @@ export class Orchestrator {
             tokensCacheRead: (fresh.tokensCacheRead ?? 0) + cacheRead,
             tokensCacheWrite: (fresh.tokensCacheWrite ?? 0) + cacheWrite,
             cost: fresh.cost + addCost,
-            costBasis: basis,
+            costBasis: mergeCostBasis((fresh.costBasis ?? 'unknown') as CostBasis, run.runCostBasis),
           });
         }
         try {
           this.deps.runs.update(run.runDbId, {
             tokensIn: run.runTokensIn, tokensOut: run.runTokensOut, tokensCacheRead: run.runTokensCacheRead, tokensCacheWrite: run.runTokensCacheWrite,
-            cost: run.runCost, costBasis: basis, turns: run.turns,
+            cost: run.runCost, costBasis: run.runCostBasis, turns: run.turns,
           });
         } catch { /* ledger best effort */ }
         const text = extractAssistantText(msg);

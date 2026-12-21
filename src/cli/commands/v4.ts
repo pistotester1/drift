@@ -340,3 +340,16 @@ export async function benchmarkView(client: ApiClient, opts: CliOptions): Promis
   }
   process.stdout.write('\n');
 }
+
+
+export async function promptsOutcomes(client: ApiClient, opts: CliOptions & { task?: string; role?: string; version?: string }): Promise<void> {
+  const qs = new URLSearchParams();
+  if (opts.task) qs.set('task_id', opts.task);
+  if (opts.role) qs.set('agent_role', opts.role);
+  if (opts.version) qs.set('version', opts.version);
+  const d = await client.get<any>(`/api/prompts/outcomes?${qs.toString()}`);
+  if (opts.json) { printJson(d); return; }
+  process.stdout.write(`\n${pc.bold('Prompt outcome linkage')} — ${d.rows?.length ?? 0} role/version/model group(s)\n`);
+  if (d.rows?.length) process.stdout.write(table(['Role', 'Version', 'Model', 'Prompts', 'Tasks', 'Promoted', 'Rejected', 'Precision', 'Evidence', 'ValAcc', 'Tools/task', 'Avg ms', 'Cost'], d.rows.slice(0, 50).map((r: any) => [r.agentRole, truncate(r.version, 28), truncate(r.model, 24), r.prompts, r.tasks, r.promoted, r.rejected, r.precision ?? '—', r.evidenceQuality ?? '—', r.validationAccuracy ?? '—', r.toolCallsPerTask ?? '—', r.avgLatencyMs ?? '—', r.costUsd]), { maxWidth: 44 }) + '\n');
+  process.stdout.write(pc.dim(d.note ?? '') + '\n');
+}

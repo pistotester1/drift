@@ -334,30 +334,50 @@ async function injectionScan(action: string, url: string, args: Record<string, u
       break;
     }
   }
-  // Boolean-based differential for SQLi: compare true/false variants statistically.
+  // Boolean-based differential for SQLi: repeated true/false controls with payload-echo stripping so reflection alone never qualifies.
   if (action === 'sqli_scan' && !observations.some((o) => o.status === 'candidate')) {
+    const repeats = Math.min(3, Math.max(2, Number(args.repeats ?? 2) || 2));
     const pairs: Array<[string, string, string]> = [
       [`' AND '1'='1`, `' AND '1'='2`, 'quote boolean pair'],
       [`1 AND 1=1`, `1 AND 1=2`, 'numeric boolean pair'],
     ];
+    const stripEchoes = (body: string, values: string[]): string => {
+      let out = String(body ?? '');
+      for (const v of values) {
+        if (!v) continue;
+        out = out.split(v).join('<ECHO>');
+        try { const enc = encodeURIComponent(v); out = out.split(enc).join('<ECHO>'); } catch { /* ignore */ }
+        try { const enc2 = encodeURIComponent(v).replace(/%20/g, '+'); out = out.split(enc2).join('<ECHO>'); } catch { /* ignore */ }
+      }
+      return out.replace(/\s+/g, ' ').trim();
+    };
+    const baselineStripped = baselineResults.map((r) => stripEchoes(r.body ?? '', baselines));
+    const baselineStable = baselineStripped.length >= 2 && baselineStripped[0] === baselineStripped[1];
     for (const [tPayload, fPayload, label] of pairs) {
-      const tRes = await send(ctx, mutateRequest(base, param, location, tPayload));
-      const fRes = await send(ctx, mutateRequest(base, param, location, fPayload));
-      const tSum = responseSummary(tRes); const fSum = responseSummary(fRes);
-      const baseline2 = baselineResults[1] ?? base0;
-      const bSum = responseSummary(baseline2);
-      const stable = JSON.stringify(bSum.bodyHash) === JSON.stringify(responseSummary(base0).bodyHash) || (base0.body_bytes === baseline2.body_bytes && base0.status === baseline2.status);
-      const divergence = tSum.status === fSum.status && (tSum.bodyHash !== fSum.bodyHash) && (Math.abs(Number(tSum.bytes) - Number(fSum.bytes)) > 10 || tSum.status !== base0.status);
-      const tooNoisy = responseSummary(base0).bodyHash !== responseSummary(baseline2).bodyHash && Math.abs(Number(base0.body_bytes) - Number(baseline2.body_bytes)) > 5;
-      if (stable && !tooNoisy && divergence && tSum.bodyHash === bSum.bodyHash) {
+      const tResList: HttpToolResult[] = []; const fResList: HttpToolResult[] = [];
+      for (let i = 0; i < repeats; i++) {
+        tResList.push(await send(ctx, mutateRequest(base, param, location, tPayload)));
+        fResList.push(await send(ctx, mutateRequest(base, param, location, fPayload)));
+      }
+      const echoVals = [...baselines, tPayload, fPayload, tPayload.replace(/'/g, ''), fPayload.replace(/'/g, '')];
+      const tNorm = tResList.map((r) => ({ status: r.status, hash: sha256(stripEchoes(r.body ?? '', echoVals)), body: stripEchoes(r.body ?? '', echoVals) }));
+      const fNorm = fResList.map((r) => ({ status: r.status, hash: sha256(stripEchoes(r.body ?? '', echoVals)), body: stripEchoes(r.body ?? '', echoVals) }));
+      const tStable = tNorm.every((x) => x.hash === tNorm[0]!.hash && x.status === tNorm[0]!.status);
+      const fStable = fNorm.every((x) => x.hash === fNorm[0]!.hash && x.status === fNorm[0]!.status);
+      const trueFalseDiffer = tNorm[0]!.hash !== fNorm[0]!.hash || tNorm[0]!.status !== fNorm[0]!.status;
+      const trueAlignsBaseline = baselineStripped.some((b) => sha256(b) === tNorm[0]!.hash);
+      const falseAlignsBaseline = baselineStripped.some((b) => sha256(b) === fNorm[0]!.hash);
+      const sampleBodyDiffersMeaningfully = Math.abs(tNorm[0]!.body.length - fNorm[0]!.body.length) > 8 || tNorm[0]!.status !== fNorm[0]!.status;
+      if (tStable && fStable && trueFalseDiffer && !falseAlignsBaseline && (trueAlignsBaseline || baselineStable) && sampleBodyDiffersMeaningfully) {
+        const tRes = tResList[0]!; const fRes = fResList[0]!;
         observations.push({
-          status: 'candidate', vulnClass: 'sqli', endpoint, method, parameter: param, confidence: 'medium',
-          summary: `SQL boolean differential (${label}): true-condition response matches baseline (${tSum.bytes} bytes) while false-condition differs (${fSum.bytes} bytes).`,
-          details: { truePayload: tPayload, falsePayload: fPayload, trueSummary: tSum, falseSummary: fSum, baselineSummary: bSum },
-          evidenceTrafficIds: [...rawEvidence(base0), ...rawEvidence(tRes), ...rawEvidence(fRes)],
-          negativeControl: { baselineStatus: base0.status, baselineStable: stable, baseline1Bytes: base0.body_bytes, baseline2Bytes: baseline2.body_bytes },
+          status: 'candidate', vulnClass: 'sqli', endpoint, method, parameter: param, confidence: baselineStable ? 'high' : 'medium',
+          summary: `SQL boolean differential (${label}, ${repeats} repeated control pairs): true-condition responses are stable and ${trueAlignsBaseline ? 'match the baseline' : 'differ consistently from false reflections'}, while false-condition responses are stable and differ after removing payload echoes (${stripEchoes(tRes.body ?? '', echoVals).length} vs ${stripEchoes(fRes.body ?? '', echoVals).length} stripped bytes).`,
+          details: { truePayload: tPayload, falsePayload: fPayload, repeats, baselineStable, trueAlignsBaseline, falseAlignsBaseline, trueFalseDiffer, trueHashes: tNorm.map((x) => x.hash), falseHashes: fNorm.map((x) => x.hash), trueSummary: responseSummary(tRes), falseSummary: responseSummary(fRes), echoStrippingApplied: true },
+          evidenceTrafficIds: [...rawEvidence(base0), ...rawEvidence(baselineResults[1] ?? base0), ...tResList.flatMap(rawEvidence), ...fResList.flatMap(rawEvidence)],
+          negativeControl: { baselineStatus: base0.status, baselineStable, repeats, falsePayload: fPayload, echoStrippingApplied: true },
         });
-        coverage.push({ endpoint, method, vulnClass, identity: String(args.session ?? 'default'), status: 'candidate', result: 'boolean-differential', notes: `parameter=${param}`, evidenceTrafficIds: [...rawEvidence(tRes), ...rawEvidence(fRes)] });
+        coverage.push({ endpoint, method, vulnClass: 'sqli', identity: String(args.session ?? 'default'), status: 'candidate', result: 'repeated-boolean-differential', notes: `parameter=${param};repeats=${repeats}`, evidenceTrafficIds: [...tResList.flatMap(rawEvidence), ...fResList.flatMap(rawEvidence)] });
         break;
       }
     }
@@ -439,18 +459,55 @@ async function genericScan(action: string, url: string, args: Record<string, unk
   } else if (action === 'cache_probe') {
     const c = canary('cache');
     const poisonHeaders = [`X-Forwarded-Host: ${c}.example`, `X-Forwarded-Scheme: http`, `X-Original-URL: /${c}`, `X-Rewrite-URL: /${c}`];
-    const baseline = await send(ctx, baseReq);
+    const cacheKeyUrl = new URL(url);
+    const cacheBuster = canary('cb');
+    cacheKeyUrl.searchParams.set('_driftcb', cacheBuster);
+    const baseReqCb: HttpToolParams = { ...baseReq, url: cacheKeyUrl.toString() };
+    const baselineKeyUrl = new URL(url);
+    baselineKeyUrl.searchParams.set('_driftcb', `base-${cacheBuster}`);
+    const baseline = await send(ctx, { ...baseReq, url: baselineKeyUrl.toString(), headers: { ...(baseReq.headers ?? {}), 'cache-control': 'no-cache' } });
+    const isCacheable = (headers: Record<string, string> | undefined): { cacheable: boolean; sharedSignal: boolean; reason: string } => {
+      const cc = String(headers?.['cache-control'] ?? '').toLowerCase();
+      const xcache = String(headers?.['x-cache'] ?? '').toLowerCase();
+      const cf = String(headers?.['cf-cache-status'] ?? '').toLowerCase();
+      const age = Number(headers?.age ?? 0);
+      if (/no-store|private/.test(cc)) return { cacheable: false, sharedSignal: false, reason: `cache-control="${cc}" prevents shared caching` };
+      const sharedSignal = /public|s-maxage|max-age/.test(cc) || Boolean(xcache || cf) || age > 0;
+      const cachedReplaySignal = /hit|stale|updating/.test(`${xcache} ${cf}`) || age > 0;
+      return { cacheable: /public|s-maxage|max-age/.test(cc) || cachedReplaySignal, sharedSignal: sharedSignal || cachedReplaySignal, reason: `cache-control="${cc || 'absent'}", age=${headers?.age ?? 'none'}, x-cache=${headers?.['x-cache'] ?? 'none'}, cf-cache-status=${headers?.['cf-cache-status'] ?? 'none'}` };
+    };
+    let unkeyedReflectionSeen = false;
+    let lastUnconfirmed: Record<string, unknown> | null = null;
     for (const rawHeader of poisonHeaders) {
       const idx = rawHeader.indexOf(':');
       const hdr = { [rawHeader.slice(0, idx).trim()]: rawHeader.slice(idx + 1).trim() };
-      const res = await send(ctx, { ...baseReq, headers: { ...(baseReq.headers ?? {}), ...hdr } });
+      const res = await send(ctx, { ...baseReqCb, headers: { ...(baseReqCb.headers ?? {}), ...hdr } });
       const body = res.body ?? '';
       const reflected = body.includes(c) || String(res.headers?.location ?? '').includes(c);
-      if (reflected && res.status === 200) {
-        observations.push({ status: 'candidate', vulnClass: 'cache_poisoning', endpoint, method, confidence: 'medium', summary: `Unkeyed header ${Object.keys(hdr)[0]} reflected in a 200 response; test shared-cache poisoning with a cache-buster and sequential requests.`, details: { header: hdr, status: res.status, cacheHeaders: { age: res.headers?.age, xCache: res.headers?.['x-cache'], cfCacheStatus: res.headers?.['cf-cache-status'] } }, evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)] });
-        coverage.push({ endpoint, method, vulnClass: 'cache_poisoning', status: 'candidate', result: 'unkeyed-header-reflected', evidenceTrafficIds: rawEvidence(res) });
+      if (!(reflected && res.status === 200)) continue;
+      unkeyedReflectionSeen = true;
+      const cacheInfo = isCacheable(res.headers);
+      // Sequential replay WITHOUT the poison header on the same cache-busted URL: only a shared/cached poisoned response survives.
+      const replay = await send(ctx, baseReqCb);
+      const replayBody = replay.body ?? '';
+      const replayLocation = String(replay.headers?.location ?? '');
+      const replayReflected = replayBody.includes(c) || replayLocation.includes(c);
+      const replayHashSameAsPoison = responseSummary(replay).bodyHash === responseSummary(res).bodyHash;
+      const replayCacheIndicators = { xCache: replay.headers?.['x-cache'] ?? null, cfCacheStatus: replay.headers?.['cf-cache-status'] ?? null, age: replay.headers?.age ?? null, cacheControl: replay.headers?.['cache-control'] ?? null };
+      const replayCacheHit = /hit|stale|updating/i.test(`${replay.headers?.['x-cache'] ?? ''} ${replay.headers?.['cf-cache-status'] ?? ''}`) || Number(replay.headers?.age ?? 0) > 0;
+      const confirmed = cacheInfo.cacheable && replayReflected && replayHashSameAsPoison && (cacheInfo.sharedSignal || replayCacheHit);
+      if (confirmed) {
+        observations.push({
+          status: 'candidate', vulnClass: 'cache_poisoning', endpoint, method, confidence: replayCacheHit ? 'high' : 'medium',
+          summary: `Cache poisoning confirmed by sequential replay: unkeyed header ${Object.keys(hdr)[0]} reflected in a cacheable 200 response (${cacheInfo.reason}); a follow-up request without the poison header returned the cached poisoned body containing ${c}.`,
+          details: { header: hdr, status: res.status, cacheBuster, cacheability: cacheInfo, baseline: responseSummary(baseline), poison: responseSummary(res), replay: responseSummary(replay), replayCacheIndicators, replayReflected, replayHashSameAsPoison, replayCacheHit },
+          evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res), ...rawEvidence(replay)],
+          negativeControl: { baselineStatus: baseline.status, baselineBytes: baseline.body_bytes, replayWithoutHeader: true, replayReflected },
+        });
+        coverage.push({ endpoint, method, vulnClass: 'cache_poisoning', identity: String(args.session ?? 'default'), status: 'candidate', result: 'unkeyed-header-cached-replay', notes: `header=${Object.keys(hdr)[0]}`, evidenceTrafficIds: [...rawEvidence(res), ...rawEvidence(replay)] });
         break;
       }
+      lastUnconfirmed = { header: hdr, status: res.status, cacheability: cacheInfo, baseline: responseSummary(baseline), poison: responseSummary(res), replay: responseSummary(replay), replayCacheIndicators, replayReflected, replayHashSameAsPoison, replayCacheHit, reason: !cacheInfo.cacheable ? `reflection present but response not cacheable (${cacheInfo.reason})` : !replayReflected ? 'poisoned reflection did not survive sequential replay without the header' : 'replay lacked shared-cache/HIT/age confirmation' };
     }
     // Cache deception: compare authenticated path vs path with static extension under same session (if provided).
     if (args.deception_paths && Array.isArray(args.deception_paths)) {
@@ -458,15 +515,25 @@ async function genericScan(action: string, url: string, args: Record<string, unk
         const target = new URL(p, url).toString();
         const res = await send(ctx, { ...baseReq, url: target });
         const body = res.body ?? '';
+        const cacheInfo = isCacheable(res.headers);
         if (res.status === 200 && /text\/html/.test(String(res.headers?.['content-type'] ?? '')) && body.length > 500) {
-          observations.push({ status: 'candidate', vulnClass: 'cache_deception', endpoint: target, method, confidence: 'low', summary: `Path ${p} returned a 200 HTML body with sensitive-looking content and static extension — verify cacheability and authenticated data exposure.`, details: { path: p, bytes: res.body_bytes, cacheHeaders: { cacheControl: res.headers?.['cache-control'], xCache: res.headers?.['x-cache'] } }, evidenceTrafficIds: rawEvidence(res) });
-          coverage.push({ endpoint: target, method, vulnClass: 'cache_deception', status: 'candidate', result: 'static-extension-html', evidenceTrafficIds: rawEvidence(res) });
+          if (cacheInfo.cacheable) {
+            observations.push({ status: 'candidate', vulnClass: 'cache_deception', endpoint: target, method, confidence: 'low', summary: `Path ${p} returned a cacheable 200 HTML body with sensitive-looking content at a static extension — verify shared-cache behavior and authenticated data exposure.`, details: { path: p, bytes: res.body_bytes, cacheability: cacheInfo }, evidenceTrafficIds: rawEvidence(res) });
+            coverage.push({ endpoint: target, method, vulnClass: 'cache_deception', status: 'candidate', result: 'static-extension-cacheable-html', evidenceTrafficIds: rawEvidence(res) });
+          } else {
+            observations.push({ status: 'negative', vulnClass: 'cache_deception', endpoint: target, method, confidence: 'medium', summary: `Static-extension path returned HTML but response is not cacheable (${cacheInfo.reason}); no cache deception candidate.`, details: { path: p, cacheability: cacheInfo }, evidenceTrafficIds: rawEvidence(res) });
+          }
         }
       }
     }
     if (!observations.length) {
-      observations.push({ status: 'negative', vulnClass: 'cache_poisoning', endpoint, method, confidence: 'low', summary: 'No unkeyed header reflection observed in single-request probe. Shared-cache testing requires production-like cache behavior and cache-busting controls.', details: { poisonHeadersTested: poisonHeaders.length }, evidenceTrafficIds: rawEvidence(baseline) });
-      coverage.push({ endpoint, method, vulnClass: 'cache_poisoning', status: 'negative', result: 'no-single-request-reflection', evidenceTrafficIds: rawEvidence(baseline) });
+      observations.push({
+        status: unkeyedReflectionSeen ? 'inconclusive' : 'negative', vulnClass: 'cache_poisoning', endpoint, method, confidence: 'low',
+        summary: unkeyedReflectionSeen ? `Unkeyed header reflection observed but cache poisoning was NOT confirmed by cacheability + sequential replay (${String(lastUnconfirmed?.reason ?? 'not cached')}); not reported as a candidate.` : `No unkeyed header reflection observed across ${poisonHeaders.length} cache-busting probe(s).`,
+        details: { poisonHeadersTested: poisonHeaders.length, cacheBuster, unkeyedReflectionSeen, lastUnconfirmed },
+        evidenceTrafficIds: rawEvidence(baseline), negativeControl: { cacheBuster, replayChecked: true },
+      });
+      coverage.push({ endpoint, method, vulnClass: 'cache_poisoning', identity: String(args.session ?? 'default'), status: unkeyedReflectionSeen ? 'tested' : 'negative', result: unkeyedReflectionSeen ? 'unkeyed-reflection-not-cached' : 'no-reflection', evidenceTrafficIds: rawEvidence(baseline) });
     }
   } else if (action === 'hpp') {
     const param = String(args.parameter ?? '').trim();
@@ -770,7 +837,7 @@ async function idorScan(args: Record<string, unknown>, ctx: HttpToolContext): Pr
 }
 
 async function sessionCompare(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
-  // Focused session/tenant comparison over one or more endpoints using the authz matrix engine.
+  // Focused session/tenant comparison over one or more endpoints using the authz matrix engine, followed by explicit ownership/tenant-boundary validation.
   const baseUrl = String(args.url ?? '').trim();
   if (!baseUrl) throw new Error('url is required for session_compare');
   const endpoints = Array.isArray(args.endpoints) && args.endpoints.length
@@ -786,10 +853,68 @@ async function sessionCompare(args: Record<string, unknown>, ctx: HttpToolContex
   if (identities.length < 2 && Array.isArray(args.identities)) for (const ident of args.identities as Array<Record<string, unknown>>) if (!identities.some((x) => x.name === ident.name)) identities.push(ident);
   if (identities.length < 2) throw new Error('session_compare requires two sessions/identities: baseline_session/attack_session, baseline_headers/attack_headers, or identities array');
   const matrix = await authzMatrix({ ...args, url: baseUrl, endpoints, identities, baseline_identity: baselineName, expect_denied_for: args.expect_denied_for ?? [attackName] }, ctx);
-  // Reframe candidates as tenant/session comparison observations.
-  const obs = matrix.observations.map((o) => ({ ...o, vulnClass: o.status === 'candidate' ? String(args.vuln_class ?? 'tenant_isolation') : o.vulnClass, summary: o.status === 'candidate' ? `Tenant/session comparison anomaly: ${o.summary}` : o.summary }));
+  const extractMarkers = (body: string): string[] => {
+    const out = new Set<string>();
+    const generic = new Set(['true', 'false', 'null', 'user', 'member', 'active', 'ok', 'success', 'admin', 'enabled', 'public', 'private', 'default']);
+    const walk = (v: unknown, keyHint = ''): void => {
+      if (Array.isArray(v)) { for (const x of v) walk(x, keyHint); return; }
+      if (v && typeof v === 'object') {
+        for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+          if (typeof val === 'string' || typeof val === 'number') {
+            if (/(?:tenant|org|owner|email|user|account|secret|token|balance|record|id|customer|sub|name|role)/i.test(k) || /(?:tenant|owner|email|secret)/i.test(keyHint)) {
+              const s = String(val).trim();
+              if (s.length >= 3 && s.length <= 160 && !generic.has(s.toLowerCase())) out.add(s);
+            }
+          } else walk(val, k);
+        }
+      }
+    };
+    try { walk(JSON.parse(body), ''); } catch { /* non-JSON body */ }
+    for (const m of body.matchAll(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|tenant[-_][a-z0-9_-]{2,}|org[-_][a-z0-9_-]{2,}/gi)) if (!generic.has(m[0].toLowerCase())) out.add(m[0]);
+    return [...out].slice(0, 30);
+  };
+  let crossBoundaryCandidates = 0; let ownTenantFiltered = 0; let noSharedMarkerFiltered = 0;
+  const ownershipResults: Array<Record<string, unknown>> = [];
+  const requestedClass = String(args.vuln_class ?? 'tenant_isolation');
+  for (const o of matrix.observations) {
+    if (o.status !== 'candidate') continue;
+    const details = o.details as Record<string, any>;
+    const baselineTid = String(details?.baseline?.trafficId ?? o.evidenceTrafficIds[0] ?? '');
+    const attackTid = String(details?.tested?.trafficId ?? o.evidenceTrafficIds[o.evidenceTrafficIds.length - 1] ?? '');
+    const baselineBody = ctx.traffic.get(baselineTid)?.responseBody ?? '';
+    const attackBody = ctx.traffic.get(attackTid)?.responseBody ?? '';
+    const baselineMarkers = extractMarkers(baselineBody);
+    const attackLower = `${o.identity ?? attackName} ${attackName}`.toLowerCase();
+    const exposed = baselineMarkers.filter((m) => attackBody.includes(m) && !attackLower.includes(m.toLowerCase()));
+    const ownAttackMarkers = extractMarkers(attackBody).filter((m) => !baselineMarkers.includes(m) && (attackLower.includes(m.toLowerCase()) || m.toLowerCase().includes(String(o.identity ?? attackName).toLowerCase())));
+    const sameBody = Boolean(details?.comparison?.sameBody);
+    const crossBoundary = exposed.length > 0 || (sameBody && baselineBody.length > 20 && baselineMarkers.length > 0);
+    const boundary = { baselineMarkers, exposedBaselineMarkers: exposed, ownAttackMarkers, sameBody, crossBoundary, decision: crossBoundary ? 'cross-boundary-baseline-marker-exposed' : exposed.length === 0 && ownAttackMarkers.length > 0 ? 'attack-own-tenant-data-only' : 'no-baseline-owner-or-tenant-marker-shared' };
+    ownershipResults.push({ endpoint: o.endpoint, method: o.method, identity: o.identity, ...boundary });
+    if (crossBoundary) {
+      crossBoundaryCandidates++;
+      (o.details as Record<string, unknown>).ownershipBoundary = boundary;
+      o.summary = `Tenant/session boundary anomaly: ${o.summary} Ownership check: baseline owner/tenant marker(s) ${exposed.slice(0, 4).join(', ') || '(identical baseline body)'} were exposed to ${o.identity}.`;
+    } else {
+      if (ownAttackMarkers.length > 0) ownTenantFiltered++; else noSharedMarkerFiltered++;
+      o.status = 'negative';
+      o.confidence = 'medium';
+      o.summary = `Not cross-tenant: ${o.identity} received ${ownAttackMarkers.length ? `its own tenant/identity-bound data (${ownAttackMarkers.slice(0, 3).join(', ')})` : 'different data containing no baseline owner/tenant markers'}; no baseline owner/tenant data for ${baselineName} was exposed.`;
+      (o.details as Record<string, unknown>).ownershipBoundary = boundary;
+    }
+  }
+  const obs = matrix.observations.map((o) => ({ ...o, vulnClass: o.status === 'candidate' ? requestedClass : o.vulnClass }));
   const cands = obs.filter((o) => o.status === 'candidate');
-  return { ...matrix, action: 'session_compare', observations: obs, data: { ...(matrix.data ?? {}), baselineIdentity: baselineName, attackIdentity: attackName, sessionsCompared: identities.map((x) => ({ name: x.name, hasSession: Boolean(x.session), hasHeaders: Boolean(x.headers && Object.keys(x.headers as Record<string, unknown>).length) })) }, text: `Session/tenant comparison across ${endpoints.length} endpoint(s): ${cands.length} anomaly candidate(s).` };
+  const coverage = obs.map((o) => ({ endpoint: o.endpoint, method: o.method, vulnClass: o.status === 'candidate' ? requestedClass : o.vulnClass, identity: o.identity, status: o.status === 'candidate' ? 'candidate' as const : 'negative' as const, result: o.status === 'candidate' ? 'cross-boundary-baseline-marker' : 'no-cross-boundary-marker', notes: truncText(o.summary, 300), evidenceTrafficIds: o.evidenceTrafficIds }));
+  return {
+    ...matrix, action: 'session_compare', observations: obs, coverage,
+    data: {
+      ...(matrix.data ?? {}), baselineIdentity: baselineName, attackIdentity: attackName,
+      ownershipChecks: { crossBoundaryCandidates, ownTenantFiltered, noSharedMarkerFiltered, results: ownershipResults },
+      sessionsCompared: identities.map((x) => ({ name: x.name, hasSession: Boolean(x.session), hasHeaders: Boolean(x.headers && Object.keys(x.headers as Record<string, unknown>).length) })),
+    },
+    text: `Session/tenant comparison across ${endpoints.length} endpoint(s): ${cands.length} cross-boundary candidate(s); ownership validation filtered ${ownTenantFiltered} own-tenant response(s) and ${noSharedMarkerFiltered} response(s) lacking baseline owner/tenant markers.`,
+  };
 }
 
 function truncText(s: string, max: number): string { return s.length > max ? s.slice(0, max - 1) + '…' : s; }
@@ -856,29 +981,86 @@ async function raceTest(args: Record<string, unknown>, ctx: HttpToolContext): Pr
   const method = String(request.method ?? 'POST').toUpperCase();
   const url = String(request.url ?? '').trim();
   if (!url) throw new Error('url is required for race');
+  const readbackUrl = String(args.readback_url ?? request.readback_url ?? args.state_url ?? '').trim();
+  if (!readbackUrl) throw new Error('readback_url is required for race testing: supply a state/read-back GET endpoint so before/after invariant change is verified (response-level concurrency alone is not proof)');
   const headers = request.headers as Record<string, string> | undefined;
+  const readbackHeaders = { ...(headers ?? {}), ...((args.readback_headers as Record<string, string> | undefined) ?? {}) };
   const body = request.body !== undefined ? (typeof request.body === 'string' ? request.body : JSON.stringify(request.body)) : undefined;
   const session = request.session ? String(request.session) : undefined;
+  const expectedSuccess = Math.min(count, Math.max(0, Number(args.expected_success ?? 1)));
+  const endpoint = pathOf(url);
+  const readback = async (): Promise<HttpToolResult> => send(ctx, { method: String(args.readback_method ?? 'GET').toUpperCase(), url: readbackUrl, headers: readbackHeaders, session, follow_redirects: false });
+  const snapshot = (res: HttpToolResult): { hash: string; body: string; metrics: Record<string, number>; ids: string[] } => {
+    const body = res.body ?? '';
+    const metrics: Record<string, number> = {};
+    const ids = new Set<string>();
+    const walk = (v: unknown, keyPath: string): void => {
+      if (Array.isArray(v)) {
+        metrics[`${keyPath}.length`] = v.length;
+        for (const item of v) {
+          if (typeof item === 'string' || typeof item === 'number') ids.add(String(item));
+          else walk(item, keyPath);
+        }
+        return;
+      }
+      if (v && typeof v === 'object') {
+        for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+          const kp = keyPath ? `${keyPath}.${k}` : k;
+          if (typeof val === 'number' && Number.isFinite(val)) metrics[kp] = val;
+          if (Array.isArray(val)) { metrics[`${kp}.length`] = val.length; for (const item of val) if (typeof item === 'string' || typeof item === 'number') ids.add(String(item)); else walk(item, kp); }
+          else if (val && typeof val === 'object') walk(val, kp);
+          else if (typeof val === 'string' && /(?:id|token|owner|status|role)$/i.test(k)) ids.add(val);
+        }
+      }
+    };
+    try { walk(JSON.parse(body), ''); } catch { /* plain body */ }
+    return { hash: sha256(JSON.stringify({ status: res.status, body, metrics })), body, metrics, ids: [...ids] };
+  };
+  const beforeRes = await readback();
+  const before = snapshot(beforeRes);
   const results = await Promise.all(Array.from({ length: count }, () => send(ctx, { method, url, headers, body, session, follow_redirects: false })));
   const summaries = results.map((r) => responseSummary(r));
+  const afterRes = await readback();
+  const after = snapshot(afterRes);
   const byStatus: Record<string, number> = {};
   for (const s of summaries) byStatus[String(s.status)] = (byStatus[String(s.status)] ?? 0) + 1;
-  const distinctHashes = new Set(summaries.map((s) => s.bodyHash)).size;
-  const successCount = summaries.filter((s) => Number(s.status) >= 200 && Number(s.status) < 300).length;
-  const expectedSuccess = Math.min(count, Math.max(0, Number(args.expected_success ?? 1)));
-  const candidate = successCount > expectedSuccess && distinctHashes > 1;
-  const endpoint = pathOf(url);
-  const obs: TestObservation = candidate ? {
-    status: 'candidate', vulnClass: 'race_condition', endpoint, method, confidence: 'medium',
-    summary: `Concurrent requests (${count}) produced ${successCount} successful responses (expected ≤${expectedSuccess}) with ${distinctHashes} distinct response bodies — possible race condition / limit bypass. Verify domain effect (e.g., duplicate redemption, balance, duplicate record).`,
-    details: { count, expectedSuccess, byStatus, distinctBodyHashes: distinctHashes, statuses: summaries.map((s) => ({ status: s.status, bytes: s.bytes, bodyHash: s.bodyHash, trafficId: s.trafficId })) },
-    evidenceTrafficIds: results.flatMap(rawEvidence),
-    negativeControl: { expectedSuccess, successCount },
-  } : {
-    status: 'negative', vulnClass: 'race_condition', endpoint, method, confidence: 'low',
-    summary: `Concurrent burst (${count}) observed ${successCount} 2xx response(s), expected ≤${expectedSuccess}; no distinct-success anomaly seen at response level.`, details: { count, expectedSuccess, byStatus, distinctBodyHashes: distinctHashes }, evidenceTrafficIds: results.flatMap(rawEvidence), negativeControl: { expectedSuccess, successCount },
+  const successes = results.filter((r) => Number(r.status) >= 200 && Number(r.status) < 300);
+  const successCount = successes.length;
+  const successSnapshots = successes.map((r) => snapshot(r));
+  const distinctSuccessfulStates = new Set(successSnapshots.map((x) => `${x.hash}:${x.ids.slice().sort().join(',')}`)).size;
+  const distinctSuccessfulIds = new Set(successSnapshots.flatMap((x) => x.ids)).size;
+  const stateChanged = before.hash !== after.hash;
+  let numericIncrease = 0; let arrayIncrease = 0;
+  for (const [k, v] of Object.entries(after.metrics)) {
+    const prev = before.metrics[k] ?? 0;
+    if (v > prev) { numericIncrease = Math.max(numericIncrease, v); if (k.endsWith('.length')) arrayIncrease = Math.max(arrayIncrease, v); }
+  }
+  const afterDistinctIds = new Set(after.ids).size;
+  const stateProvesMultiple = numericIncrease > expectedSuccess || arrayIncrease > expectedSuccess || afterDistinctIds > expectedSuccess;
+  const anomaly = successCount > expectedSuccess && (distinctSuccessfulStates > 1 || distinctSuccessfulIds > 1);
+  const persistedProof = stateChanged && stateProvesMultiple;
+  const candidate = anomaly && persistedProof;
+  const inconclusive = anomaly && !persistedProof;
+  const baseDetails: Record<string, unknown> = {
+    count, expectedSuccess, expectedSuccessSource: args.expected_success !== undefined ? 'explicit' : 'default', byStatus, successCount,
+    distinctSuccessfulStates, distinctSuccessfulIds, readbackUrl: redactUrl(readbackUrl), baselines: { before: { status: beforeRes.status, metrics: before.metrics, ids: before.ids, hash: before.hash }, after: { status: afterRes.status, metrics: after.metrics, ids: after.ids, hash: after.hash } },
+    stateChanged, stateProvesMultiple, numericIncrease, arrayIncrease, afterDistinctIds,
+    responses: summaries.map((s) => ({ status: s.status, bytes: s.bytes, bodyHash: s.bodyHash, trafficId: s.trafficId })),
   };
-  return { ok: true, action: 'race', observations: [obs], coverage: [{ endpoint, method, vulnClass: 'race_condition', status: candidate ? 'candidate' : 'negative', result: `${successCount} successes / ${distinctHashes} bodies`, evidenceTrafficIds: results.flatMap(rawEvidence) }], data: { url, count, expectedSuccess, successCount, byStatus, distinctBodyHashes: distinctHashes, results: summaries.map((s) => ({ status: s.status, bytes: s.bytes, bodyHash: s.bodyHash, trafficId: s.trafficId })) }, text: `Race probe (${count} concurrent ${method} ${redactUrl(url)}): ${successCount} 2xx responses, ${distinctHashes} distinct body hashes — ${candidate ? 'candidate anomaly' : 'no anomaly'}.` };
+  const obs: TestObservation = candidate ? {
+    status: 'candidate', vulnClass: 'race_condition', endpoint, method, confidence: 'high',
+    summary: `Race condition proven with before/after read-back: ${successCount}/${count} concurrent requests succeeded (expected <=${expectedSuccess}) with ${distinctSuccessfulStates} distinct response state(s)/${distinctSuccessfulIds} identifier(s), and persisted read-back state changed from ${JSON.stringify(before.metrics)} to ${JSON.stringify(after.metrics)} (multiple-success invariant violation).`,
+    details: { ...baseDetails, invariant: { expectedSuccess, persistedStateChanged: true, stateProvesMultiple } },
+    evidenceTrafficIds: [...rawEvidence(beforeRes), ...results.flatMap(rawEvidence), ...rawEvidence(afterRes)],
+    negativeControl: { beforeState: before.metrics, afterState: after.metrics, expectedSuccess, successCount, stateChanged, stateProvesMultiple },
+  } : {
+    status: inconclusive ? 'inconclusive' : 'negative', vulnClass: 'race_condition', endpoint, method, confidence: inconclusive ? 'low' : 'medium',
+    summary: inconclusive ? `Concurrent burst produced ${successCount} success(es) (> expected ${expectedSuccess}) but before/after read-back did not prove a persisted multiple-success invariant violation (stateChanged=${stateChanged}, stateProvesMultiple=${stateProvesMultiple}).` : `Concurrent burst (${count}) observed ${successCount} 2xx response(s) (expected <=${expectedSuccess}); no response or read-back state anomaly observed.`,
+    details: baseDetails,
+    evidenceTrafficIds: [...rawEvidence(beforeRes), ...results.flatMap(rawEvidence), ...rawEvidence(afterRes)],
+    negativeControl: { expectedSuccess, successCount, beforeState: before.metrics, afterState: after.metrics, stateChanged, stateProvesMultiple },
+  };
+  return { ok: true, action: 'race', observations: [obs], coverage: [{ endpoint, method, vulnClass: 'race_condition', identity: String(session ?? args.session ?? 'default'), status: candidate ? 'candidate' : inconclusive ? 'tested' : 'negative', result: `${successCount} successes/${distinctSuccessfulStates} states; readback ${stateChanged ? 'changed' : 'unchanged'}`, notes: `readback=${redactUrl(readbackUrl)}`, evidenceTrafficIds: [...results.flatMap(rawEvidence), ...rawEvidence(afterRes)] }], data: baseDetails, text: `Race probe (${count} concurrent ${method} ${redactUrl(url)}) with before/after read-back ${redactUrl(readbackUrl)}: ${successCount} 2xx responses, ${distinctSuccessfulStates} distinct states, stateChanged=${stateChanged}, stateProvesMultiple=${stateProvesMultiple} — ${candidate ? 'candidate' : inconclusive ? 'inconclusive (no persisted invariant violation)' : 'no anomaly'}.` };
 }
 
 async function ssrfProbe(url: string, args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
@@ -930,6 +1112,604 @@ async function ssrfProbe(url: string, args: Record<string, unknown>, ctx: HttpTo
     details: { callbackUrl, hits, attackStatus: sum.status, attackBytes: sum.bytes, targetIsLocal }, evidenceTrafficIds: [...rawEvidence(ssrfBaseline), ...rawEvidence(res)], negativeControl: { callbackHits: 0, baselineStatus: ssrfBaseline.status },
   };
   return { ok: true, action: 'ssrf_probe', observations: [obs], coverage: [{ endpoint: pathOf(url), method, vulnClass: 'ssrf', status: hit ? 'candidate' : 'negative', result: hit ? 'callback-hit' : 'no-callback', notes: `parameter=${param}`, evidenceTrafficIds: rawEvidence(res) }], data: { callbackUrl, hits, attackSummary: sum }, text: hit ? `SSRF candidate: callback listener received ${hits.length} request(s) from target after injecting ${callbackUrl}.` : `SSRF probe for parameter "${param}": no loopback callback observed (HTTP ${sum.status}).` };
+}
+
+// ---------------- Milestone 0.2.0 deterministic hunting actions ----------------
+
+function b64urlEncode(input: string | Buffer): string {
+  return Buffer.from(input).toString('base64').replace(/=+$/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+}
+function b64urlDecode(input: string): string {
+  try { return Buffer.from(String(input).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'); } catch { return ''; }
+}
+function parseJwtParts(token: string): { header: Record<string, unknown>; payload: Record<string, unknown>; raw: string[] } | null {
+  const parts = String(token || '').replace(/^Bearer\s+/i, '').trim().split('.');
+  if (parts.length < 2) return null;
+  try { return { header: JSON.parse(b64urlDecode(parts[0]!)) as Record<string, unknown>, payload: JSON.parse(b64urlDecode(parts[1]!)) as Record<string, unknown>, raw: parts }; } catch { return null; }
+}
+function signJwt(header: Record<string, unknown>, payload: Record<string, unknown>, secret: string, alg: 'HS256' | 'none' = 'HS256'): string {
+  const h = b64urlEncode(JSON.stringify({ typ: 'JWT', ...header, alg }));
+  const p = b64urlEncode(JSON.stringify(payload));
+  if (alg === 'none') return `${h}.${p}.`;
+  const sig = crypto.createHmac('sha256', secret).update(`${h}.${p}`).digest();
+  return `${h}.${p}.${b64urlEncode(sig)}`;
+}
+function sensitiveJsonFieldNames(value: unknown, out = new Set<string>(), depth = 0): Set<string> {
+  if (depth > 8 || value === null || value === undefined) return out;
+  if (Array.isArray(value)) { for (const v of value) sensitiveJsonFieldNames(v, out, depth + 1); return out; }
+  if (typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (/^(?:email|secret|token|password|passwd|role|admin|isadmin|is_admin|balance|account|owner|tenant|permissions|private|api_?key|credits?|session|card|iban|ssn|salary|phone)$/i.test(k)) out.add(k);
+      sensitiveJsonFieldNames(v, out, depth + 1);
+    }
+  }
+  return out;
+}
+function jsonFieldNames(body: string | null | undefined): string[] {
+  try { return [...sensitiveJsonFieldNames(JSON.parse(String(body ?? '')))]; } catch { return []; }
+}
+function looksSensitiveOrPrivileged(body: string | null | undefined): boolean {
+  const text = String(body ?? '');
+  if (/"admin"\s*:\s*true|"isAdmin"\s*:\s*true|"is_admin"\s*:\s*true|"role"\s*:\s*"admin"|"permissions"\s*:/i.test(text)) return true;
+  return jsonFieldNames(text).length > 0;
+}
+
+async function jwtTrust(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
+  const url = String(args.url ?? '').trim();
+  if (!url) throw new Error('url is required for jwt_trust');
+  const method = String(args.method ?? 'GET').toUpperCase();
+  const suppliedToken = args.token ? String(args.token).replace(/^Bearer\s+/i, '').trim() : '';
+  const baseHeaders = { ...((args.headers as Record<string, string> | undefined) ?? {}) };
+  const authHeader = String(args.header ?? args.header_name ?? 'Authorization');
+  const cookieName = args.cookie_name ? String(args.cookie_name) : '';
+  const sendWithToken = async (token: string | null, extraHeaders: Record<string, string> = {}): Promise<HttpToolResult> => {
+    const headers: Record<string, string> = { ...baseHeaders, ...extraHeaders };
+    for (const k of Object.keys(headers)) if (authHeader.toLowerCase() === 'authorization' && k.toLowerCase() === 'authorization') delete headers[k];
+    if (token === null) {
+      delete headers[authHeader];
+      for (const k of Object.keys(headers)) if (k.toLowerCase() === 'authorization' || k.toLowerCase() === 'cookie') delete headers[k];
+    } else if (cookieName) {
+      headers.cookie = `${cookieName}=${token}`;
+    } else if (authHeader.toLowerCase() === 'authorization') {
+      headers.Authorization = `Bearer ${token}`;
+    } else {
+      headers[authHeader] = token;
+    }
+    return send(ctx, { method, url, headers, body: args.body !== undefined ? String(args.body) : undefined, follow_redirects: false });
+  };
+  const endpoint = pathOf(url);
+  const anonymous = await sendWithToken(null);
+  const malformed = await sendWithToken('invalid.jwt.control');
+  const accepted = (r: HttpToolResult): boolean => Number(r.status ?? 0) >= 200 && Number(r.status ?? 0) < 300 && looksSensitiveOrPrivileged(r.body);
+  const controlsDenied = !accepted(anonymous) && !accepted(malformed);
+  const observations: TestObservation[] = [];
+  const coverage: NonNullable<TestActionOutput['coverage']> = [];
+  const parsed = suppliedToken ? parseJwtParts(suppliedToken) : null;
+  const basePayload = parsed?.payload ?? { sub: 'admin', role: 'admin', isAdmin: true, exp: Math.floor(Date.now() / 1000) + 3600 };
+  const tests: Array<{ label: string; token: string; description: string }> = [];
+  // 1) alg=none unsigned acceptance (case variants, with and without trailing dot).
+  for (const alg of ['none', 'None', 'NONE']) {
+    tests.push({ label: `alg-none-${alg}`, token: signJwt({ ...(parsed?.header ?? {}), alg }, basePayload, '', 'none'), description: `unsigned alg=${alg} token` });
+    tests.push({ label: `alg-none-${alg}-no-dot`, token: signJwt({ ...(parsed?.header ?? {}), alg }, basePayload, '', 'none').replace(/\.$/, ''), description: `unsigned alg=${alg} token without trailing dot` });
+  }
+  // 2) Expired supplied token accepted as-is.
+  if (suppliedToken && parsed && typeof parsed.payload.exp === 'number' && parsed.payload.exp * 1000 < Date.now()) {
+    tests.push({ label: 'expired-token', token: suppliedToken, description: 'supplied expired JWT accepted by server' });
+  }
+  // 3) Tampered privileges re-signed with a caller-supplied weak/shared secret.
+  if (suppliedToken && args.secret) {
+    const tampered = { ...basePayload, sub: 'admin', role: 'admin', isAdmin: true,email: 'admin@example.test' };
+    tests.push({ label: 'weak-secret-claim-tamper', token: signJwt({ ...(parsed?.header ?? {}), alg: 'HS256' }, tampered, String(args.secret), 'HS256'), description: 'privilege-tampered HS256 token signed with caller-provided secret accepted' });
+  }
+  // 4) RS256 public key confusion -> HS256 signed using public key as HMAC secret.
+  if (suppliedToken && args.public_key && String(parsed?.header.alg ?? '').toUpperCase().startsWith('RS')) {
+    const tampered = { ...basePayload, sub: 'admin', role: 'admin', isAdmin: true };
+    tests.push({ label: 'rs256-to-hs256-key-confusion', token: signJwt({ ...(parsed?.header ?? {}), alg: 'HS256' }, tampered, String(args.public_key), 'HS256'), description: 'RS256->HS256 public-key confusion token accepted' });
+  }
+  const acceptedTests: Array<{ label: string; description: string; res: HttpToolResult }> = [];
+  for (const test of tests.slice(0, 14)) {
+    const res = await sendWithToken(test.token);
+    if (accepted(res) && controlsDenied) acceptedTests.push({ ...test, res });
+  }
+  if (!controlsDenied) {
+    observations.push({ status: 'inconclusive', vulnClass: 'jwt', endpoint, method, confidence: 'low', summary: 'JWT trust probe inconclusive: anonymous or malformed-token control was not clearly denied, so acceptance cannot be attributed to a token-trust flaw.', details: { anonymousStatus: anonymous.status, malformedStatus: malformed.status, anonymousSensitive: looksSensitiveOrPrivileged(anonymous.body), malformedSensitive: looksSensitiveOrPrivileged(malformed.body) }, evidenceTrafficIds: [...rawEvidence(anonymous), ...rawEvidence(malformed)], negativeControl: { anonymousStatus: anonymous.status, malformedStatus: malformed.status } });
+    coverage.push({ endpoint, method, vulnClass: 'jwt', identity: String(args.session ?? 'default'), status: 'tested', result: 'controls-not-denied', evidenceTrafficIds: rawEvidence(anonymous) });
+  } else if (acceptedTests.length) {
+    for (const hit of acceptedTests) {
+      observations.push({
+        status: 'candidate', vulnClass: 'jwt', endpoint, method, confidence: 'high',
+        summary: `JWT trust flaw proven: ${hit.description} received HTTP ${hit.res.status} with sensitive/privileged response while anonymous and malformed-token controls were denied.`,
+        details: { case: hit.label, attackStatus: hit.res.status, attackSensitiveFields: jsonFieldNames(hit.res.body), attackSnippet: truncText(hit.res.body ?? '', 500), anonymousStatus: anonymous.status, malformedStatus: malformed.status, suppliedTokenProvided: Boolean(suppliedToken) },
+        evidenceTrafficIds: [...rawEvidence(anonymous), ...rawEvidence(malformed), ...rawEvidence(hit.res)],
+        negativeControl: { anonymousStatus: anonymous.status, malformedStatus: malformed.status, controlsDenied: true },
+      });
+      coverage.push({ endpoint, method, vulnClass: 'jwt', identity: String(args.session ?? 'default'), status: 'candidate', result: hit.label, evidenceTrafficIds: [...rawEvidence(malformed), ...rawEvidence(hit.res)] });
+    }
+  } else {
+    observations.push({ status: 'negative', vulnClass: 'jwt', endpoint, method, confidence: 'medium', summary: `No JWT trust bypass observed across ${Math.min(tests.length, 14)} mutation(s) (alg=none/expired/weak-secret/key-confusion as applicable); anonymous and malformed-token controls denied.${suppliedToken ? '' : ' Supply token/secret/public_key to exercise additional cases.'}`, details: { tests: tests.map((t) => t.label), anonymousStatus: anonymous.status, malformedStatus: malformed.status, suppliedTokenProvided: Boolean(suppliedToken), secretProvided: Boolean(args.secret), publicKeyProvided: Boolean(args.public_key) }, evidenceTrafficIds: [...rawEvidence(anonymous), ...rawEvidence(malformed)], negativeControl: { anonymousStatus: anonymous.status, malformedStatus: malformed.status } });
+    coverage.push({ endpoint, method, vulnClass: 'jwt', identity: String(args.session ?? 'default'), status: 'negative', result: 'no-trust-bypass', evidenceTrafficIds: rawEvidence(malformed) });
+  }
+  const cands = observations.filter((o) => o.status === 'candidate');
+  return { ok: true, action: 'jwt_trust', observations, coverage, data: { url, candidates: cands.length, tests: tests.map((t) => t.label), acceptedCases: acceptedTests.map((t) => t.label), anonymousStatus: anonymous.status, malformedStatus: malformed.status }, text: `JWT trust probe on ${method} ${redactUrl(url)}: ${cands.length} candidate(s); tested ${Math.min(tests.length, 14)} mutation(s), controls anonymous=${anonymous.status} malformed=${malformed.status}.` };
+}
+
+async function oauthRedirect(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
+  const url = String(args.url ?? '').trim();
+  if (!url) throw new Error('url is required for oauth_redirect');
+  const method = String(args.method ?? 'GET').toUpperCase();
+  const redirectParam = String(args.parameter ?? 'redirect_uri');
+  const clientId = String(args.client_id ?? 'drift-client');
+  const c = canary('oauth');
+  const u = new URL(url);
+  const legit = args.redirect_uri ? String(args.redirect_uri) : `${u.origin}/callback`;
+  let legitU: URL;
+  try { legitU = new URL(legit); } catch { legitU = new URL(`${u.origin}/callback`); }
+  const baseHeaders = (args.headers as Record<string, string> | undefined) ?? {};
+  const state = `driftstate${c}`;
+  const buildUrl = (redirectUri: string): string => {
+    const target = new URL(url);
+    target.searchParams.set(redirectParam, redirectUri);
+    if (!target.searchParams.has('client_id')) target.searchParams.set('client_id', clientId);
+    if (!target.searchParams.has('response_type')) target.searchParams.set('response_type', String(args.response_type ?? 'code'));
+    if (!target.searchParams.has('state')) target.searchParams.set('state', state);
+    return target.toString();
+  };
+  const baseline = await send(ctx, { method, url: buildUrl(legit), headers: baseHeaders, follow_redirects: false });
+  const endpoint = pathOf(url);
+  const canaryHost = `drift${c}.example`;
+  const attackUris = [
+    { label: 'external-host', uri: `https://${canaryHost}/callback` },
+    { label: 'attacker-subdomain-prefix', uri: `https://${canaryHost}.${legitU.hostname}/callback` },
+    { label: 'legit-suffix-attacker', uri: `${legitU.origin}.${canaryHost}/callback` },
+    { label: 'userinfo-confusion', uri: `https://${legitU.hostname}@${canaryHost}/callback` },
+    { label: 'path-suffix', uri: `${legitU.origin}${legitU.pathname.replace(/\/$/, '')}/${canaryHost}/callback` },
+    { label: 'path-traversal', uri: `${legitU.origin}${legitU.pathname.replace(/\/$/, '')}/../${canaryHost}/callback` },
+    { label: 'backslash-authority', uri: `https://${canaryHost}\\@${legitU.hostname}/callback` },
+    { label: 'query-append', uri: `${legitU.origin}${legitU.pathname}?next=https://${canaryHost}/callback` },
+  ];
+  const observations: TestObservation[] = [];
+  const coverage: NonNullable<TestActionOutput['coverage']> = [];
+  const baselineLoc = String(baseline.headers?.location ?? '');
+  const baselinePointsAttack = baselineLoc.includes(canaryHost) || String(baseline.body ?? '').includes(canaryHost);
+  for (const variant of attackUris) {
+    const res = await send(ctx, { method, url: buildUrl(variant.uri), headers: baseHeaders, follow_redirects: false });
+    const loc = String(res.headers?.location ?? '');
+    const body = res.body ?? '';
+    let targetUrl: URL | null = null;
+    try { targetUrl = loc ? new URL(loc, url) : null; } catch { targetUrl = null; }
+    const locationAttackHost = Boolean(targetUrl && (targetUrl.hostname === canaryHost || targetUrl.hostname.endsWith(`.${canaryHost}`) || targetUrl.host.includes(canaryHost) || targetUrl.username === legitU.hostname && targetUrl.hostname === canaryHost));
+    const redirected = [301, 302, 303, 307, 308].includes(Number(res.status ?? 0)) && loc.length > 0;
+    const bodyHasAttack = body.includes(canaryHost) && /(?:location\.href\s*=|location\s*=|http-equiv=["']?refresh|action=["'])/i.test(body);
+    const codeLeakToCanary = loc.includes(canaryHost) && /(?:code|token|access_token)=/i.test(loc);
+    const accepted = !baselinePointsAttack && ((redirected && locationAttackHost) || bodyHasAttack || codeLeakToCanary);
+    if (accepted) {
+      observations.push({
+        status: 'candidate', vulnClass: 'oauth', endpoint, method, parameter: redirectParam, confidence: redirected && locationAttackHost ? 'high' : 'medium',
+        summary: `OAuth redirect_uri validation flaw (${variant.label}): manipulated ${redirectParam} (${variant.uri.slice(0, 140)}) was accepted${redirected ? ` and redirected to attacker-controlled ${targetUrl?.hostname ?? loc}` : ' and reflected into a client-side redirect'} while the legit redirect baseline did not point to the attacker host.`,
+        details: { variant: variant.label, attackRedirectUri: variant.uri, legitRedirectUri: legit, status: res.status, location: loc || null, bodySnippet: truncText(body, 400), baselineStatus: baseline.status, baselineLocation: baselineLoc || null, codeLeak: codeLeakToCanary },
+        evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)],
+        negativeControl: { baselineStatus: baseline.status, baselineLocation: baselineLoc, legitRedirectUri: legit },
+      });
+      coverage.push({ endpoint, method, vulnClass: 'oauth', identity: String(args.session ?? 'default'), status: 'candidate', result: `redirect-uri-accepted:${variant.label}`, notes: `parameter=${redirectParam}`, evidenceTrafficIds: rawEvidence(res) });
+      break;
+    }
+  }
+  if (!observations.length) {
+    observations.push({ status: 'negative', vulnClass: 'oauth', endpoint, method, parameter: redirectParam, confidence: 'medium', summary: `No redirect_uri validation bypass observed across ${attackUris.length} manipulation(s); legit redirect baseline HTTP ${baseline.status}${baselineLoc ? ` -> ${redactUrl(baselineLoc)}` : ''}.`, details: { legitRedirectUri: legit, testedVariants: attackUris.map((x) => x.label), baselineStatus: baseline.status, baselineLocation: baselineLoc || null }, evidenceTrafficIds: rawEvidence(baseline), negativeControl: { legitRedirectUri: legit, baselineStatus: baseline.status } });
+    coverage.push({ endpoint, method, vulnClass: 'oauth', identity: String(args.session ?? 'default'), status: 'negative', result: 'redirect-uri-validation-enforced', evidenceTrafficIds: rawEvidence(baseline) });
+  }
+  const cands = observations.filter((o) => o.status === 'candidate');
+  return { ok: true, action: 'oauth_redirect', observations, coverage, data: { url, redirectParam, legitRedirectUri: legit, candidates: cands.length, baselineStatus: baseline.status, baselineLocation: baselineLoc || null }, text: `OAuth redirect_uri probe on ${method} ${redactUrl(url)}: ${cands.length} candidate(s) across ${attackUris.length} manipulation(s).` };
+}
+
+async function graphqlRequest(ctx: HttpToolContext, url: string, payload: unknown, headers: Record<string, string>): Promise<HttpToolResult> {
+  return send(ctx, { method: 'POST', url, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(payload), follow_redirects: false });
+}
+function graphqlDataPresent(body: string | null | undefined): { hasData: boolean; sensitive: string[] } {
+  try {
+    const j = JSON.parse(String(body ?? '')) as Record<string, unknown>;
+    const objs = Array.isArray(j) ? j : [j];
+    let hasData = false; const sensitive = new Set<string>();
+    for (const obj of objs) {
+      if (!obj || typeof obj !== 'object') continue;
+      const data = (obj as Record<string, unknown>).data;
+      if (data && typeof data === 'object' && Object.keys(data as Record<string, unknown>).length > 0) { hasData = true; sensitiveJsonFieldNames(data, sensitive); }
+    }
+    return { hasData, sensitive: [...sensitive] };
+  } catch { return { hasData: false, sensitive: [] }; }
+}
+
+async function graphqlAuthz(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
+  const url = String(args.url ?? '').trim();
+  if (!url) throw new Error('url is required for graphql_authz');
+  const query = String(args.query ?? '').trim();
+  if (!query) throw new Error('query is required for graphql_authz');
+  const endpoint = pathOf(url);
+  const controlHeaders = (args.control_headers as Record<string, string> | undefined) ?? {};
+  const baselineHeaders = (args.baseline_headers as Record<string, string> | undefined) ?? {};
+  const attackHeaders = (args.attack_headers as Record<string, string> | undefined) ?? (args.headers as Record<string, string> | undefined) ?? {};
+  const variables = args.variables && typeof args.variables === 'object' ? args.variables as Record<string, unknown> : undefined;
+  const attackVariables = args.attack_variables && typeof args.attack_variables === 'object' ? args.attack_variables as Record<string, unknown> : variables;
+  const baselineQuery = String(args.baseline_query ?? query);
+  const operationName = args.operation_name ? String(args.operation_name) : undefined;
+  const payload = (q: string, vars?: Record<string, unknown>) => ({ query: q, ...(vars ? { variables: vars } : {}), ...(operationName ? { operationName } : {}) });
+  const control = await graphqlRequest(ctx, url, payload(baselineQuery, undefined), controlHeaders);
+  const baseline = await graphqlRequest(ctx, url, payload(baselineQuery, variables), baselineHeaders);
+  const attack = await graphqlRequest(ctx, url, payload(query, attackVariables), attackHeaders);
+  const cInfo = graphqlDataPresent(control.body);
+  const bInfo = graphqlDataPresent(baseline.body);
+  const aInfo = graphqlDataPresent(attack.body);
+  const controlDenied = !(Number(control.status ?? 0) >= 200 && Number(control.status ?? 0) < 300 && cInfo.hasData && cInfo.sensitive.length > 0);
+  const attackOk = Number(attack.status ?? 0) >= 200 && Number(attack.status ?? 0) < 300;
+  const attackSensitive = aInfo.hasData && aInfo.sensitive.length > 0;
+  const baselineBodyDiff = responseSummary(attack).normalizedBodyHash !== responseSummary(baseline).normalizedBodyHash;
+  const moreSensitive = aInfo.sensitive.some((k) => !bInfo.sensitive.includes(k));
+  const observations: TestObservation[] = [];
+  const coverage: NonNullable<TestActionOutput['coverage']> = [];
+  const candidate = attackOk && attackSensitive && controlDenied && (!bInfo.hasData || baselineBodyDiff || moreSensitive);
+  if (candidate) {
+    observations.push({
+      status: 'candidate', vulnClass: 'graphql_authz', endpoint, method: 'POST', confidence: 'high',
+      summary: `GraphQL field/operation authorization flaw: attack query returned sensitive field(s) ${aInfo.sensitive.slice(0, 8).join(', ')} (HTTP ${attack.status}) where unauthenticated control was denied/no-data and ${baselineBodyDiff || moreSensitive ? 'the baseline query/identity returned different or less-sensitive data' : 'the baseline comparison differed'}.`,
+      details: { attackStatus: attack.status, controlStatus: control.status, baselineStatus: baseline.status, attackSensitiveFields: aInfo.sensitive, baselineSensitiveFields: bInfo.sensitive, baselineBodyDiff, moreSensitive, attackSnippet: truncText(attack.body ?? '', 700), baselineSnippet: truncText(baseline.body ?? '', 400), controlSnippet: truncText(control.body ?? '', 300), variables: attackVariables ?? null },
+      evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(baseline), ...rawEvidence(attack)],
+      negativeControl: { controlStatus: control.status, controlHasSensitive: cInfo.sensitive.length > 0, baselineStatus: baseline.status, baselineSensitiveFields: bInfo.sensitive },
+    });
+    coverage.push({ endpoint, method: 'POST', vulnClass: 'graphql_authz', identity: String(args.session ?? 'default'), status: 'candidate', result: 'sensitive-graphql-data-authorization-gap', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(attack)] });
+  }
+  // GraphQL batching / alias amplification check: array payload with repeated operations.
+  const batchQueries = Array.isArray(args.batch_queries) ? (args.batch_queries as unknown[]).map(String) : args.batch === true ? [query, query, query] : null;
+  if (batchQueries && batchQueries.length > 1) {
+    const batchPayload = batchQueries.map((q) => payload(q, attackVariables));
+    const batch = await graphqlRequest(ctx, url, batchPayload, attackHeaders);
+    const batchInfo = graphqlDataPresent(batch.body);
+    let batchCount = 0;
+    try { const parsed = JSON.parse(batch.body ?? 'null'); if (Array.isArray(parsed)) batchCount = parsed.filter((x: any) => x?.data && Object.keys(x.data).length > 0).length; } catch { /* ignore */ }
+    const batchAccepted = Number(batch.status ?? 0) >= 200 && Number(batch.status ?? 0) < 300 && batchCount >= 2 && batchInfo.sensitive.length > 0 && controlDenied;
+    if (batchAccepted) {
+      observations.push({
+        status: 'candidate', vulnClass: 'graphql_authz', endpoint, method: 'POST', confidence: 'medium',
+        summary: `GraphQL batching accepted ${batchCount} batched operation(s) in one request returning sensitive fields (${batchInfo.sensitive.slice(0, 6).join(', ')}) while the unauthenticated control was denied; verify whether batching bypasses per-operation authorization/rate limits.`,
+        details: { batchSize: batchQueries.length, batchCount, batchStatus: batch.status, batchSensitiveFields: batchInfo.sensitive, batchSnippet: truncText(batch.body ?? '', 600) },
+        evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(batch)],
+        negativeControl: { controlStatus: control.status, batchCount },
+      });
+      coverage.push({ endpoint, method: 'POST', vulnClass: 'graphql_authz', identity: String(args.session ?? 'default'), status: 'candidate', result: `graphql-batch-${batchCount}-ops`, evidenceTrafficIds: rawEvidence(batch) });
+    } else if (!candidate) {
+      observations.push({ status: 'negative', vulnClass: 'graphql_authz', endpoint, method: 'POST', confidence: 'medium', summary: `GraphQL batching check rejected or returned no sensitive data for a batch of ${batchQueries.length} operation(s).`, details: { batchStatus: batch.status, batchCount, sensitiveFields: batchInfo.sensitive }, evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(batch)], negativeControl: { controlStatus: control.status, batchCount } });
+      coverage.push({ endpoint, method: 'POST', vulnClass: 'graphql_authz', identity: String(args.session ?? 'default'), status: 'negative', result: 'batch-not-accepted', evidenceTrafficIds: rawEvidence(batch) });
+    }
+  }
+  if (!observations.length) {
+    observations.push({
+      status: 'negative', vulnClass: 'graphql_authz', endpoint, method: 'POST', confidence: 'medium',
+      summary: `No GraphQL authorization gap observed: attack returned HTTP ${attack.status} with ${aInfo.sensitive.length} sensitive field(s); control HTTP ${control.status} sensitive=${cInfo.sensitive.length}, baseline HTTP ${baseline.status} sensitive=${bInfo.sensitive.length}.`,
+      details: { attackStatus: attack.status, controlStatus: control.status, baselineStatus: baseline.status, attackSensitiveFields: aInfo.sensitive, baselineSensitiveFields: bInfo.sensitive, bodyDiff: baselineBodyDiff },
+      evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(baseline), ...rawEvidence(attack)],
+      negativeControl: { controlStatus: control.status, baselineStatus: baseline.status },
+    });
+    coverage.push({ endpoint, method: 'POST', vulnClass: 'graphql_authz', identity: String(args.session ?? 'default'), status: 'negative', result: 'no-authz-gap', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(attack)] });
+  }
+  const cands = observations.filter((o) => o.status === 'candidate');
+  return { ok: true, action: 'graphql_authz', observations, coverage, data: { url, candidates: cands.length, control: { status: control.status, sensitive: cInfo.sensitive }, baseline: { status: baseline.status, sensitive: bInfo.sensitive }, attack: { status: attack.status, sensitive: aInfo.sensitive } }, text: `GraphQL authorization probe on ${redactUrl(url)}: ${cands.length} candidate(s); control=${control.status}, baseline=${baseline.status}, attack=${attack.status}.` };
+}
+
+function multipartBody(boundary: string, field: string, filename: string, contentType: string, content: string): string {
+  return `--${boundary}\r\nContent-Disposition: form-data; name="${field}"; filename="${filename}"\r\nContent-Type: ${contentType}\r\n\r\n${content}\r\n--${boundary}--\r\n`;
+}
+
+function findResponseUrl(body: string): string | null {
+  try {
+    const j = JSON.parse(body) as unknown;
+    let found: string | null = null;
+    const walk = (v: unknown): void => {
+      if (found || !v || typeof v !== 'object') return;
+      if (Array.isArray(v)) { for (const x of v) walk(x); return; }
+      for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+        if (typeof val === 'string' && /^(?:url|fileUrl|file_url|downloadUrl|download_url|location|href|link|path)$/i.test(k) && val.trim()) { found = val; return; }
+        walk(val);
+      }
+    };
+    walk(j);
+    return found;
+  } catch { return null; }
+}
+
+async function fileUpload(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
+  const url = String(args.url ?? '').trim();
+  if (!url) throw new Error('url is required for file_upload');
+  const method = String(args.method ?? 'POST').toUpperCase();
+  const field = String(args.field ?? 'file');
+  const c = canary('file');
+  const markerFile = `driftfile${c}`;
+  const filename = String(args.filename ?? `${markerFile}.html`);
+  const safeName = String(args.baseline_filename ?? `baseline-${c}.txt`);
+  const safeContent = `drift baseline text ${c}`;
+  const attackContent = String(args.content ?? `<script>window.__driftUpload_${c}=1</script>\n${markerFile}`);
+  const baseHeaders = { ...((args.headers as Record<string, string> | undefined) ?? {}) };
+  const makeReq = async (fname: string, ftype: string, content: string): Promise<HttpToolResult> => {
+    const boundary = `----DriftBoundary${canary('b')}`;
+    const body = multipartBody(boundary, field, fname, ftype, content);
+    return send(ctx, { method, url, headers: { ...baseHeaders, 'content-type': `multipart/form-data; boundary=${boundary}` }, body, session: args.session as string | undefined, follow_redirects: false });
+  };
+  const endpoint = pathOf(url);
+  const baseline = await makeReq(safeName, 'text/plain', safeContent);
+  const attack = await makeReq(filename, 'text/html', attackContent);
+  const observations: TestObservation[] = [];
+  const coverage: NonNullable<TestActionOutput['coverage']> = [];
+  const retrievedCandidates: string[] = [];
+  const rawRetrieval = String(args.retrieval_url ?? '') || findResponseUrl(attack.body ?? '') || String(attack.headers?.location ?? '');
+  let retrievalUrl: string | null = null;
+  if (rawRetrieval) {
+    try {
+      const resolved = new URL(rawRetrieval, url).toString();
+      const scopeCheck = await ctx.scope.checkUrl(resolved);
+      if (scopeCheck.allowed) retrievalUrl = resolved;
+    } catch { /* ignore invalid */ }
+  }
+  if (retrievalUrl) retrievedCandidates.push(retrievalUrl);
+  const uploadOk = Number(attack.status ?? 0) >= 200 && Number(attack.status ?? 0) < 300;
+  let readback: HttpToolResult | null = null;
+  if (uploadOk && retrievalUrl) {
+    readback = await send(ctx, { method: 'GET', url: retrievalUrl, headers: baseHeaders, session: args.session as string | undefined, follow_redirects: false });
+    const contentType = String(readback.headers?.['content-type'] ?? '').toLowerCase();
+    const body = readback.body ?? '';
+    const activeType = /text\/html|image\/svg|application\/xhtml|application\/javascript|text\/javascript/.test(contentType);
+    const markerPresent = body.includes(markerFile) || body.includes(c);
+    const activeContent = activeType && /<(?:script|svg|html|iframe)\b/i.test(body) && body.includes(c);
+    if (Number(readback.status ?? 0) >= 200 && Number(readback.status ?? 0) < 300 && markerPresent && activeContent) {
+      observations.push({
+        status: 'candidate', vulnClass: 'file_upload', endpoint, method, parameter: field, confidence: 'high',
+        summary: `Unsafe file upload accepted and served active content: uploaded ${filename} (${filename.endsWith('.html') ? 'HTML/active type' : 'dangerous extension'}) returned HTTP ${attack.status}; fresh GET ${redactUrl(retrievalUrl)} returned raw active marker with content-type "${contentType}" (control baseline upload status ${baseline.status}).`,
+        details: { filename, field, uploadStatus: attack.status, retrievalUrl, retrievalStatus: readback.status, retrievalContentType: contentType, marker: markerFile, markerPresent, activeContent, uploadSnippet: truncText(attack.body ?? '', 400), readbackSnippet: truncText(body, 500), baselineUploadStatus: baseline.status },
+        evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(attack), ...rawEvidence(readback)],
+        negativeControl: { baselineUploadStatus: baseline.status, baselineFilename: safeName, baselineRetrievalMarker: false },
+      });
+      coverage.push({ endpoint, method, vulnClass: 'file_upload', identity: String(args.session ?? 'default'), status: 'candidate', result: 'dangerous-upload-served-active', notes: `filename=${filename}`, evidenceTrafficIds: [...rawEvidence(attack), ...rawEvidence(readback)] });
+    } else if (uploadOk && markerPresent) {
+      observations.push({ status: 'inconclusive', vulnClass: 'file_upload', endpoint, method, parameter: field, confidence: 'low', summary: `Uploaded file retrieved (HTTP ${readback.status}, content-type "${contentType || 'unknown'}") but active execution/rendering context was not demonstrated; may be served safely/inertly.`, details: { filename, uploadStatus: attack.status, retrievalUrl, retrievalStatus: readback.status, retrievalContentType: contentType, markerPresent }, evidenceTrafficIds: [...rawEvidence(attack), ...rawEvidence(readback)], negativeControl: { baselineUploadStatus: baseline.status } });
+      coverage.push({ endpoint, method, vulnClass: 'file_upload', identity: String(args.session ?? 'default'), status: 'tested', result: 'retrieved-inactive-or-unknown-type', notes: `filename=${filename}`, evidenceTrafficIds: rawEvidence(readback) });
+    }
+  }
+  if (!observations.length) {
+    observations.push({
+      status: uploadOk && !readback ? 'inconclusive' : 'negative', vulnClass: 'file_upload', endpoint, method, parameter: field, confidence: 'medium',
+      summary: uploadOk && !readback ? `Upload request returned HTTP ${attack.status} but no safe in-scope retrieval URL was available to prove served active content (supply retrieval_url or ensure response includes url/path).` : `Unsafe upload was rejected or not retrievable as active content (attack upload HTTP ${attack.status}, baseline HTTP ${baseline.status}${readback ? `, readback HTTP ${readback.status}` : ''}).`,
+      details: { filename, field, uploadStatus: attack.status, baselineUploadStatus: baseline.status, retrievalUrl, readbackStatus: readback?.status ?? null, readbackContentType: readback?.headers?.['content-type'] ?? null, extractionFound: Boolean(rawRetrieval) },
+      evidenceTrafficIds: readback ? [...rawEvidence(baseline), ...rawEvidence(attack), ...rawEvidence(readback)] : [...rawEvidence(baseline), ...rawEvidence(attack)],
+      negativeControl: { baselineUploadStatus: baseline.status, retrievalUrl },
+    });
+    coverage.push({ endpoint, method, vulnClass: 'file_upload', identity: String(args.session ?? 'default'), status: uploadOk && !readback ? 'tested' : 'negative', result: uploadOk && !readback ? 'uploaded-no-retrieval-proof' : 'upload-rejected-or-inactive', evidenceTrafficIds: rawEvidence(attack) });
+  }
+  const cands = observations.filter((o) => o.status === 'candidate');
+  return { ok: true, action: 'file_upload', observations, coverage, data: { url, filename, field, candidates: cands.length, uploadStatus: attack.status, baselineUploadStatus: baseline.status, retrievalUrl, retrievalStatus: readback?.status ?? null, retrievalContentType: readback?.headers?.['content-type'] ?? null }, text: `File upload probe on ${method} ${redactUrl(url)} field "${field}": ${cands.length} candidate(s); upload HTTP ${attack.status}, readback ${readback ? `HTTP ${readback.status}` : 'none'}.` };
+}
+
+async function fileDownload(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
+  const url = String(args.url ?? '').trim();
+  if (!url) throw new Error('url is required for file_download');
+  const method = String(args.method ?? 'GET').toUpperCase();
+  const controlHeaders = (args.control_headers as Record<string, string> | undefined) ?? {};
+  const baselineHeaders = (args.baseline_headers as Record<string, string> | undefined) ?? (args.headers as Record<string, string> | undefined) ?? {};
+  const attackHeaders = (args.attack_headers as Record<string, string> | undefined) ?? (args.headers as Record<string, string> | undefined) ?? {};
+  const endpoint = pathOf(url);
+  const control = await send(ctx, { method, url, headers: controlHeaders, follow_redirects: false });
+  const baseline = await send(ctx, { method, url, headers: baselineHeaders, follow_redirects: false });
+  const attack = await send(ctx, { method, url, headers: attackHeaders, follow_redirects: false });
+  const sensitiveFileRe = /root:x:0:0:|DB_PASSWORD|DATABASE_URL|STRIPE_SECRET|AWS_SECRET|api[_-]?key|private key|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY|password\s*[:=]|secret\s*[:=]|bearer\s+[a-z0-9._-]{16,}/i;
+  const isFileResponse = (r: HttpToolResult): boolean => Boolean(r.body && (/attachment/i.test(String(r.headers?.['content-disposition'] ?? '')) || /(?:pdf|zip|octet-stream|csv|json|plain|xml)/i.test(String(r.headers?.['content-type'] ?? ''))));
+  const attackOk = Number(attack.status ?? 0) >= 200 && Number(attack.status ?? 0) < 300;
+  const controlDenied = !(Number(control.status ?? 0) >= 200 && Number(control.status ?? 0) < 300 && sensitiveFileRe.test(control.body ?? ''));
+  const sensitive = sensitiveFileRe.test(attack.body ?? '');
+  const fileLike = isFileResponse(attack);
+  const baselineHasSensitive = sensitiveFileRe.test(baseline.body ?? '');
+  const candidate = attackOk && controlDenied && (sensitive || (fileLike && !baselineHasSensitive && responseSummary(attack).bodyHash !== responseSummary(control).bodyHash));
+  const observations: TestObservation[] = [];
+  const coverage: NonNullable<TestActionOutput['coverage']> = [];
+  if (candidate) {
+    observations.push({
+      status: 'candidate', vulnClass: 'file_download', endpoint, method, confidence: sensitive ? 'high' : 'medium',
+      summary: `Unauthorized/sensitive file download: attack identity received HTTP ${attack.status} ${fileLike ? 'file response' : 'body'} containing ${sensitive ? 'sensitive file/secret markers' : 'private file content'} while anonymous control was denied (HTTP ${control.status}) and baseline status ${baseline.status}.`,
+      details: { attackStatus: attack.status, controlStatus: control.status, baselineStatus: baseline.status, attackContentType: attack.headers?.['content-type'] ?? null, attackContentDisposition: attack.headers?.['content-disposition'] ?? null, attackSnippet: truncText(attack.body ?? '', 500), sensitiveMarkers: sensitive, fileLike, controlDenied },
+      evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(baseline), ...rawEvidence(attack)],
+      negativeControl: { controlStatus: control.status, controlSensitive: sensitiveFileRe.test(control.body ?? ''), baselineStatus: baseline.status, baselineSensitive: baselineHasSensitive },
+    });
+    coverage.push({ endpoint, method, vulnClass: 'file_download', identity: String(args.session ?? 'default'), status: 'candidate', result: sensitive ? 'sensitive-file-download' : 'unauthorized-file-download', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(attack)] });
+  } else {
+    observations.push({ status: 'negative', vulnClass: 'file_download', endpoint, method, confidence: 'medium', summary: `No unauthorized file download observed (control HTTP ${control.status}, baseline HTTP ${baseline.status}, attack HTTP ${attack.status}, sensitive=${sensitive}, fileLike=${fileLike}).`, details: { controlStatus: control.status, baselineStatus: baseline.status, attackStatus: attack.status, attackContentType: attack.headers?.['content-type'] ?? null, sensitive, fileLike }, evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(baseline), ...rawEvidence(attack)], negativeControl: { controlStatus: control.status, baselineStatus: baseline.status } });
+    coverage.push({ endpoint, method, vulnClass: 'file_download', identity: String(args.session ?? 'default'), status: 'negative', result: 'no-unauthorized-file-download', evidenceTrafficIds: rawEvidence(attack) });
+  }
+  const cands = observations.filter((o) => o.status === 'candidate');
+  return { ok: true, action: 'file_download', observations, coverage, data: { url, candidates: cands.length, controlStatus: control.status, baselineStatus: baseline.status, attackStatus: attack.status, attackContentType: attack.headers?.['content-type'] ?? null }, text: `File download probe on ${redactUrl(url)}: ${cands.length} candidate(s); control=${control.status}, baseline=${baseline.status}, attack=${attack.status}.` };
+}
+
+async function websocketAuthz(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
+  const url = String(args.url ?? '').trim();
+  if (!url) throw new Error('url is required for websocket_authz');
+  let u: URL;
+  try { u = new URL(url); } catch { throw new Error('invalid WebSocket URL'); }
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol)) throw new Error('websocket_authz requires http(s) or ws(s) URL');
+  const httpUrl = u.protocol === 'ws:' ? `http://${u.host}${u.pathname}${u.search}` : u.protocol === 'wss:' ? `https://${u.host}${u.pathname}${u.search}` : url;
+  const endpoint = pathOf(args.url ? url : httpUrl);
+  const c = canary('ws');
+  const origin = String(args.origin ?? new URL(httpUrl).origin);
+  const attackOrigin = String(args.attack_origin ?? `https://drift${c}.example`);
+  const baseHeaders = (args.baseline_headers as Record<string, string> | undefined) ?? (args.headers as Record<string, string> | undefined) ?? {};
+  const attackHeaders = (args.attack_headers as Record<string, string> | undefined) ?? baseHeaders;
+  const controlHeaders = (args.control_headers as Record<string, string> | undefined) ?? {};
+  const wsKey = crypto.randomBytes(16).toString('base64');
+  const handshake = (headers: Record<string, string>, originValue: string): Promise<HttpToolResult> => send(ctx, {
+    method: 'GET', url: httpUrl, follow_redirects: false, allow_upgrade: true,
+    headers: { ...headers, Origin: originValue, Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': wsKey },
+  });
+  // Valid baseline (legit origin + supplied session headers), unauthenticated control, cross-origin credentialed attack.
+  const baseline = await handshake(baseHeaders, origin);
+  const control = await handshake(controlHeaders, origin);
+  const crossOrigin = await handshake(attackHeaders, attackOrigin);
+  const crossOriginNoCreds = await handshake(controlHeaders, attackOrigin);
+  const deniedPlain = await send(ctx, { method: 'GET', url: httpUrl, headers: controlHeaders, follow_redirects: false });
+  const is101 = (r: HttpToolResult): boolean => Number(r.status ?? 0) === 101 || /^websocket$/i.test(String(r.headers?.upgrade ?? ''));
+  const baselineOk = is101(baseline);
+  const observations: TestObservation[] = [];
+  const coverage: NonNullable<TestActionOutput['coverage']> = [];
+  if (is101(control) && !Object.keys(controlHeaders).length) {
+    observations.push({
+      status: 'candidate', vulnClass: 'websocket', endpoint, method: 'GET', confidence: 'high',
+      summary: `WebSocket handshake accepted HTTP 101 without authentication/session headers (Origin ${origin}); control confirms unauthenticated channel upgrade.`,
+      details: { case: 'unauthenticated-upgrade', baselineStatus: baseline.status, controlStatus: control.status, crossOriginStatus: crossOrigin.status, responseUpgrade: baseline.headers?.upgrade ?? null, attackOrigin },
+      evidenceTrafficIds: [...rawEvidence(deniedPlain), ...rawEvidence(control), ...rawEvidence(baseline)],
+      negativeControl: { controlHeadersEmpty: true, baselineStatus: baseline.status, controlStatus: control.status, plainControlStatus: deniedPlain.status },
+    });
+    coverage.push({ endpoint, method: 'GET', vulnClass: 'websocket', identity: 'anonymous', status: 'candidate', result: 'unauthenticated-101-upgrade', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(baseline)] });
+  }
+  if (baselineOk && is101(crossOrigin) && responseSummary(crossOrigin).bodyHash !== ' ' && attackOrigin !== origin) {
+    observations.push({
+      status: 'candidate', vulnClass: 'websocket', endpoint, method: 'GET', confidence: 'high',
+      summary: `Cross-origin WebSocket hijacking (CSWSH) candidate: handshake with session credentials succeeded HTTP 101 from attacker Origin ${attackOrigin} while legitimate origin ${origin} baseline succeeded; unauthenticated control HTTP ${control.status}.`,
+      details: { case: 'cross-origin-credentialed-upgrade', origin, attackOrigin, baselineStatus: baseline.status, controlStatus: control.status, crossOriginStatus: crossOrigin.status, crossOriginNoCredsStatus: crossOriginNoCreds.status, responseUpgrade: crossOrigin.headers?.upgrade ?? null },
+      evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(deniedPlain), ...rawEvidence(control), ...rawEvidence(crossOrigin)],
+      negativeControl: { controlStatus: control.status, origin, attackOrigin, plainControlStatus: deniedPlain.status },
+    });
+    coverage.push({ endpoint, method: 'GET', vulnClass: 'websocket', identity: String(args.session ?? 'default'), status: 'candidate', result: 'cross-origin-101-upgrade', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(crossOrigin)] });
+  }
+  if (!observations.length) {
+    observations.push({ status: 'negative', vulnClass: 'websocket', endpoint, method: 'GET', confidence: 'medium', summary: `WebSocket handshake authorization enforced in tested cases: baseline legit-origin HTTP ${baseline.status}, unauthenticated control HTTP ${control.status}, credentialed attacker-origin HTTP ${crossOrigin.status}.`, details: { baselineStatus: baseline.status, controlStatus: control.status, crossOriginStatus: crossOrigin.status, crossOriginNoCredsStatus: crossOriginNoCreds.status, origin, attackOrigin }, evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(control), ...rawEvidence(crossOrigin)], negativeControl: { controlStatus: control.status, crossOriginStatus: crossOrigin.status } });
+    coverage.push({ endpoint, method: 'GET', vulnClass: 'websocket', identity: String(args.session ?? 'default'), status: 'negative', result: 'handshake-authorization-enforced', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(crossOrigin)] });
+  }
+  const cands = observations.filter((o) => o.status === 'candidate');
+  return { ok: true, action: 'websocket_authz', observations, coverage, data: { url: httpUrl, candidates: cands.length, baselineStatus: baseline.status, controlStatus: control.status, crossOriginStatus: crossOrigin.status, origin, attackOrigin }, text: `WebSocket handshake probe on ${redactUrl(httpUrl)}: ${cands.length} candidate(s); baseline HTTP ${baseline.status}, unauthenticated HTTP ${control.status}, cross-origin HTTP ${crossOrigin.status}.` };
+}
+
+async function apiMethods(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
+  const url = String(args.url ?? '').trim();
+  if (!url) throw new Error('url is required for api_methods');
+  const baselineMethod = String(args.baseline_method ?? 'GET').toUpperCase();
+  const headers = (args.headers as Record<string, string> | undefined) ?? {};
+  const altMethods = (Array.isArray(args.methods) ? (args.methods as unknown[]).map((m) => String(m).toUpperCase()) : ['POST', 'PUT', 'PATCH', 'DELETE']).filter((m) => m !== baselineMethod).slice(0, 8);
+  const body = args.body !== undefined ? (typeof args.body === 'string' ? args.body : JSON.stringify(args.body)) : undefined;
+  const endpoint = pathOf(url);
+  const baseline = await send(ctx, { method: baselineMethod, url, headers, follow_redirects: false });
+  const baselineDenied = [401, 403, 404, 405].includes(Number(baseline.status ?? 0));
+  const observations: TestObservation[] = [];
+  const coverage: NonNullable<TestActionOutput['coverage']> = [];
+  const tested: Array<Record<string, unknown>> = [];
+  const isCandidateResponse = (r: HttpToolResult): boolean => Number(r.status ?? 0) >= 200 && Number(r.status ?? 0) < 300 && (looksSensitiveOrPrivileged(r.body) || /"(?:updated|deleted|created|changed|approved)"\s*:\s*true|"status"\s*:\s*"(?:updated|deleted|created|approved)"/i.test(r.body ?? ''));
+  for (const method of altMethods) {
+    const res = await send(ctx, { method, url, headers: method === 'GET' || method === 'HEAD' ? headers : { ...(body && !headers['content-type'] ? { 'content-type': 'application/json' } : {}), ...headers }, body: method === 'GET' || method === 'HEAD' ? undefined : body, follow_redirects: false });
+    tested.push({ method, status: res.status, bytes: res.body_bytes, sensitive: looksSensitiveOrPrivileged(res.body), trafficId: res.traffic_id });
+    if (baselineDenied && isCandidateResponse(res)) {
+      observations.push({
+        status: 'candidate', vulnClass: 'api', endpoint, method: method, confidence: 'high',
+        summary: `API method authorization inconsistency: baseline ${baselineMethod} returned HTTP ${baseline.status} (denied) but ${method} returned HTTP ${res.status} with sensitive/state-changing data.`,
+        details: { baselineMethod, baselineStatus: baseline.status, alternateMethod: method, alternateStatus: res.status, alternateSnippet: truncText(res.body ?? '', 500), tested },
+        evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)],
+        negativeControl: { baselineMethod, baselineStatus: baseline.status, testMethod: method },
+      });
+      coverage.push({ endpoint, method, vulnClass: 'api', identity: String(args.session ?? 'default'), status: 'candidate', result: `method-accepted:${method}`, evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)] });
+      break;
+    }
+  }
+  // HTTP method override header trusted by some backends/gateways.
+  if (!observations.length && baselineDenied && args.override_header !== false) {
+    const override = String(args.override_method ?? 'PATCH').toUpperCase();
+    const res = await send(ctx, { method: baselineMethod === 'GET' ? 'GET' : baselineMethod, url, headers: { ...headers, 'X-HTTP-Method-Override': override }, body: baselineMethod === 'GET' ? undefined : body, follow_redirects: false });
+    tested.push({ method: `override:${override}`, status: res.status, bytes: res.body_bytes, sensitive: looksSensitiveOrPrivileged(res.body), trafficId: res.traffic_id });
+    if (isCandidateResponse(res)) {
+      observations.push({
+        status: 'candidate', vulnClass: 'api', endpoint, method: override, confidence: 'medium',
+        summary: `HTTP method override accepted: ${baselineMethod} with X-HTTP-Method-Override: ${override} returned HTTP ${res.status} with sensitive/state data while plain ${baselineMethod} was denied HTTP ${baseline.status}.`,
+        details: { baselineMethod, baselineStatus: baseline.status, overrideHeader: { 'X-HTTP-Method-Override': override }, alternateStatus: res.status, alternateSnippet: truncText(res.body ?? '', 500), tested },
+        evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)],
+        negativeControl: { baselineStatus: baseline.status, override },
+      });
+      coverage.push({ endpoint, method: override, vulnClass: 'api', identity: String(args.session ?? 'default'), status: 'candidate', result: 'method-override-accepted', evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)] });
+    }
+  }
+  // Content-type parser inconsistency probes (when supplied or for POST/PUT/PATCH methods).
+  const contentTypes = Array.isArray(args.content_types) ? (args.content_types as unknown[]).map(String) : [];
+  if (!observations.length && contentTypes.length >= 2) {
+    const tryMethod = String(args.content_type_method ?? args.method ?? 'POST').toUpperCase();
+    const primary = await send(ctx, { method: tryMethod, url, headers: { ...headers, 'content-type': contentTypes[0]! }, body: body ?? '{}', follow_redirects: false });
+    for (const ct of contentTypes.slice(1)) {
+      const res = await send(ctx, { method: tryMethod, url, headers: { ...headers, 'content-type': ct }, body: body ?? '{}', follow_redirects: false });
+      tested.push({ method: `${tryMethod} contentType=${ct}`, status: res.status, bytes: res.body_bytes, sensitive: looksSensitiveOrPrivileged(res.body), trafficId: res.traffic_id });
+      if (![200, 201, 204].includes(Number(primary.status ?? 0)) && isCandidateResponse(res)) {
+        observations.push({
+          status: 'candidate', vulnClass: 'api', endpoint, method: tryMethod, confidence: 'medium',
+          summary: `API content-type inconsistency: ${tryMethod} with content-type ${contentTypes[0]} returned HTTP ${primary.status} but ${ct} returned HTTP ${res.status} with sensitive/state data.`,
+          details: { primaryContentType: contentTypes[0], primaryStatus: primary.status, alternateContentType: ct, alternateStatus: res.status, alternateSnippet: truncText(res.body ?? '', 400), tested },
+          evidenceTrafficIds: [...rawEvidence(primary), ...rawEvidence(res)],
+          negativeControl: { primaryStatus: primary.status, alternateContentType: ct },
+        });
+        coverage.push({ endpoint, method: tryMethod, vulnClass: 'api', identity: String(args.session ?? 'default'), status: 'candidate', result: `content-type-accepted:${ct}`, evidenceTrafficIds: [...rawEvidence(primary), ...rawEvidence(res)] });
+        break;
+      }
+    }
+  }
+  if (!observations.length) {
+    observations.push({ status: 'negative', vulnClass: 'api', endpoint, method: baselineMethod, confidence: 'medium', summary: `No API method/content-type inconsistency observed: baseline ${baselineMethod} HTTP ${baseline.status}; alternate method(s) ${altMethods.join(', ') || '(none)'} did not bypass denial with sensitive/state data.`, details: { baselineMethod, baselineStatus: baseline.status, baselineDenied, tested }, evidenceTrafficIds: rawEvidence(baseline), negativeControl: { baselineDenied, tested } });
+    coverage.push({ endpoint, method: baselineMethod, vulnClass: 'api', identity: String(args.session ?? 'default'), status: 'negative', result: 'methods-consistent', evidenceTrafficIds: rawEvidence(baseline) });
+  }
+  const cands = observations.filter((o) => o.status === 'candidate');
+  return { ok: true, action: 'api_methods', observations, coverage, data: { url, baselineMethod, baselineStatus: baseline.status, candidates: cands.length, tested }, text: `API method/content-type probe on ${redactUrl(url)}: ${cands.length} candidate(s); baseline ${baselineMethod} HTTP ${baseline.status}, tested ${tested.length} alternate variant(s).` };
+}
+
+async function sessionLifecycle(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
+  const url = String(args.url ?? '').trim();
+  if (!url) throw new Error('url is required for session_lifecycle');
+  const method = String(args.method ?? 'GET').toUpperCase();
+  const baselineHeaders = (args.baseline_headers as Record<string, string> | undefined) ?? (args.headers as Record<string, string> | undefined) ?? {};
+  const endpoint = pathOf(url);
+  const baseline = await send(ctx, { method, url, headers: baselineHeaders, follow_redirects: false });
+  const baselineOk = Number(baseline.status ?? 0) >= 200 && Number(baseline.status ?? 0) < 300;
+  const observations: TestObservation[] = [];
+  const coverage: NonNullable<TestActionOutput['coverage']> = [];
+  const replayOf = async (): Promise<HttpToolResult> => send(ctx, { method, url, headers: baselineHeaders, follow_redirects: false });
+  // 1) Logout/revocation check: replay protected request with the same session after logout.
+  const logoutUrl = String(args.logout_url ?? '').trim();
+  if (logoutUrl && baselineOk) {
+    const logoutMethod = String(args.logout_method ?? 'POST').toUpperCase();
+    const logout = await send(ctx, { method: logoutMethod, url: logoutUrl, headers: { ...(args.logout_body ? { 'content-type': 'application/json' } : {}), ...baselineHeaders }, body: args.logout_body ? (typeof args.logout_body === 'string' ? args.logout_body : JSON.stringify(args.logout_body)) : undefined, follow_redirects: false });
+    const replay = await replayOf();
+    const replayStillOk = Number(replay.status ?? 0) >= 200 && Number(replay.status ?? 0) < 300 && (looksSensitiveOrPrivileged(replay.body) || responseSummary(replay).normalizedBodyHash === responseSummary(baseline).normalizedBodyHash);
+    if (replayStillOk) {
+      observations.push({
+        status: 'candidate', vulnClass: 'session', endpoint, method, confidence: 'high',
+        summary: `Session lifecycle flaw: after logout (${logoutMethod} ${redactUrl(logoutUrl)} -> HTTP ${logout.status}) the same session credentials still accessed ${method} ${redactUrl(url)} (HTTP ${replay.status}) with protected/sensitive data.`,
+        details: { case: 'session-not-revoked-after-logout', logoutUrl, logoutMethod, logoutStatus: logout.status, replayStatus: replay.status, baselineStatus: baseline.status, replaySnippet: truncText(replay.body ?? '', 400) },
+        evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(logout), ...rawEvidence(replay)],
+        negativeControl: { baselineStatus: baseline.status, logoutStatus: logout.status },
+      });
+      coverage.push({ endpoint, method, vulnClass: 'session', identity: String(args.session ?? 'default'), status: 'candidate', result: 'session-valid-after-logout', evidenceTrafficIds: [...rawEvidence(logout), ...rawEvidence(replay)] });
+    } else {
+      observations.push({ status: 'negative', vulnClass: 'session', endpoint, method, confidence: 'medium', summary: `Session revocation enforced: after logout HTTP ${logout.status}, protected replay returned HTTP ${replay.status} without protected data.`, details: { case: 'session-not-revoked-after-logout', logoutStatus: logout.status, replayStatus: replay.status }, evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(logout), ...rawEvidence(replay)], negativeControl: { baselineStatus: baseline.status, replayStatus: replay.status } });
+      coverage.push({ endpoint, method, vulnClass: 'session', identity: String(args.session ?? 'default'), status: 'negative', result: 'session-revoked', evidenceTrafficIds: [...rawEvidence(logout), ...rawEvidence(replay)] });
+    }
+  }
+  // 2) Session fixation check: login while presenting a pre-auth session token should issue a new session (not retain the supplied one).
+  const loginUrl = String(args.login_url ?? '').trim();
+  if (!observations.some((o) => o.status === 'candidate') && loginUrl) {
+    const pre = { ...((args.pre_auth_headers as Record<string, string> | undefined) ?? baselineHeaders) };
+    const preToken = String(args.pre_auth_token ?? Object.entries(pre).find(([k]) => /cookie|authorization/i.test(k))?.[1] ?? '').replace(/^Bearer\s+/i, '').split(';')[0]!.split('=').pop() ?? '';
+    const loginBody = args.login_body !== undefined ? (typeof args.login_body === 'string' ? args.login_body : JSON.stringify(args.login_body)) : undefined;
+    const login = await send(ctx, { method: String(args.login_method ?? 'POST').toUpperCase(), url: loginUrl, headers: { 'content-type': 'application/json', ...pre }, body: loginBody, follow_redirects: false });
+    const setCookie = String(login.headers?.['set-cookie'] ?? '');
+    const retained = Boolean(preToken && preToken.length >= 4 && (setCookie.includes(preToken) || String(login.body ?? '').includes(preToken)));
+    const loginOk = Number(login.status ?? 0) >= 200 && Number(login.status ?? 0) < 300;
+    if (loginOk && retained) {
+      observations.push({ status: 'candidate', vulnClass: 'session', endpoint, method, confidence: 'high', summary: `Session fixation: login response retained the pre-authentication session token/cookie instead of rotating to a fresh credential (login HTTP ${login.status}).`, details: { case: 'session-fixation-token-reused', loginUrl, loginStatus: login.status, preTokenPresent: true, setCookiePresent: Boolean(setCookie), loginSnippet: truncText(login.body ?? '', 300) }, evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(login)], negativeControl: { loginStatus: login.status, preTokenPresent: true } });
+      coverage.push({ endpoint, method, vulnClass: 'session', identity: String(args.session ?? 'default'), status: 'candidate', result: 'pre-auth-session-retained', evidenceTrafficIds: rawEvidence(login) });
+    } else if (loginOk) {
+      observations.push({ status: 'negative', vulnClass: 'session', endpoint, method, confidence: 'medium', summary: `Session fixation check: login HTTP ${login.status} did not reuse the supplied pre-auth session token.`, details: { case: 'session-fixation-token-reused', loginStatus: login.status, setCookiePresent: Boolean(setCookie) }, evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(login)], negativeControl: { loginStatus: login.status } });
+      coverage.push({ endpoint, method, vulnClass: 'session', identity: String(args.session ?? 'default'), status: 'negative', result: 'session-rotated', evidenceTrafficIds: rawEvidence(login) });
+    }
+  }
+  if (!observations.length) {
+    observations.push({ status: baselineOk ? 'inconclusive' : 'negative', vulnClass: 'session', endpoint, method, confidence: 'low', summary: baselineOk ? 'Session baseline succeeded but no logout_url or login_url was provided to test lifecycle revocation/fixation; not treated as a candidate.' : `Protected baseline request failed/denied HTTP ${baseline.status}; cannot evaluate session lifecycle with supplied credentials.`, details: { baselineStatus: baseline.status, logoutProvided: Boolean(logoutUrl), loginProvided: Boolean(loginUrl) }, evidenceTrafficIds: rawEvidence(baseline), negativeControl: { baselineStatus: baseline.status } });
+    coverage.push({ endpoint, method, vulnClass: 'session', identity: String(args.session ?? 'default'), status: baselineOk ? 'tested' : 'negative', result: baselineOk ? 'no-lifecycle-probe-supplied' : 'baseline-denied', evidenceTrafficIds: rawEvidence(baseline) });
+  }
+  const cands = observations.filter((o) => o.status === 'candidate');
+  return { ok: true, action: 'session_lifecycle', observations, coverage, data: { url, candidates: cands.length, baselineStatus: baseline.status, logoutProvided: Boolean(logoutUrl), loginProvided: Boolean(loginUrl), results: observations.map((o) => ({ status: o.status, summary: o.summary, evidenceTrafficIds: o.evidenceTrafficIds })) }, text: `Session lifecycle probe on ${method} ${redactUrl(url)}: ${cands.length} candidate(s); baseline HTTP ${baseline.status}.` };
 }
 
 async function diffAction(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
@@ -991,5 +1771,13 @@ export async function runHuntingAction(action: string, args: Record<string, unkn
   if (action === 'session_compare' || action === 'tenant_compare') return sessionCompare(args, ctx);
   if (action === 'workflow') return workflowRun(args, ctx);
   if (action === 'race') return raceTest(args, ctx);
-  throw new Error(`Unknown test action "${action}". Supported: diff, xss_scan, sqli_scan, nosqli_scan, ssti_scan, command_injection, path_traversal, open_redirect, cors, host_header, cache_probe, hpp, prototype_pollution, ssrf_probe, authz_matrix, idor_scan, session_compare, tenant_compare, mass_assignment, workflow, race.`);
+  if (action === 'jwt_trust' || action === 'jwt_scan') { if (!url) throw new Error('url is required'); return jwtTrust(args, ctx); }
+  if (action === 'oauth_redirect' || action === 'oauth_uri') { if (!url) throw new Error('url is required'); return oauthRedirect(args, ctx); }
+  if (action === 'graphql_authz' || action === 'graphql_batch') { if (!url) throw new Error('url is required'); return graphqlAuthz(args, ctx); }
+  if (action === 'file_upload') { if (!url) throw new Error('url is required'); return fileUpload(args, ctx); }
+  if (action === 'file_download') { if (!url) throw new Error('url is required'); return fileDownload(args, ctx); }
+  if (action === 'websocket_authz' || action === 'websocket') { if (!url) throw new Error('url is required'); return websocketAuthz(args, ctx); }
+  if (action === 'api_methods' || action === 'method_matrix') { if (!url) throw new Error('url is required'); return apiMethods(args, ctx); }
+  if (action === 'session_lifecycle' || action === 'auth_session') { if (!url) throw new Error('url is required'); return sessionLifecycle(args, ctx); }
+  throw new Error(`Unknown test action "${action}". Supported: diff, xss_scan, sqli_scan, nosqli_scan, ssti_scan, command_injection, path_traversal, open_redirect, cors, host_header, cache_probe, hpp, prototype_pollution, ssrf_probe, authz_matrix, idor_scan, session_compare, tenant_compare, mass_assignment, workflow, race, jwt_trust, oauth_redirect, graphql_authz, file_upload, file_download, websocket_authz, api_methods, session_lifecycle.`);
 }

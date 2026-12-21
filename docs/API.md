@@ -8,7 +8,8 @@ Base URL defaults to `http://127.0.0.1:4310`. Responses are JSON unless noted. E
 | Method | Path | Description |
 | --- | --- | --- |
 | GET | `/api/prompts/evaluation` | Deterministic rubric v5 evaluation summary over rendered prompts (`task_id?`, `agent_role?`, `limit?`) |
-| GET | `/api/prompts/ab` | Prompt A/B comparison (`agent_role`, `version_a`, `version_b`) with rubric delta, observed outcome telemetry and honest `liveLlmAbExecuted=false` status |
+| GET | `/api/prompts/outcomes` | Version/role/model prompt outcome table (`task_id?`, `agent_role?`, `version?`, `limit?`) joining rendered prompts to runs/tasks/findings/lifecycle/evidence quality/validation agreement/ground-truth recall/tools/turns/latency/tokens/cost with observational/correlational note |
+| GET | `/api/prompts/ab` | Prompt A/B comparison (`agent_role`, `version_a`, `version_b`) with rubric delta, full observed outcome objects and honest `liveLlmAbExecuted=false` status (live runs are reported separately by `scripts/prompt-ab.mjs`) |
 | GET | `/api/playbooks` | 38-playbook catalogue plus token-budget retrieval preview (`agent_role?`, `q?`, `token_budget?`, `max_skills?`) — selected metadata/hashes and omitted reasons |
 | GET | `/api/playbook-loads` | Playbook load ledger entries and per-skill summary (`task_id?`, `role?`, `skill?`, `limit?`) |
 | GET | `/api/planner-cycles` | Planner cycle ledger for a task (`task_id`, `limit?`), including trigger, mode, model, promptVersionId, tokensIn/Out, cost, selected/scores/decisions |
@@ -16,7 +17,7 @@ Base URL defaults to `http://127.0.0.1:4310`. Responses are JSON unless noted. E
 | POST | `/api/impact-assessments/:id/apply-upgrade` | Apply severity upgrade ONLY from a completed `demonstrated` assessment with fresh evidence and higher advisory severity; hypothetical/`not_demonstrated` returns 400 |
 | GET/POST/PATCH | `/api/tasks/:id/exploration` | Existing exploration API now exposes v5 lease/hypothesis fields (claim/heartbeat via agent tool `drift_planner`; cycle via tool too) |
 | GET | `/api/tasks/:id` | Response adds `plannerCycles` and `playbookLoads` summaries alongside existing fields |
-| PUT | `/api/settings` | Adds `plannerUseLlm`, `plannerMaxCycles`, `maxParallelSpecialists`, `promptTokenBudget`, `validatorMandatory` (planner fields now surfaced in Settings UI and used by the continuous autonomous loop) |
+| PUT | `/api/settings` | Adds `plannerUseLlm`, `plannerMaxCycles`, `maxParallelSpecialists`, `promptTokenBudget`, `validatorMandatory`, `providerFailureThreshold`, `providerCooldownSeconds`, `providerFallbackEnabled` (all surfaced in Settings UI; planner fields drive the continuous loop, provider fields drive the runtime circuit breaker/fallback) |
 
 Agent gateway (`drift_planner`) action additions: `goal`, `hypothesis` (create/close/reopen with rules), `intent`, `claim`, `heartbeat`, `complete`, `fail`, `cycle`, `replan`, `cycles`; `drift_impact` adds `apply_upgrade`; `drift_chain` expose rank/rationale/relations; `drift_validate` persists triage plan/checks; `drift_skill action=load/recommend` records load ledger and returns full playbook content/hash.
 
@@ -104,7 +105,10 @@ Allowed events: `task.completed`, `task.failed`, `approval.requested`, `finding.
 | POST | `/api/providers/:id/refresh-models` | Alias of test |
 | POST | `/api/providers/:id/default` | Set default provider |
 | GET | `/api/providers/:id/models` | Public model list |
-| POST | `/api/providers/:id/probe` | Live model integration probe `{model?, thinking?}` → `{ok, providerId, model, capabilities:{chat, streaming, toolCalling, structuredJson, reasoningParameter}, steps[], usage, latencyMs, message}`. Supports OpenAI-compatible endpoints; retries 408/429/5xx; durations/timeouts; redacts API key. |
+| POST | `/api/providers/:id/probe` | Live model integration probe `{model?, thinking?}` → `{ok, providerId, model, capabilities:{chat, streaming, toolCalling, structuredJson, reasoningParameter}, steps[], usage, latencyMs, message}`. Supports OpenAI-compatible endpoints; retries 408/429/5xx; durations/timeouts; redacts API key; chat probe allows 512 tokens for reasoning models. |
+| GET | `/api/providers/health` | Runtime circuit summary `{generatedAt, failureThreshold, cooldownSeconds, fallbackEnabled, providers:[{providerId, providerName, state:'closed'|'open'|'half_open', consecutiveFailures, totalFailures, totalSuccesses, lastFailureAt, lastSuccessAt, openedAt, openUntil, lastError, circuitOpenCount, failFastCount, fallbackCount}]}` (never includes API keys) |
+| GET | `/api/providers/:id/health` | Runtime health for one provider (same shape, redacted last error) |
+| POST | `/api/providers/:id/reset-circuit` | Reset an open/half-open provider circuit back to closed and clear consecutive failures/last error; audited |
 
 Kinds: `tokenrouter` (seeded, preferred), `openai-compatible`, `openai`, `anthropic`, `google`, `openrouter`. API types: `openai-completions`, `openai-responses`, `anthropic-messages`, `google-generative-ai`.
 
@@ -297,7 +301,7 @@ Discovery never infers authorization from DNS/public access; unrelated assets in
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/api/prompts` | Core version, 17 versioned role definitions, render usage statistics |
+| GET | `/api/prompts` | Core version, 17 versioned role definitions (including explicit `permissions`, `inputs`, `failureConditions`), render usage statistics |
 | GET | `/api/prompts/history?task_id=&agent_role=&limit=` | Rendered prompt version/hash summary list |
 | GET | `/api/prompts/:id` | Full rendered system/user prompt + dynamic context |
 | GET | `/api/tasks/:id/prompts` | Rendered prompt versions for a task |

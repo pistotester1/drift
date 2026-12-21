@@ -52,7 +52,7 @@ export function scenarioToolArgs(s: BenchmarkScenario, labUrl: string): Record<s
         ],
       };
     }
-    case 'race_condition': return { action: 'race', request: { method: 'GET', url: `${base(s.endpoint)}?code=ONCE` }, count: 5, expected_success: 1 };
+    case 'race_condition': { const statePath = s.endpoint.includes('/safe-') ? '/api/safe-redeem-state' : '/api/redeem-state'; return { action: 'race', readback_url: `${base(statePath)}?code=ONCE`, request: { method: 'GET', url: `${base(s.endpoint)}?code=ONCE` }, count: 5, expected_success: 1 }; }
     default: throw new Error(`No benchmark action mapping for ${s.vulnClass}`);
   }
 }

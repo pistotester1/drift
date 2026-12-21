@@ -301,7 +301,7 @@ export default function driftExtension(pi) {
       'Delegate to specialist subagent',
       'Assessment lead only: launch a focused specialist Pi session that works in the same task scope. Specialists execute their assignment, save evidence-backed candidate findings directly, and return a structured summary with finding IDs. Use for well-scoped workstreams (recon, web, api, authz, injection, business-logic) — provide concrete endpoints/hypotheses and expected deliverables. Do not delegate the entire engagement.',
       Type.Object({
-        specialist: Type.String({ description: 'recon | web | api | authz | injection | business-logic' }),
+        specialist: Type.String({ description: 'planner | recon | web | api | auth | authz | business-logic | injection | browser | validator | chain-analyst | impact-escalation | review | reporter' }),
         assignment: Type.String({ description: 'Specific task for the specialist: targets/endpoints, hypotheses to test, constraints, deliverables' }),
         max_turns: Type.Optional(Type.Number({ description: 'Specialist turn budget (3-25, default specialist preset)' })),
       }),
@@ -362,10 +362,13 @@ export default function driftExtension(pi) {
     makeTool(
       'drift_skill',
       'Security playbooks (skills)',
-      'List or load built-in security testing playbooks. action=list (default) shows names/descriptions; action=get with name loads the playbook markdown: recon-playbook, web-testing, api-testing, authz-testing, injection-testing, business-logic, browser-testing, verification. Load relevant playbooks before testing unfamiliar areas.',
+      'List, recommend or load built-in security testing playbooks (26 structured methodology playbooks covering web/API/auth/authz/business logic/injection/browser/chains/impact/reporting/tech stacks). action=list (default) shows names/descriptions; action=recommend selects relevant playbooks from role, recon technologies, endpoints and findings; action=load/get accepts name or names[] to load multiple related playbooks. Load relevant playbooks before testing unfamiliar areas and cross-reference when a hypothesis crosses classes.',
       Type.Object({
-        action: Type.Optional(Type.String({ description: 'list (default) | get' })),
+        action: Type.Optional(Type.String({ description: 'list (default) | recommend | load | get' })),
         name: Type.Optional(Type.String()),
+        names: Type.Optional(Type.Array(Type.String(), { description: 'Load multiple related playbooks' })),
+        query: Type.Optional(Type.String()),
+        limit: Type.Optional(Type.Number()),
       }),
     ),
   );
@@ -444,4 +447,130 @@ export default function driftExtension(pi) {
       }),
     ),
   );
+  pi.registerTool(
+    makeTool(
+      'drift_planner',
+      'Exploration graph & autonomous planning',
+      'Persistent exploration graph and coverage frontier for this engagement. action=summary (default), action=seed (create nodes from high-value coverage gaps/assets), action=frontier|next (prioritized hypotheses with scores/rationale/assignments), action=graph (nodes+edges), action=add (title, description, target, vuln_class, specialist, priority, expected_evidence), action=update|record (id, status open|in_progress|done|blocked|dead|superseded, notes, assigned_to). Use to avoid duplicate work and feed the planner with discoveries; do not blindly repeat completed checks.',
+      Type.Object({
+        action: Type.Optional(Type.String({ description: 'summary | seed | frontier | next | graph | add | update | record' })),
+        id: Type.Optional(Type.String()),
+        node_id: Type.Optional(Type.String()),
+        title: Type.Optional(Type.String()),
+        description: Type.Optional(Type.String()),
+        kind: Type.Optional(Type.String()),
+        status: Type.Optional(Type.String()),
+        priority: Type.Optional(Type.Number()),
+        target: Type.Optional(Type.String()),
+        vuln_class: Type.Optional(Type.String()),
+        specialist: Type.Optional(Type.String()),
+        skill_names: Type.Optional(Type.Array(Type.String())),
+        expected_evidence: Type.Optional(Type.String()),
+        assigned_to: Type.Optional(Type.String()),
+        notes: Type.Optional(Type.String()),
+        seed: Type.Optional(Type.Boolean()),
+        limit: Type.Optional(Type.Number()),
+        metadata: Type.Optional(Type.Any()),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
+      'drift_collab',
+      'Agent collaboration messages',
+      'Share concise worker reports, observations, handoffs, requests or warnings with the lead/planner/specialists. action=post (content, to?, kind observation|request|handoff|result|warning, refs?) or action=list (limit?). Use for cross-agent trace sharing; do not include secrets or huge raw dumps.',
+      Type.Object({
+        action: Type.Optional(Type.String({ description: 'list (default) | post | send | report' })),
+        content: Type.Optional(Type.String()),
+        to: Type.Optional(Type.String()),
+        kind: Type.Optional(Type.String()),
+        refs: Type.Optional(Type.Any()),
+        limit: Type.Optional(Type.Number()),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
+      'drift_chain',
+      'Vulnerability chain analysis',
+      'Inspect proposed vulnerability chains linking independently verified findings. action=list (status?), action=get (id) shows chain hypothesis/prerequisites/sequence/component findings, action=graph shows finding relationship graph, action=propose (lead/planner) derives rule-based proposals from promoted findings. Chains are proposals until independently tested with fresh evidence via drift_submit_chain.',
+      Type.Object({
+        action: Type.Optional(Type.String({ description: 'list (default) | get | graph | propose' })),
+        id: Type.Optional(Type.String()),
+        chain_id: Type.Optional(Type.String()),
+        status: Type.Optional(Type.String()),
+        limit: Type.Optional(Type.Number()),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
+      'drift_submit_chain',
+      'Submit independent chain verdict',
+      'Chain Analyst only: submit a single verdict for a proposed chain after independently testing the complete sequence with fresh evidence from this session. verdict=verified requires combined_impact (>=15 chars), medium/high confidence, reasoning, prerequisites and fresh traffic/artifact IDs. Reject unrelated/fictional chains honestly with rejected/inconclusive. Never claim combined impact not demonstrated.',
+      Type.Object({
+        chain_id: Type.String(),
+        verdict: Type.String({ description: 'verified | rejected | inconclusive' }),
+        confidence: Type.String({ description: 'high | medium | low' }),
+        reasoning: Type.String(),
+        combined_impact: Type.Optional(Type.String()),
+        prerequisites: Type.Optional(Type.Array(Type.String())),
+        severity: Type.Optional(Type.String()),
+        limitations: Type.Optional(Type.String()),
+        evidence: Type.Optional(Type.Object({ notes: Type.Optional(Type.String()), traffic_ids: Type.Optional(Type.Array(Type.String())), artifact_ids: Type.Optional(Type.Array(Type.String())) })),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
+      'drift_impact',
+      'Impact & escalation assessments',
+      'Inspect proposed impact/escalation assessments for promoted findings. action=list (status?), action=get (id) shows finding and hypothesis, action=propose generates category-aware controlled escalation hypotheses. Submit findings with drift_submit_impact after controlled testing.',
+      Type.Object({
+        action: Type.Optional(Type.String({ description: 'list (default) | get | propose' })),
+        id: Type.Optional(Type.String()),
+        assessment_id: Type.Optional(Type.String()),
+        status: Type.Optional(Type.String()),
+        limit: Type.Optional(Type.Number()),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
+      'drift_submit_impact',
+      'Submit impact/escalation result',
+      'Impact and Escalation Specialist only: submit one result for a proposed impact assessment. status=demonstrated requires demonstrated_impact (>=15 chars), reasoning, limitations and fresh evidence traffic/artifact IDs from this session; not_demonstrated/inconclusive/blocked require honest reasoning. Never inflate severity for hypothetical escalation; no destructive/persistent/out-of-scope actions.',
+      Type.Object({
+        assessment_id: Type.String(),
+        status: Type.String({ description: 'demonstrated | not_demonstrated | inconclusive | blocked' }),
+        reasoning: Type.String(),
+        demonstrated_impact: Type.Optional(Type.String()),
+        tested_path: Type.Optional(Type.Any()),
+        additional_severity: Type.Optional(Type.String()),
+        limitations: Type.Optional(Type.String()),
+        evidence: Type.Optional(Type.Object({ notes: Type.Optional(Type.String()), traffic_ids: Type.Optional(Type.Array(Type.String())), artifact_ids: Type.Optional(Type.Array(Type.String())) })),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
+      'drift_validate',
+      'Validator triage decision',
+      'Vulnerability Validator only: pre-verification triage of a candidate finding. decision=proceed requires a concrete validation_plan (>=15 chars) for the independent verifier; reject or needs_evidence with reasons. You do not confirm or falsify findings yourself; the independent verifier runs next. Recorded in lifecycle events and collaboration for audit.',
+      Type.Object({
+        finding_id: Type.String(),
+        decision: Type.String({ description: 'proceed | reject | needs_evidence' }),
+        reasoning: Type.String(),
+        validation_plan: Type.Optional(Type.String()),
+        checks: Type.Optional(Type.Any()),
+      }),
+    ),
+  );
+
 }

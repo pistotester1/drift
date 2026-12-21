@@ -1,5 +1,23 @@
 # DRIFT Changelog
 
+## 0.3.1 — Milestone A: evidence integrity, proof-grade analyzers and finish/coverage safety
+
+### Proof-grade evidence analyzers
+- Replaced weak acceptance heuristics with explicit proof contracts across authorization, JWT, OAuth, session lifecycle, GraphQL authz, API method/content-type, XSS/CSP, info disclosure, CSRF, CORS, cache poisoning/deception, race, HPP, prototype pollution, injection (SQLi/NoSQLi/SSTI/command/traversal/XXE), open redirect, file upload/download, WebSocket and impact validation. See `docs/EVIDENCE_INTEGRITY_0_3_1.md`.
+- XSS/CSP: real CSP parser supports multiple policies, directive precedence, nonce/hash matching and strict-dynamic; `'unsafe-eval'` no longer permits inline execution. Open redirect requires real 3xx Location or verified browser artifact. CORS requires exact origin reflection (rejecting wildcard+credentials), credentials, concrete sensitive values and clean control. CSRF requires cross-site Origin, ambient cookie, clean pre-mutation baseline and independent persisted read-back. Cache poisoning requires cacheability plus replay without poison header. Race requires persisted before/after read-back with multiple effects. File upload requires active inline retrieval plus baseline; WebSocket requires endpoint/session/origin-bound denied control.
+- Authz requires exact-object owner-marker exposure from an authorized baseline to a distinct identity with concrete sensitive values; own-profile/own-tenant, placeholder-key and different-object enumeration cases now fail closed. JWT/OAuth/session/GraphQL/API have dedicated contracts instead of generic authz fallback.
+- `validateImpactEvidenceDeterministically` and gateway demonstrated-impact submission now reject key-presence/arbitrary-artifact text and enforce escalation-type-specific concrete proof (paired identity control, state read-back, concrete secret/file/command output, structured callback receipt, concrete session/OAuth material). Weak single-row test fixtures were updated to provide real owner/attacker or state/read-back proof.
+
+### Finish gate and coverage safety
+- `drift_finish` now requires every open plan item, high-value frontier node and priority coverage gap to be explicitly bound to a waiver (`waivers=[{blocker,reason}]` or `unresolved` naming `plan:<id>`, `node:<id>`, `coverage:<METHOD> <endpoint>`); narrative-only limitations no longer bypass blockers. Added `drift_planner action=blockers` helper. Mock-agent finish flows updated to bind waivers after gate feedback.
+- `drift_coverage record` requires task-owned evidence traffic IDs for closed statuses (`tested`/`negative` may use a justified waiver; `candidate`/`verified`/`falsified` always require evidence).
+- Hunting identity matrices attach non-secret `x-drift-identity-label` markers; JWT/session tests attach non-secret test-case/hash markers so redacted stored traffic remains analyzable without storing secrets.
+
+### Tests and verification
+- Added `tests/evidence-integrity-0_3_1.test.ts` (5 tests): **84 benign authenticated-response fixtures with zero confirmations**, positive fixtures for all analyzer families, CSP parser matrix, impact weak/strong fixtures and finish/coverage gate integration.
+- Product version `0.3.1`; database schema remains **5**; historical 0.3.0/v5 artifacts untouched.
+- Full suite/typecheck/version results recorded in `docs/TEST_REPORT.md`.
+
 ## 0.3.0 — Milestone F: expanded independent benchmarks, real-app ground truth, executed live-model benchmark and honest competitor harness
 
 ### Expanded independent benchmark suite

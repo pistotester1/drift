@@ -110,8 +110,8 @@ test('v3 hunting engine: deterministic tests detect every positive benchmark sce
   await check('path traversal negative', 'path_traversal', { action: 'path_traversal', url: `${lab.url}/safe-download`, parameter: 'file' }, false);
   await check('open redirect positive', 'open_redirect', { action: 'open_redirect', url: `${lab.url}/redirect`, parameter: 'next' });
   await check('open redirect negative', 'open_redirect', { action: 'open_redirect', url: `${lab.url}/safe-redirect`, parameter: 'next' }, false);
-  await check('cors positive', 'cors', { action: 'cors', url: `${lab.url}/api/cors-vuln` });
-  await check('cors negative', 'cors', { action: 'cors', url: `${lab.url}/api/cors-safe` }, false);
+  await check('cors positive', 'cors', { action: 'cors', url: `${lab.url}/api/cors-vuln`, headers: { Cookie: 'sid=benchmark' } });
+  await check('cors negative', 'cors', { action: 'cors', url: `${lab.url}/api/cors-safe`, headers: { Cookie: 'sid=benchmark' } }, false);
   await check('host header positive', 'host_header', { action: 'host_header', url: `${lab.url}/host-header` });
   await check('host header negative', 'host_header', { action: 'host_header', url: `${lab.url}/safe-host-header` }, false);
   await check('ssrf positive', 'ssrf_probe', { action: 'ssrf_probe', url: `${lab.url}/fetch`, parameter: 'url' });
@@ -198,14 +198,25 @@ test('v3 gateway: coverage permissions, finish gate, verification run-provenance
   const atok = randomToken(24);
   t.platform.tasks.createAgentSession(nt.taskId, 'assessment', hashToken(atok), 'assessment');
   // open plan item + no unresolved -> finish rejected
-  await tool(nt.taskId, 'assessment', atok, 'drift_plan', { action: 'add', title: 'Open plan item' });
+  const planAdd = await tool(nt.taskId, 'assessment', atok, 'drift_plan', { action: 'add', title: 'Open plan item' });
   const noCoverage = await tool(nt.taskId, 'assessment', atok, 'drift_finish', { summary: 'Attempting to finish without coverage', coverage: [], unresolved: ['none'] });
   assert.equal(noCoverage.ok, false);
   assert.match(noCoverage.text, /coverage is required/i);
   const openPlan = await tool(nt.taskId, 'assessment', atok, 'drift_finish', { summary: 'Attempting to finish with an open plan item', coverage: ['scope reviewed'], unresolved: [] });
   assert.equal(openPlan.ok, false);
-  assert.match(openPlan.text, /plan item/i);
-  const finish = await tool(nt.taskId, 'assessment', atok, 'drift_finish', { summary: 'Completed controlled finish gate test with acknowledged open item.', coverage: ['scope reviewed', 'controlled tests'], unresolved: ['Open plan item acknowledged as out of scope for this test'] });
+  assert.match(openPlan.text, /plan item|blocker/i);
+  const taskNow = t.platform.tasks.get(nt.taskId)!;
+  const blockers = t.platform.planner.finishBlockers(taskNow);
+  const waivers = [
+    ...t.platform.plans.list(nt.taskId).filter((i) => ['pending', 'in_progress'].includes(i.status)).map((i) => ({ blocker: `plan:${i.id}`, reason: 'Open plan item acknowledged as out of scope for this controlled finish-gate test.' })),
+    ...blockers.frontier.map((x) => ({ blocker: `node:${x.node.id}`, reason: 'Frontier hypothesis deferred for this controlled finish-gate test.' })),
+    ...blockers.coverageGaps.map((g) => ({ blocker: `coverage:${g.method} ${g.endpoint}`, reason: 'Coverage gap explicitly deferred for this controlled finish-gate test.' })),
+  ];
+  assert.ok(waivers.some((w) => w.blocker === `plan:${planAdd.data.item.id}`));
+  // Narrative-only unresolved acknowledgements cannot bypass blockers without explicit blocker handles.
+  const narrativeOnly = await tool(nt.taskId, 'assessment', atok, 'drift_finish', { summary: 'Attempting to finish with narrative-only acknowledgement.', coverage: ['scope reviewed'], unresolved: ['Open plan item acknowledged as out of scope for this test'] });
+  assert.equal(narrativeOnly.ok, false);
+  const finish = await tool(nt.taskId, 'assessment', atok, 'drift_finish', { summary: 'Completed controlled finish gate test with explicitly bound waivers.', coverage: ['scope reviewed', 'controlled tests'], unresolved: ['Open plan item waived explicitly'], waivers });
   assert.equal(finish.ok, true, finish.text);
   const afterFinish = await tool(nt.taskId, 'assessment', atok, 'drift_http', { method: 'GET', url: `${lab.url}/` });
   assert.equal(afterFinish.ok, false);

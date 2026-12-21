@@ -273,8 +273,8 @@ test('0.3.0 restart/migration integrity: reopening the same data dir keeps schem
     const task = await t.api('POST', '/api/tasks', { projectId, title: 'Restart integrity task', targets: ['http://127.0.0.1:4100'], scope: [{ type: 'url', value: 'http://127.0.0.1:4100' }], authorized: true, authorizationNote: 'owned lab', maxTurns: 10 });
     taskId = task.id;
     const health = await t.api('GET', '/api/health');
-    assert.equal(health.version, '0.3.0');
-    assert.equal(VERSION, '0.3.0');
+    assert.equal(health.version, '0.3.1');
+    assert.equal(VERSION, '0.3.1');
   } finally { await t.close({ keepFiles: true }); }
   t = await startTestServer({ dataDir });
   try {
@@ -285,6 +285,6 @@ test('0.3.0 restart/migration integrity: reopening the same data dir keeps schem
     const check = t.platform.db.raw.prepare('PRAGMA quick_check').get() as Record<string, unknown>;
     assert.equal(String(Object.values(check ?? {})[0]), 'ok');
     const health = await t.api('GET', '/api/health');
-    assert.equal(health.version, '0.3.0');
+    assert.equal(health.version, '0.3.1');
   } finally { await t.close(); }
 });

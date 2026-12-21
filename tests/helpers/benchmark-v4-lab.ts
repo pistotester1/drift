@@ -79,8 +79,8 @@ export function createBenchmarkV4ExtraLab(): BenchmarkV4ExtraLab {
     if (u.pathname === '/cache-safe') return send(200, '<!doctype html><html><head><title>Cache</title></head><body><h1>Welcome</h1><a href="/account">Account</a></body></html>', { 'cache-control': 'public, max-age=60', 'x-cache': 'MISS' });
     if (u.pathname === '/hpp' || u.pathname === '/safe-hpp') {
       const vals = u.searchParams.getAll('q');
-      const out = u.pathname === '/hpp' ? `q=${vals.join(',')}` : `q=${vals[0] ?? ''}`;
-      return send(200, `<!doctype html><html><body>${out}</body></html>`);
+      const effective = u.pathname === '/hpp' ? (vals[vals.length - 1] ?? '') : (vals[0] ?? '');
+      return json(200, { effective, values: vals });
     }
     if (u.pathname === '/proto-vuln' || u.pathname === '/proto-safe') {
       const keys = [...u.searchParams.keys()];

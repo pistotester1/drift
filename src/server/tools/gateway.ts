@@ -29,7 +29,7 @@ import { BrowserManager } from './browser.js';
 import { executeHttpTool, isStateChangingHttp, type HttpToolContext } from './http.js';
 import { reconAction, runPlaybook, ScopeViolation } from './recon.js';
 import { runHuntingAction } from '../hunting/engine.js';
-import { validateValidationPlan, inspectArtifact, validateChainStepCoverage } from '../services/evidence-analysis.js';
+import { validateValidationPlan, inspectArtifact, validateChainStepCoverage, validateImpactEvidenceDeterministically } from '../services/evidence-analysis.js';
 import type { ResourceGovernor } from '../services/governor.js';
 import type { CoverageRepo } from '../repositories/coverage.js';
 import { ResourceLimitError } from '../services/governor.js';
@@ -1101,25 +1101,59 @@ export class ToolGateway {
     const coverage = stringArray(args.coverage ?? args.tests_performed);
     const unresolved = stringArray(args.unresolved ?? args.limitations);
     if (!coverage.length) return { ok: false, text: 'ERROR: coverage is required — list the areas/tests actually performed (or explicitly note skipped areas). Complete work before finishing.' };
+    // Explicit blocker-to-waiver finish gate: every open plan item, high-value frontier node and high-priority coverage gap
+    // must either be resolved or individually bound to a concrete waiver (via args.waivers or an unresolved entry naming its handle).
+    type FinishBlocker = { handle: string; label: string; kind: 'plan' | 'frontier' | 'coverage' };
+    const finishBlockers: FinishBlocker[] = [];
     if (this.deps.plans) {
-      const counts = this.deps.plans.counts(task.id);
-      if ((counts.pending ?? 0) + (counts.inProgress ?? 0) > 0 && !unresolved.length) {
-        return { ok: false, text: `ERROR: ${counts.pending + counts.inProgress} plan item(s) are still pending/in_progress. Update the plan statuses, or provide unresolved limitations explicitly acknowledging what remains untested before calling drift_finish.` };
+      for (const item of this.deps.plans.list(task.id).filter((i) => ['pending', 'in_progress'].includes(i.status))) {
+        finishBlockers.push({ handle: `plan:${item.id}`, label: `plan item [${item.status}] ${item.id}: ${item.title}`, kind: 'plan' });
       }
     }
-    // Continuous-research gate: block premature finish while high-value actionable frontier OR unprocessed coverage gaps remain,
-    // unless unresolved limitations explicitly acknowledge what remains untested.
-    if (this.deps.planner && this.deps.exploration && !unresolved.length) {
+    if (this.deps.planner && this.deps.exploration) {
       try {
         const blockers = this.deps.planner.finishBlockers(task);
-        const frontier = blockers.frontier;
-        const gaps = blockers.coverageGaps;
-        if (frontier.length || gaps.length) {
-          const top = frontier.slice(0, 5).map((x) => `- [score ${x.score}] ${x.node.id} ${x.node.title} → ${x.node.specialist || 'lead'}: ${x.reason}`).join('\n');
-          const gapLines = gaps.slice(0, 5).map((g) => `- [coverage gap P${g.priority}] ${g.method} ${g.endpoint}: untested ${g.missingClasses.join(', ')} (${g.reason})`).join('\n');
-          return { ok: false, text: `ERROR: actionable high-value exploration frontier remains (${frontier.length} item(s)) and/or unprocessed high-value coverage gaps remain (${gaps.length}). Continue investigating high-value hypotheses or mark them done/closed/dead with a reason, or provide unresolved limitations explicitly acknowledging what remains untested before calling drift_finish.\n${[top, gapLines].filter(Boolean).join('\n')}` };
-        }
+        for (const x of blockers.frontier) finishBlockers.push({ handle: `node:${x.node.id}`, label: `frontier node ${x.node.id} [score ${x.score}] ${x.node.title} -> ${x.node.specialist || 'lead'}: ${x.reason}`, kind: 'frontier' });
+        for (const g of blockers.coverageGaps) finishBlockers.push({ handle: `coverage:${g.method} ${g.endpoint}`, label: `coverage gap ${g.method} ${g.endpoint}: untested ${g.missingClasses.join(', ')} (${g.reason})`, kind: 'coverage' });
       } catch { /* best effort planner gate */ }
+    }
+    if (finishBlockers.length) {
+      const waivers: Array<{ handle: string; reason: string }> = [];
+      const addWaiver = (handle: string, reason: string) => { if (handle && reason.trim().length >= 8) waivers.push({ handle: handle.trim(), reason: reason.trim().slice(0, 1000) }); };
+      const rawWaivers = args.waivers ?? args.blocker_waivers;
+      if (Array.isArray(rawWaivers)) {
+        for (const w of rawWaivers) {
+          if (typeof w === 'string') {
+            const m = w.match(/^\s*([^:]+:\S.*?)\s*(?:--|—|-|:)\s*(.+)$/);
+            if (m) addWaiver(m[1]!, m[2]!);
+          } else if (w && typeof w === 'object') {
+            const obj = w as Record<string, unknown>;
+            addWaiver(String(obj.blocker ?? obj.handle ?? obj.ref ?? obj.id ?? ''), String(obj.reason ?? obj.waiver ?? obj.justification ?? ''));
+          }
+        }
+      } else if (rawWaivers && typeof rawWaivers === 'object') {
+        for (const [k, v] of Object.entries(rawWaivers as Record<string, unknown>)) addWaiver(k, typeof v === 'string' ? v : String((v as Record<string, unknown> | null)?.reason ?? ''));
+      }
+      // Support unresolved entries that explicitly name a blocker handle followed by a waiver reason.
+      for (const entry of unresolved) {
+        for (const b of finishBlockers) {
+          const idx = entry.toLowerCase().indexOf(b.handle.toLowerCase());
+          if (idx < 0) continue;
+          const rest = entry.slice(idx + b.handle.length).replace(/^[\s:–—-]+/, '').trim();
+          if (rest.length >= 8) addWaiver(b.handle, rest);
+        }
+      }
+      const isWaived = (b: FinishBlocker) => waivers.some((w) => w.handle.toLowerCase() === b.handle.toLowerCase() && w.reason.trim().length >= 8);
+      const uncovered = finishBlockers.filter((b) => !isWaived(b));
+      if (uncovered.length) {
+        const list = uncovered.slice(0, 10).map((b) => `- ${b.handle} — ${b.label}`).join('\n');
+        return {
+          ok: false,
+          text: `ERROR: ${uncovered.length} finish blocker(s) are unresolved and not explicitly waived. Resolve them or bind each blocker handle to a concrete waiver reason using args.waivers=[{blocker,reason}] or unresolved entry "<blocker handle> — <reason>" (narrative limitations alone do not bypass blockers).\nUncovered blocker handles:\n${list}`,
+        };
+      }
+      if (waivers.length) this.deps.tasks.addEvent(task.id, { type: 'finish_waivers', level: 'warn', source: role, message: `Finish accepted with ${waivers.length} explicit blocker waiver(s)`, data: { waivers } });
+      this.deps.tasks.addCheckpoint(task.id, 'finish_waivers', { waivers, at: nowIso() });
     }
     this.deps.tasks.update(task.id, { finishCalled: true, finishSummary: summary.slice(0, 8000), phase: 'reporting', progress: 90, progressNote: 'Assessment agent finished; independent verification pending' });
     this.deps.tasks.addCheckpoint(task.id, 'finish', { summary, coverage, unresolved, at: nowIso() });
@@ -1342,7 +1376,15 @@ export class ToolGateway {
         const t = this.deps.traffic.get(id);
         if (!t || t.taskId !== task.id) return { ok: false, text: `ERROR: evidence traffic ${id} does not belong to this task.` };
       }
-      const entry = this.deps.coverage.upsert({ taskId: task.id, runId: session.runId ?? null, endpoint, method: args.method ? String(args.method).toUpperCase() : 'GET', vulnClass: args.vuln_class ? String(args.vuln_class) : args.vulnClass ? String(args.vulnClass) : 'general', identity: args.identity ? String(args.identity) : (session.name || role), status: status as Parameters<typeof this.deps.coverage.upsert>[0]['status'], result: args.result ? String(args.result) : 'agent-recorded', notes: args.notes ? String(args.notes).slice(0, 1000) : '', evidenceTrafficIds });
+      const closedStatuses = ['tested', 'negative', 'candidate', 'verified', 'falsified'];
+      const waiverReason = String(args.waiver_reason ?? args.waiver ?? '').trim();
+      let notesInput = args.notes ? String(args.notes).slice(0, 1000) : '';
+      if (closedStatuses.includes(status) && !evidenceTrafficIds.length) {
+        if (['candidate', 'verified', 'falsified'].includes(status)) return { ok: false, text: `ERROR: coverage status "${status}" requires at least one evidence_traffic_id belonging to this task.` };
+        if (waiverReason.length < 8 && !/^waiver\s*:/i.test(notesInput)) return { ok: false, text: `ERROR: closing coverage as "${status}" requires at least one evidence_traffic_id or an explicit justified waiver (waiver_reason >= 8 chars or notes prefixed "waiver:").` };
+      }
+      if (closedStatuses.includes(status) && !evidenceTrafficIds.length && waiverReason.length >= 8) notesInput = `${notesInput ? notesInput + ' — ' : ''}waiver: ${waiverReason}`.slice(0, 1000);
+      const entry = this.deps.coverage.upsert({ taskId: task.id, runId: session.runId ?? null, endpoint, method: args.method ? String(args.method).toUpperCase() : 'GET', vulnClass: args.vuln_class ? String(args.vuln_class) : args.vulnClass ? String(args.vulnClass) : 'general', identity: args.identity ? String(args.identity) : (session.name || role), status: status as Parameters<typeof this.deps.coverage.upsert>[0]['status'], result: args.result ? String(args.result) : 'agent-recorded', notes: notesInput, evidenceTrafficIds });
       this.applyPlannerTrigger(task, 'coverage_gap', { endpoint: entry.endpoint, method: entry.method, vulnClass: entry.vulnClass, status: entry.status }, session.name || role);
       return { ok: true, text: `Coverage recorded: [${entry.status}] ${entry.method} ${entry.endpoint} — ${entry.vulnClass} (${entry.identity})`, data: { entry, summary: this.deps.coverage.summary(task.id) } };
     }
@@ -1572,6 +1614,19 @@ export class ToolGateway {
       const cycles = this.deps.plannerCycles?.list(task.id, Number(args.limit ?? 20)) ?? [];
       return { ok: true, text: cycles.length ? clipJson(cycles, 30000) : 'No planner cycles recorded yet.', data: cycles };
     }
+    if (action === 'blockers' || action === 'finish_blockers') {
+      const fb = planner.finishBlockers(task);
+      const pendingPlan = (this.deps.plans?.list(task.id) ?? []).filter((i) => ['pending', 'in_progress'].includes(i.status));
+      const blockers = [
+        ...pendingPlan.map((i) => ({ handle: `plan:${i.id}`, kind: 'plan', title: i.title, status: i.status })),
+        ...fb.frontier.map((x) => ({ handle: `node:${x.node.id}`, kind: 'frontier', title: x.node.title, score: x.score, specialist: x.node.specialist, reason: x.reason })),
+        ...fb.coverageGaps.map((g) => ({ handle: `coverage:${g.method} ${g.endpoint}`, kind: 'coverage', endpoint: g.endpoint, method: g.method, missingClasses: g.missingClasses, priority: g.priority, reason: g.reason })),
+      ];
+      const text = blockers.length
+        ? `Finish blockers (${blockers.length}) — resolve each or bind an explicit waiver via waivers=[{blocker, reason}]:\n${blockers.map((b) => { const x = b as Record<string, unknown>; const label = x.title ? String(x.title) : `${String(x.method)} ${String(x.endpoint)}`; return `- ${String(b.handle)} — ${String(b.kind)}: ${label}${x.reason ? ` (${String(x.reason)})` : ''}`; }).join('\n')}`
+        : 'No finish blockers remain; drift_finish may proceed with coverage summary.';
+      return { ok: true, text, data: { blockers, frontier: fb.frontier, coverageGaps: fb.coverageGaps, planItems: pendingPlan } };
+    }
     const summary = planner.graphSummary(task);
     return { ok: true, text: summary, data: { nodes: exploration.list(task.id, { limit: 200 }), frontier: planner.frontier(task).slice(0, 10), summary } };
   }
@@ -1733,6 +1788,20 @@ export class ToolGateway {
     if (status === 'demonstrated' && demonstratedImpact.length < 15) return { ok: false, text: 'ERROR: demonstrated impact requires demonstrated_impact (>=15 chars).' };
     const ev = this.validateEvidence(task, role, session, args, status === 'demonstrated');
     if (!ev.ok) return { ok: false, text: `ERROR: ${ev.error}` };
+    const findingForImpact = this.deps.findings.get(item.findingId);
+    if (status === 'demonstrated' && findingForImpact) {
+      const trafficRows = ev.trafficIds.map((id) => this.deps.traffic.get(id));
+      const artifactInspections = ev.artifactIds.map((aid) => { const row = this.deps.tasks.getArtifactRow(aid); return row ? inspectArtifact(row) : undefined; });
+      const determin = validateImpactEvidenceDeterministically({
+        findingId: findingForImpact.id, assessmentId: item.id, assessmentCreatedAt: item.createdAt, sessionId: session.id,
+        evidence: { traffic_ids: ev.trafficIds, artifact_ids: ev.artifactIds, sessionId: session.id },
+        traffic: trafficRows, artifacts: artifactInspections,
+        findingCategory: findingForImpact.category, findingEndpoint: findingForImpact.endpoint, findingVerifiedAt: findingForImpact.verifiedAt,
+        escalationType: item.escalationType, demonstratedImpact,
+      });
+      const failed = determin.filter((c) => c.blocking && !c.passed);
+      if (failed.length) return { ok: false, text: `ERROR: demonstrated impact evidence failed deterministic validation: ${failed.map((c) => `${c.label}: ${c.detail}`).join('; ').slice(0, 900)}` };
+    }
     const additionalSeverity = args.additional_severity && SEVERITIES.includes(String(args.additional_severity) as Severity) ? String(args.additional_severity) as Severity : null;
     const testedPath = args.tested_path && typeof args.tested_path === 'object' ? args.tested_path as Record<string, unknown> : { summary: String(args.tested_path ?? '').slice(0, 2000) };
     const updated = this.deps.impact.update(item.id, {

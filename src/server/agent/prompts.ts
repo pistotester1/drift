@@ -125,7 +125,7 @@ export function buildInitialUserPrompt(task: Task, project: Project): string {
   lines.push('Operator instructions (follow these within scope and policy):');
   lines.push(task.instructions?.trim() ? task.instructions.trim() : '(none provided beyond the task definition)');
   lines.push('');
-  lines.push('Start by calling drift_scope. Then use drift_planner to inspect/seed the exploration graph, execute a methodical evidence-driven assessment with specialist delegation where useful, record coverage and durable facts, save only well-supported candidates with drift_save_finding, and end with drift_finish. Independent verification, automatic retesting, chain analysis and impact assessment run automatically afterward.');
+  lines.push('Start by calling drift_scope. Then use drift_planner to inspect/seed the exploration graph, execute a methodical evidence-driven assessment with specialist delegation where useful, record coverage and durable facts, save only well-supported candidates with drift_save_finding, and end with drift_finish. drift_finish blocks on any open plan item, high-value frontier node or coverage gap unless each blocker handle (e.g. plan:<id>, node:<id>, coverage:<METHOD> <endpoint>) is explicitly bound to a reason via args.waivers=[{blocker,reason}] or an unresolved entry naming that handle; narrative-only limitations do not bypass blockers, and closed coverage cells require evidence traffic IDs or a justified waiver. Independent verification, automatic retesting, chain analysis and impact assessment run automatically afterward.');
   return lines.join('\n');
 }
 

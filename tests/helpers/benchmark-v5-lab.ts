@@ -157,7 +157,7 @@ export function blindScenarioToolArgs(labUrl: string, s: V5Scenario): Record<str
   if (s.vulnClass === 'host_header') return { action: 'host_header', url: base, method: 'GET' };
   if (s.vulnClass === 'ssrf') return { action: 'ssrf_probe', url: base, parameter: s.parameter || 'u' };
   if (s.vulnClass === 'open_redirect') return { action: 'open_redirect', url: base, parameter: s.parameter || 'to' };
-  if (s.vulnClass === 'cors') return { action: 'cors', url: base };
+  if (s.vulnClass === 'cors') return { action: 'cors', url: base, headers: { Cookie: 'sid=benchmark' } };
   if (s.vulnClass === 'xss') return { action: 'xss_scan', url: base, parameter: s.parameter || 'term' };
   if (s.vulnClass === 'sqli') return { action: 'sqli_scan', url: base, parameter: s.parameter || 'term' };
   throw new Error(`No blind action mapping for ${s.vulnClass}`);
@@ -215,7 +215,7 @@ export async function createBlindHeldoutLab(): Promise<BenchmarkV5Lab> {
     }
     if (u.pathname === '/b/cdata' || u.pathname === '/b/cdata-s') {
       const origin = String(req.headers.origin ?? '');
-      if (u.pathname === '/b/cdata' && origin) return json(200, { ok: true }, { 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true' });
+      if (u.pathname === '/b/cdata' && origin) return json(200, { ok: true, email: 'alice@blind.test', secret: 'blind-cors-secret' }, { 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true' });
       return json(200, { ok: true });
     }
     if (u.pathname === '/b/cview' || u.pathname === '/b/cview-s') {
@@ -244,7 +244,8 @@ export async function createBlindHeldoutLab(): Promise<BenchmarkV5Lab> {
     }
     if (u.pathname === '/b/dup' || u.pathname === '/b/dup-s') {
       const vals = u.searchParams.getAll('k');
-      return send(200, `<!doctype html><html><body>k=${u.pathname === '/b/dup' ? vals.join('|') : (vals[0] ?? '')}</body></html>`);
+      const effective = u.pathname === '/b/dup' ? (vals[vals.length - 1] ?? '') : (vals[0] ?? '');
+      return json(200, { effective, values: vals });
     }
     if (u.pathname === '/b/proto' || u.pathname === '/b/proto-s') {
       const keys = [...u.searchParams.keys()];

@@ -167,18 +167,6 @@ function collectKeys(v: unknown, keys: Set<string>, depth = 0): void {
 const SENSITIVE_KEYS = ['email', 'phone', 'address', 'ssn', 'dob', 'balance', 'token', 'secret', 'owner', 'account', 'card', 'cardlast4', 'iban', 'salary', 'private', 'tenant', 'password', 'session', 'api_key', 'apikey', 'permissions', 'credits', 'sensitive', 'admin', 'isadmin', 'role', 'internal', 'ssn', 'passport', 'billing', 'payout'];
 const STRONG_SENSITIVE_KEYS = ['email', 'phone', 'address', 'ssn', 'dob', 'balance', 'token', 'secret', 'owner', 'account', 'card', 'cardlast4', 'iban', 'salary', 'private', 'tenant', 'password', 'session', 'api_key', 'apikey', 'permissions', 'credits', 'sensitive', 'internal', 'passport', 'billing', 'payout'];
 
-function sensitiveBodyInfo(body: string): { hasJson: boolean; keys: string[]; strong: boolean; hasAdmin: boolean } {
-  const j = safeJson(body);
-  if (j && typeof j === 'object') {
-    const keys = new Set<string>(); collectKeys(j, keys);
-    const list = [...keys];
-    return { hasJson: true, keys: list, strong: list.some((k) => STRONG_SENSITIVE_KEYS.includes(k)), hasAdmin: list.some((k) => ['admin', 'isadmin', 'is_admin', 'role', 'permissions'].includes(k)) };
-  }
-  const lower = body.toLowerCase();
-  const strong = /"(?:email|phone|ssn|balance|token|secret|owner|account|card|iban|salary|private|tenant|password|permissions|sensitive)"\s*:/.test(lower) || /(?:api[_-]?key|secret|password|bearer\s+[a-z0-9._-]{12,}|private key)/i.test(body);
-  const hasAdmin = /"(?:admin|isadmin|role)"\s*:\s*(?:true|"admin")/i.test(body);
-  return { hasJson: false, keys: [], strong, hasAdmin };
-}
 
 function hasAntiCsrfProtection(t: HttpTraffic): boolean {
   const h = Object.entries(t.requestHeaders ?? {}).some(([k, v]) => /csrf|xsrf|authenticity/i.test(k) && String(v ?? '').trim().length > 0);
@@ -204,6 +192,406 @@ function distinctRequestContexts(traffic: HttpTraffic[]): { urls: Set<string>; i
     identities.add(fp ? `fp:${fp}` : `${auth}|${cookie}|${identHeader}`);
   }
   return { urls, identities, objects, methods };
+}
+
+const GENERIC_IDENTITY_WORDS = new Set(['user', 'admin', 'member', 'active', 'true', 'false', 'null', 'none', 'anonymous', 'default', 'session', 'token', 'redacted', 'bearer']);
+function parseCookieValues(header: string): string[] {
+  const out: string[] = [];
+  for (const part of String(header ?? '').split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim().toLowerCase();
+    const value = part.slice(idx + 1).trim();
+    if (!value || /^\[?redacted\]?$/i.test(value) || value.length < 2 || value.length > 200) continue;
+    out.push(value);
+    // session ids often encode a readable identity label as the full value
+    if (/^(?:sid|session|sessionid|user|username|account|email|uid|sub)$/i.test(name) && /^[a-z0-9._@-]{2,80}$/i.test(value)) out.push(value);
+  }
+  return out;
+}
+function decodeJwtPayload(token: string): Record<string, unknown> | null {
+  const clean = String(token ?? '').replace(/^Bearer\s+/i, '').trim();
+  const parts = clean.split('.');
+  if (parts.length < 2) return null;
+  try { return JSON.parse(Buffer.from(parts[1]!.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')) as Record<string, unknown>; } catch { return null; }
+}
+function expandMarkerTokens(raw: string): string[] {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (!v || v.length < 2 || v.length > 200 || /^\[?redacted\]?$/.test(v) || GENERIC_IDENTITY_WORDS.has(v)) return [];
+  if (!/^[a-z0-9._@:-]+$/i.test(v)) return [];
+  const out = new Set<string>([v]);
+  if (v.includes('@')) { const local = v.split('@')[0] ?? ''; if (local.length >= 3) out.add(local); }
+  if (v.includes(':')) for (const p of v.split(':')) if (p.length >= 3) out.add(p);
+  return [...out];
+}
+function identityContextOf(t: HttpTraffic): { key: string; markers: string[]; roleMarkers: string[]; tenantMarkers: string[]; anonymous: boolean; hasCredentials: boolean } {
+  const headers = t.requestHeaders ?? {};
+  const auth = headerVal(headers, 'authorization');
+  const cookie = headerVal(headers, 'cookie');
+  const apiKey = headerVal(headers, 'x-api-key') || headerVal(headers, 'api-key');
+  const fp = headerVal(headers, 'x-drift-request-fingerprint');
+  const label = headerVal(headers, 'x-drift-identity-label') || headerVal(headers, 'x-drift-principal');
+  const markers = new Set<string>();
+  for (const m of expandMarkerTokens(label)) markers.add(m);
+  for (const h of ['x-user-id', 'x-username', 'x-account-id', 'x-email', 'x-principal']) {
+    const raw = headerVal(headers, h); for (const m of expandMarkerTokens(raw)) markers.add(m);
+  }
+  for (const val of parseCookieValues(cookie)) for (const m of expandMarkerTokens(val)) markers.add(m);
+  const roleMarkers = new Set<string>();
+  for (const h of ['x-role', 'x-user-role']) for (const m of expandMarkerTokens(headerVal(headers, h))) roleMarkers.add(m);
+  const tenantMarkers = new Set<string>();
+  for (const h of ['x-tenant-id', 'x-org-id', 'x-organization-id']) for (const m of expandMarkerTokens(headerVal(headers, h))) tenantMarkers.add(m);
+  const bearer = auth.replace(/^Bearer\s+/i, '').trim();
+  if (bearer && !/^\[?redacted\]?$/i.test(auth)) {
+    const jwt = decodeJwtPayload(bearer);
+    if (jwt) {
+      for (const k of ['sub', 'email', 'username', 'user', 'uid', 'user_id']) {
+        const v = (jwt as Record<string, unknown>)[k];
+        if (typeof v === 'string' || typeof v === 'number') for (const m of expandMarkerTokens(String(v))) markers.add(m);
+      }
+      for (const k of ['role', 'roles', 'scope']) {
+        const v = (jwt as Record<string, unknown>)[k];
+        if (typeof v === 'string') for (const m of expandMarkerTokens(v)) roleMarkers.add(m);
+      }
+      for (const k of ['tenant', 'tenant_id', 'org', 'account_id']) {
+        const v = (jwt as Record<string, unknown>)[k];
+        if (typeof v === 'string' || typeof v === 'number') for (const m of expandMarkerTokens(String(v))) tenantMarkers.add(m);
+      }
+    } else if (/^Basic\s+/i.test(auth)) {
+      try { const dec = Buffer.from(auth.replace(/^Basic\s+/i, ''), 'base64').toString('utf8'); const user = dec.split(':')[0] ?? ''; for (const m of expandMarkerTokens(user)) markers.add(m); } catch { /* ignore */ }
+    }
+  }
+  const hasCredentials = Boolean((cookie && cookie.trim()) || (auth && auth.trim()) || (apiKey && apiKey.trim()));
+  const anonymous = !hasCredentials && markers.size === 0;
+  const key = fp ? `fp:${fp}` : (label ? `label:${label.toLowerCase()}` : (markers.size ? `m:${[...markers].sort().join('|')}` : 'anonymous'));
+  return { key, markers: [...markers], roleMarkers: [...roleMarkers], tenantMarkers: [...tenantMarkers], anonymous, hasCredentials };
+}
+function markerMatches(responseMarker: string, requestMarkers: string[]): boolean {
+  const a = responseMarker.toLowerCase().trim();
+  if (!a || a.length < 2 || GENERIC_IDENTITY_WORDS.has(a)) return false;
+  const aLocal = a.includes('@') ? a.split('@')[0]! : a;
+  for (const raw of requestMarkers) {
+    const b = raw.toLowerCase().trim();
+    if (!b || b.length < 2) continue;
+    const bLocal = b.includes('@') ? b.split('@')[0]! : b;
+    if (a === b || aLocal === bLocal) return true;
+    if (b.length >= 4 && (a === bLocal || aLocal === b) && !/^\d+$/.test(b)) return true;
+  }
+  return false;
+}
+function collectResponseIdentityMarkers(body: string): Array<{ key: string; value: string }> {
+  const out: Array<{ key: string; value: string }> = [];
+  const seen = new Set<string>();
+  const add = (key: string, value: unknown) => {
+    if (typeof value !== 'string' && typeof value !== 'number') return;
+    const v = String(value).trim().toLowerCase();
+    if (!v || v.length < 2 || v.length > 160 || /^\[?redacted\]?$/.test(v)) return;
+    const k = key.toLowerCase();
+    if (['role', 'permissions', 'status', 'type', 'method'].includes(k)) return;
+    const id = `${k}:${v}`;
+    if (!seen.has(id)) { seen.add(id); out.push({ key: k, value: v }); }
+  };
+  const j = safeJson(body);
+  if (j && typeof j === 'object') {
+    const walk = (v: unknown, depth = 0) => {
+      if (!v || typeof v !== 'object' || depth > 6) return;
+      if (Array.isArray(v)) { for (const x of v.slice(0, 50)) walk(x, depth + 1); return; }
+      for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+        if (/^(?:owner(?:Id|_id|_email|Email)?|user(?:Id|_id|name|Name|Email|_email)?|username|email|account(?:Id|_id)?|tenant(?:Id|_id|Name|_name)?|org(?:Id|_id|Name|_name)?|organization(?:Id|_id)?|subject|sub|created_?by|member(?:Email|_email)?|profileEmail|contactEmail)$/i.test(k)) {
+          if (val && typeof val === 'object') walk(val, depth + 1);
+          else add(k, val);
+        }
+        if (val && typeof val === 'object') walk(val, depth + 1);
+      }
+    };
+    walk(j);
+  }
+  for (const m of body.matchAll(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g)) add('email', m[0]);
+  return out;
+}
+function extractRecordIdsFromUrl(raw: string): string[] {
+  const out = new Set<string>();
+  try {
+    const u = new URL(raw);
+    for (const seg of u.pathname.split('/')) {
+      if (/^\d{1,16}$/.test(seg)) out.add(seg);
+      else if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(seg)) out.add(seg.toLowerCase());
+    }
+    for (const [k, v] of u.searchParams.entries()) if (/^(?:id|uid|user_?id|account_?id|order_?id|tenant_?id|object_?id|record_?id)$/i.test(k) && v.length > 0 && v.length <= 80) out.add(v.toLowerCase());
+  } catch { /* ignore */ }
+  return [...out];
+}
+function extractRecordIdsFromBody(body: string): string[] {
+  const j = safeJson(body);
+  const out = new Set<string>();
+  if (!j || typeof j !== 'object') return [];
+  const walk = (v: unknown, depth = 0) => {
+    if (!v || typeof v !== 'object' || depth > 5) return;
+    if (Array.isArray(v)) { for (const x of v.slice(0, 20)) walk(x, depth + 1); return; }
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+      if (/^(?:id|_id|uid|user_?id|account_?id|order_?id|object_?id|record_?id|tenant_?id)$/i.test(k) && (typeof val === 'string' || typeof val === 'number') && String(val).length <= 80) out.add(String(val).toLowerCase());
+      if (val && typeof val === 'object') walk(val, depth + 1);
+    }
+  };
+  walk(j);
+  return [...out];
+}
+
+const PLACEHOLDER_VALUE_RE = /^(?:n\/?a|null|none|undefined|true|false|0|1|user|admin|member|active|enabled|public|private|default|example|sample|test|demo|dummy|placeholder|changeme|redacted|todo|tbd|short|ok|success|error)$/i;
+function isHighEntropySecret(value: string): boolean {
+  if (!value || value.length < 12 || PLACEHOLDER_VALUE_RE.test(value)) return false;
+  if (/(?:example|sample|dummy|placeholder|your[_-]|changeme|redacted|replace[_-]?me|documentation|api[_-]?key[_-]?here)/i.test(value)) return false;
+  if (/^(.)\1+$/.test(value)) return false;
+  // Reject ordinary lowercase hyphenated words/phrases (e.g. not-a-real-key) that are not credential-shaped.
+  if (/^[a-z]+(?:-[a-z]+)+$/.test(value)) return false;
+  const counts = new Map<string, number>();
+  for (const ch of value) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  let entropy = 0;
+  for (const n of counts.values()) { const p = n / value.length; entropy -= p * Math.log2(p); }
+  return entropy >= 2.8 && /[A-Za-z]/.test(value) && (/[0-9]/.test(value) || /[._~+\/=-]/.test(value) || /[A-Z]/.test(value));
+}
+function isCredentialShapedValue(value: string): boolean {
+  const v = String(value ?? '').trim();
+  if (v.length < 8 || PLACEHOLDER_VALUE_RE.test(v)) return false;
+  if (/(?:example|sample|dummy|placeholder|your[_-]|changeme|redacted|replace[_-]?me|documentation|api[_-]?key[_-]?here)/i.test(v)) return false;
+  if (/^sk-[A-Za-z0-9_-]{12,}$/.test(v)) return true;
+  if (/^gh[pousr]_[A-Za-z0-9]{20,}$/.test(v)) return true;
+  if (/^AKIA[0-9A-Z]{16}$/.test(v)) return true;
+  if (/^eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}$/.test(v)) return true;
+  if (/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/.test(v)) return true;
+  return isHighEntropySecret(v);
+}
+function extractDisclosureSecrets(body: string): Array<{ key: string; value: string; kind: string }> {
+  const out: Array<{ key: string; value: string; kind: string }> = [];
+  const seen = new Set<string>();
+  const add = (key: string, value: string, kind: string) => {
+    const v = value.trim().replace(/^["']|["']$/g, '');
+    if (!v || v.length > 500 || seen.has(v)) return;
+    seen.add(v); out.push({ key, value: v, kind });
+  };
+  const j = safeJson(body);
+  if (j && typeof j === 'object') {
+    const walk = (v: unknown, prefix = '', depth = 0) => {
+      if (!v || typeof v !== 'object' || depth > 6) return;
+      if (Array.isArray(v)) { for (const x of v.slice(0, 30)) walk(x, prefix, depth + 1); return; }
+      for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+        const key = prefix ? `${prefix}.${k}` : k;
+        if (typeof val === 'string' && /(?:secret|password|passwd|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|session[_-]?token|auth[_-]?token|bearer)/i.test(k)) {
+          if (isCredentialShapedValue(val)) add(key, val, 'credential-field');
+        }
+        if (val && typeof val === 'object') walk(val, key, depth + 1);
+      }
+    };
+    walk(j);
+  }
+  for (const m of body.matchAll(/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]{0,400}?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/g)) add('body', m[0], 'private-key');
+  for (const m of body.matchAll(/\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,})\b/g)) add('body', m[0], 'known-token-format');
+  for (const m of body.matchAll(/\b(?:DB_PASSWORD|DATABASE_URL|STRIPE_SECRET|AWS_SECRET|API_KEY|SECRET_KEY|PASSWORD)\s*[:=]\s*([^\s"'<>]{8,120})/g)) {
+    if (isCredentialShapedValue(m[1]!)) add('body', m[1]!, 'env-assignment');
+  }
+  if (/root:x:0:0:root:\/root:\/bin\/(?:bash|sh)/.test(body)) add('body', 'root:x:0:0:root:/root:/bin/sh', 'shadow-passwd');
+  return out;
+}
+function extractSensitiveValues(body: string): Array<{ key: string; value: string; kind: 'email' | 'secret' | 'privileged' | 'pii' | 'tenant' }> {
+  const out: Array<{ key: string; value: string; kind: 'email' | 'secret' | 'privileged' | 'pii' | 'tenant' }> = [];
+  const seen = new Set<string>();
+  const add = (key: string, value: unknown, kind: 'email' | 'secret' | 'privileged' | 'pii' | 'tenant', allowBoolean = false) => {
+    if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return;
+    const v = String(value).trim();
+    if (!v || /^\[?redacted\]?$/i.test(v)) return;
+    if (!allowBoolean && PLACEHOLDER_VALUE_RE.test(v)) return;
+    if (v.length > 500) return;
+    const id = `${key}:${v}`;
+    if (!seen.has(id)) { seen.add(id); out.push({ key, value: v, kind }); }
+  };
+  const j = safeJson(body);
+  if (j && typeof j === 'object') {
+    const walk = (v: unknown, prefix = '', depth = 0) => {
+      if (!v || typeof v !== 'object' || depth > 6) return;
+      if (Array.isArray(v)) { for (const x of v.slice(0, 30)) walk(x, prefix, depth + 1); return; }
+      for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+        const key = prefix ? `${prefix}.${k}` : k;
+        const leaf = k.toLowerCase();
+        if (typeof val === 'string' && /email/i.test(leaf) && /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(val)) add(key, val, 'email');
+        else if (typeof val === 'string' && /(?:secret|password|passwd|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|session[_-]?token|auth[_-]?token|bearer|token|credential)/i.test(leaf) && isCredentialShapedValue(val)) add(key, val, 'secret');
+        else if (/^(?:role|is[_-]?admin|admin|permissions|approved|privileged|verified)$/i.test(leaf) && (val === true || /^(?:admin|superuser|root|owner|approved|privileged)$/i.test(String(val)))) add(key, val, 'privileged', val === true);
+        else if (/^(?:sensitive|private|internal_data|confidential)$/i.test(leaf) && typeof val === 'string' && val.length >= 6 && !PLACEHOLDER_VALUE_RE.test(val)) add(key, val, 'pii');
+        else if (/^(?:tenant|org|organization|account|owner|balance|credits?|ssn|card(?:last4|number|no)?|iban|phone|address|salary|payout)$/i.test(leaf) && String(val).length >= 2 && !/^(?:tenant-a|tenant-b|t1|t2)$/i.test(String(val))) {
+          add(key, val, /tenant|org|organization/i.test(leaf) ? 'tenant' : 'pii');
+        }
+        if (val && typeof val === 'object') walk(val, key, depth + 1);
+      }
+    };
+    walk(j);
+  }
+  for (const m of body.matchAll(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g)) add('email', m[0], 'email');
+  for (const sec of extractDisclosureSecrets(body)) add(sec.key, sec.value, 'secret');
+  return out;
+}
+
+export function sensitiveBodyInfo(body: string): { hasJson: boolean; keys: string[]; strong: boolean; hasAdmin: boolean; values: Array<{ key: string; value: string; kind: string }> } {
+  const j = safeJson(body);
+  const values = extractSensitiveValues(body);
+  if (j && typeof j === 'object') {
+    const keys = new Set<string>(); collectKeys(j, keys);
+    return { hasJson: true, keys: [...keys], strong: values.length > 0, hasAdmin: values.some((v) => v.kind === 'privileged'), values };
+  }
+  return { hasJson: false, keys: values.map((v) => v.key), strong: values.length > 0, hasAdmin: values.some((v) => v.kind === 'privileged'), values };
+}
+
+// ---------- CSP parsing / inline script execution analysis ----------
+export interface CspPolicy { directives: Map<string, string[]> }
+export function parseCspHeader(header: string): CspPolicy[] {
+  const raw = String(header ?? '').trim();
+  if (!raw) return [];
+  // Multiple policies may be comma-separated in one header (quoted commas ignored).
+  const policyTexts: string[] = [];
+  let cur = '';
+  let quote = '';
+  for (const ch of raw) {
+    if (ch === "'" || ch === '"') quote = quote === ch ? '' : (quote || ch);
+    if (ch === ',' && !quote) { if (cur.trim()) policyTexts.push(cur.trim()); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) policyTexts.push(cur.trim());
+  return policyTexts.map((text) => {
+    const directives = new Map<string, string[]>();
+    for (const part of text.split(';')) {
+      const tokens = part.trim().split(/\s+/).filter(Boolean);
+      if (!tokens.length) continue;
+      const name = tokens[0]!.toLowerCase();
+      if (!directives.has(name)) directives.set(name, tokens.slice(1));
+    }
+    return { directives };
+  });
+}
+
+function scriptDirective(policy: CspPolicy, kind: 'script-tag' | 'event-handler' | 'javascript-url'): { name: string; sources: string[] } | null {
+  const order = kind === 'script-tag'
+    ? ['script-src-elem', 'script-src', 'default-src']
+    : kind === 'event-handler'
+      ? ['script-src-attr', 'script-src', 'default-src']
+      : ['script-src-elem', 'script-src', 'default-src'];
+  for (const name of order) {
+    if (policy.directives.has(name)) return { name, sources: policy.directives.get(name)! };
+  }
+  return null;
+}
+
+function htmlUnescapeBasic(s: string): string {
+  return s.replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+
+function inlineScriptDetails(payload: string): { tagNonce: string; content: string } | null {
+  const m = String(payload ?? '').match(/<script\b([^>]*)>([\s\S]*?)<\/script>/i);
+  if (!m) return null;
+  const attrs = m[1] ?? '';
+  const nonceMatch = attrs.match(/\bnonce\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+  const tagNonce = nonceMatch ? htmlUnescapeBasic(nonceMatch[1] ?? nonceMatch[2] ?? nonceMatch[3] ?? '') : '';
+  return { tagNonce, content: m[2] ?? '' };
+}
+
+/** True only when every enforced CSP policy allows the specific reflected inline execution. */
+export function cspAllowsInlineExecution(header: string, payload: string, kind: 'script-tag' | 'event-handler' | 'javascript-url' = 'script-tag'): { allowed: boolean; reason: string } {
+  const policies = parseCspHeader(header);
+  if (!policies.length) return { allowed: true, reason: 'no CSP header' };
+  const details = kind === 'script-tag' ? inlineScriptDetails(payload) : null;
+  for (let i = 0; i < policies.length; i++) {
+    const dir = scriptDirective(policies[i]!, kind);
+    if (!dir) continue; // policy does not restrict script execution
+    const rawSources = dir.sources;
+    const src = rawSources.map((t) => t.toLowerCase());
+    if (!src.length) continue; // empty directive allows (no restriction tokens)
+    if (src.includes("'none'")) return { allowed: false, reason: `policy ${i + 1} ${dir.name} contains 'none'` };
+    const hasNonceSource = rawSources.some((t) => /^'nonce-/i.test(t));
+    const hasHashSource = rawSources.some((t) => /^'sha(?:256|384|512)-/i.test(t));
+    const hasStrictDynamic = src.includes("'strict-dynamic'");
+    const hasUnsafeInline = src.includes("'unsafe-inline'");
+    if (kind === 'script-tag' && details) {
+      // Nonce or hash matching the concrete payload satisfies this policy even without unsafe-inline.
+      if (details.tagNonce && rawSources.some((t) => /^'nonce-/i.test(t) && t.slice(7, -1) === details.tagNonce)) continue;
+      if (hasHashSource && details.content) {
+        let matched = false;
+        for (const alg of ['256', '384', '512'] as const) {
+          const digest = crypto.createHash(`sha${alg}`).update(details.content, 'utf8').digest('base64');
+          if (rawSources.some((t) => t.toLowerCase().startsWith(`'sha${alg}-`) && t.slice(8, -1) === digest)) { matched = true; break; }
+        }
+        if (matched) continue;
+      }
+      // With nonce/hash/strict-dynamic present, 'unsafe-inline' is ignored by CSP.
+      if (hasNonceSource || hasHashSource || hasStrictDynamic) return { allowed: false, reason: `policy ${i + 1} ${dir.name} requires matching nonce/hash or strict-dynamic blocks inline script` };
+      if (hasUnsafeInline) continue;
+      return { allowed: false, reason: `policy ${i + 1} ${dir.name} lacks 'unsafe-inline' (unsafe-eval does not allow inline execution)` };
+    }
+    if (hasStrictDynamic) return { allowed: false, reason: `policy ${i + 1} ${dir.name} strict-dynamic blocks inline handlers` };
+    if (hasUnsafeInline) continue;
+    return { allowed: false, reason: `policy ${i + 1} ${dir.name} lacks 'unsafe-inline'` };
+  }
+  return { allowed: true, reason: 'all CSP policies allow this inline execution (unsafe-inline or matching nonce/hash)' };
+}
+
+function cspBlocksInlineExecution(header: string, payload: string): { blocked: boolean; reason: string } {
+  const m = String(payload ?? '').trim();
+  let kind: 'script-tag' | 'event-handler' | 'javascript-url' = 'script-tag';
+  if (/^<script\b/i.test(m)) kind = 'script-tag';
+  else if (/^javascript:/i.test(m)) kind = 'javascript-url';
+  else if (/(?:\son[a-z]+\s*=|^on[a-z]+\s*=)/i.test(` ${m}`)) kind = 'event-handler';
+  const res = cspAllowsInlineExecution(header, payload, kind);
+  return { blocked: !res.allowed, reason: res.reason };
+}
+
+function normalizeDynamicForCompare(body: string, echoedValues: string[]): string {
+  let out = String(body ?? '');
+  for (const v of echoedValues) {
+    if (!v) continue;
+    for (const variant of [v, decodeUrl(v), encodeURIComponent(v), encodeURIComponent(v).replace(/%20/g, '+')]) {
+      if (variant && variant.length >= 2) out = out.split(variant).join('<ECHO>');
+    }
+  }
+  // Remove common dynamic noise: UUIDs, long hex ids, timestamps, CSRF/nonce fields and numeric timing values.
+  out = out.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<UUID>');
+  out = out.replace(/\b[0-9a-f]{16,}\b/gi, '<HEX>');
+  out = out.replace(/"(?:csrf|csrf_token|xsrf|nonce|request_?id|trace_?id|timestamp|server_?time)"\s*:\s*"[^"]*"/gi, '"$1":"<DYNAMIC>"');
+  out = out.replace(/\b\d{10,13}\b/g, '<TS>');
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function canonicalJsonOrText(value: string): unknown {
+  try { return JSON.parse(value); } catch { return value; }
+}
+
+function sameUrlIgnoringQueryOrder(a: string, b: string): boolean {
+  try {
+    const ua = new URL(a); const ub = new URL(b);
+    if (ua.origin.toLowerCase() !== ub.origin.toLowerCase() || ua.pathname !== ub.pathname) return false;
+    const pa = [...ua.searchParams.entries()].sort((x, y) => x[0].localeCompare(y[0]) || x[1].localeCompare(y[1]));
+    const pb = [...ub.searchParams.entries()].sort((x, y) => x[0].localeCompare(y[0]) || x[1].localeCompare(y[1]));
+    return JSON.stringify(pa) === JSON.stringify(pb);
+  } catch { return a === b; }
+}
+function requestObjectKey(t: HttpTraffic): string {
+  const method = String(t.method ?? 'GET').toUpperCase();
+  try {
+    const u = new URL(t.url);
+    const params = [...u.searchParams.entries()].sort((x, y) => x[0].localeCompare(y[0]) || x[1].localeCompare(y[1])).map(([k, v]) => `${k}=${v}`).join('&');
+    return `${method} ${u.origin.toLowerCase()}${u.pathname}${params ? `?${params}` : ''}`;
+  } catch { return `${method} ${t.url}`; }
+}
+function endpointKey(t: HttpTraffic): string {
+  try { const u = new URL(t.url); return `${u.origin.toLowerCase()}${u.pathname}`; } catch { return String(t.url); }
+}
+function hasAmbientCookie(t: HttpTraffic): boolean {
+  const c = headerVal(t.requestHeaders, 'cookie').trim();
+  return Boolean(c && c !== '[REDACTED]' ? c.length > 0 : c.length > 0);
+}
+function requestMarkersOf(t: HttpTraffic): string[] {
+  return identityContextOf(t).markers;
+}
+function responseOwnersOf(body: string): Array<{ key: string; value: string }> {
+  return collectResponseIdentityMarkers(body);
+}
+function bodyContainsOwnerMarker(body: string, owners: Array<{ key: string; value: string }>): Array<{ key: string; value: string }> {
+  return owners.filter((o) => markerMatches(o.value, [body]) || body.toLowerCase().includes(o.value.toLowerCase()));
 }
 
 export function extractDangerousXssPayloads(req: string): string[] {
@@ -270,6 +658,7 @@ function analyzeXss(traffic: HttpTraffic[], artifactTexts: string[]): { passed: 
   const controlTraffic = traffic.filter((t) => !attackRequests.includes(t));
   if (!attackRequests.length) return { passed: false, detail: 'no fresh request contains an executable XSS payload' };
   if (!controlTraffic.length) return { passed: false, detail: 'no fresh baseline/control request accompanies the XSS payload (paired control evidence required)' };
+  if (!attackRequests.some((a) => controlTraffic.some((c) => endpointKey(a) === endpointKey(c)))) return { passed: false, detail: 'fresh baseline/control request does not target the same endpoint as the XSS payload request' };
   for (const c of controlTraffic) {
     const cb = bodyOf(c);
     for (const p of extractDangerousXssPayloads(reqText(c))) if (cb.includes(p) && !classifyXssContext(cb, cb.indexOf(p), p).active) return { passed: false, detail: 'control response already exhibits the payload behavior (not a differential injection)' };
@@ -291,10 +680,9 @@ function analyzeXss(traffic: HttpTraffic[], artifactTexts: string[]): { passed: 
         const ctx = classifyXssContext(body, idx, payload);
         if (!ctx.active) { sawInert = `reflected XSS payload is inert (${ctx.context}: ${ctx.reason})`; continue; }
         const csp = headerVal(t.responseHeaders, 'content-security-policy');
-        if (csp && /(?:script-src|default-src)[^;]*/i.test(csp)) {
-          const directive = csp.match(/(?:script-src|default-src)[^;]*/i)![0].toLowerCase();
-          const allowsInline = directive.includes("'unsafe-inline'") || directive.includes("'unsafe-eval'");
-          if (!allowsInline) { sawInert = `raw executable markup found in ${ctx.context} context, but CSP blocks inline script execution and no browser execution marker artifact was supplied`; continue; }
+        if (csp) {
+          const cspCheck = cspBlocksInlineExecution(csp, payload);
+          if (cspCheck.blocked) { sawInert = `raw executable markup found in ${ctx.context} context, but CSP blocks inline script execution (${cspCheck.reason}) and no browser execution marker artifact was supplied`; continue; }
         }
         return { passed: true, detail: `fresh attack response contains raw executable XSS payload in active ${ctx.context} context; fresh baseline control is clean and CSP does not block inline execution` };
       }
@@ -323,34 +711,58 @@ function analyzeSqliNoSqli(category: string, traffic: HttpTraffic[]): { passed: 
       return { passed: true, detail: `database error signature "${err}" appears in fresh attack response and is absent from all fresh baseline/control responses` };
     }
   }
-  // 2) Boolean differential: true and false condition payloads both present; their responses differ; controls are stable/different from true/false pattern.
+  // 2) Boolean differential with payload-echo stripping and dynamic-noise normalization and matched controls.
   const trueRe = /(?:AND|OR)\s+['"]?1['"]?\s*=\s*['"]?1['"]?|\bAND\s+1\s*=\s*1\b|\bOR\s+1\s*=\s*1\b|['"]\s*=\s*['"]|1\s*==\s*1/i;
   const falseRe = /(?:AND|OR)\s+['"]?1['"]?\s*=\s*['"]?2['"]?|\bAND\s+1\s*=\s*2\b|\bOR\s+1\s*=\s*1\+1\b|['"]\s*=\s*['"][^'"]+['"]|1\s*==\s*2/i;
-  const trueReqs = traffic.filter((t) => trueRe.test(reqText(t)));
+  const trueReqs = traffic.filter((t) => trueRe.test(reqText(t)) && !falseRe.test(reqText(t)));
   const falseReqs = traffic.filter((t) => falseRe.test(reqText(t)));
   if (trueReqs.length && falseReqs.length) {
+    const baselineNorm = new Set(control.map((c) => normalizeDynamicForCompare(bodyOf(c), [reqText(c)])));
     for (const tr of trueReqs) for (const fr of falseReqs) {
-      const tBody = bodyOf(tr).trim(); const fBody = bodyOf(fr).trim();
-      const tStatus = statusOf(tr); const fStatus = statusOf(fr);
-      const changed = tStatus !== fStatus || tBody !== fBody;
-      if (!changed) continue;
-      const significant = tStatus !== fStatus || (Math.abs(tBody.length - fBody.length) > 5) || (safeJson(tBody) !== null && JSON.stringify(safeJson(tBody)) !== JSON.stringify(safeJson(fBody)));
-      if (!significant) continue;
-      const controlContradicts = control.some((c) => (statusOf(c) === tStatus && bodyOf(c).trim() === tBody) || (statusOf(c) === fStatus && bodyOf(c).trim() === fBody));
-      // A control matching both sides is normal; what matters is the matched true/false pair diverging from each other. Require at least one control response differs from both or equal to expected baseline.
-      if (tBody === fBody) continue;
-      return { passed: true, detail: `matched boolean differential: true-condition response (HTTP ${tStatus}, ${tBody.length} bytes) differs from false-condition response (HTTP ${fStatus}, ${fBody.length} bytes), with ${control.length} fresh baseline control(s) present${controlContradicts ? ' (control matches expected baseline behavior)' : ''}` };
+      if (endpointKey(tr) !== endpointKey(fr)) continue;
+      if (statusOf(tr) !== 200 && statusOf(fr) !== 200) continue;
+      const echoed = [tr.url, fr.url, String(tr.requestBody ?? ''), String(fr.requestBody ?? '')];
+      // Extract query/body values so reflection of the exact payload is normalized away.
+      const vals: string[] = [];
+      for (const src of echoValsFromRequest(tr).concat(echoValsFromRequest(fr), echoValsFromRequest(control[0]!))) vals.push(src);
+      const tNorm = normalizeDynamicForCompare(bodyOf(tr), vals.concat(echoed));
+      const fNorm = normalizeDynamicForCompare(bodyOf(fr), vals.concat(echoed));
+      if (tNorm === fNorm && statusOf(tr) === statusOf(fr)) continue;
+      const tCanon = canonicalJsonOrText(tNorm); const fCanon = canonicalJsonOrText(fNorm);
+      const statusChanged = statusOf(tr) !== statusOf(fr);
+      const jsonShapeDiff = (() => {
+        if (tCanon && fCanon && typeof tCanon === 'object' && typeof fCanon === 'object') {
+          const structure = (x: unknown): string => {
+            if (Array.isArray(x)) return `array(${x.length})[${x.length ? structure(x[0]) : ''}]`;
+            if (x && typeof x === 'object') return `object{${Object.keys(x as Record<string, unknown>).sort().map((k) => `${k}:${structure((x as Record<string, unknown>)[k])}`).join(',')}}`;
+            return typeof x;
+          };
+          return structure(tCanon) !== structure(fCanon);
+        }
+        return false;
+      })();
+      const lengthDiff = Math.abs(tNorm.length - fNorm.length);
+      if (!statusChanged && !jsonShapeDiff && lengthDiff <= 8) continue;
+      // Require repetition consistency where repeated requests exist, and at least one control matching the stable baseline shape.
+      const tSame = traffic.filter((x) => x.url === tr.url && x.method === tr.method).map((x) => normalizeDynamicForCompare(bodyOf(x), vals));
+      const fSame = traffic.filter((x) => x.url === fr.url && x.method === fr.method).map((x) => normalizeDynamicForCompare(bodyOf(x), vals));
+      if (new Set(tSame).size > 1 || new Set(fSame).size > 1) continue;
+      const controlMatchesBaseline = control.some((c) => endpointKey(c) === endpointKey(tr) && baselineNorm.has(normalizeDynamicForCompare(bodyOf(c), vals)));
+      if (!controlMatchesBaseline && !statusChanged) continue;
+      return { passed: true, detail: `matched boolean differential after echo/dynamic-noise normalization: true-condition (HTTP ${statusOf(tr)}) differs structurally from false-condition (HTTP ${statusOf(fr)}) while fresh baseline control matched ${controlMatchesBaseline ? 'the stable baseline response' : 'a distinct control status'}` };
     }
   }
-  // 3) NoSQL operator auth/data bypass: operator request gets 2xx with structured data/sensitive fields where control errored/denied or returned no data.
+  // 3) NoSQL operator auth/data bypass: operator request gets 2xx with concrete sensitive values where control errored/denied/empty.
   if (category === 'nosqli') {
     for (const t of attack) {
       const tj = safeJson(bodyOf(t));
-      const controlDenied = control.some((c) => statusOf(c) >= 400 || statusOf(c) === 0);
-      const controlEmpty = control.every((c) => { const cj = safeJson(bodyOf(c)); return cj === null || (Array.isArray(cj) ? cj.length === 0 : typeof cj === 'object' && Object.keys(cj as Record<string, unknown>).length === 0); });
+      const sameEpControls = control.filter((c) => endpointKey(c) === endpointKey(t));
+      if (!sameEpControls.length) continue;
+      const controlDenied = sameEpControls.some((c) => statusOf(c) >= 400 || statusOf(c) === 0);
+      const controlEmpty = sameEpControls.every((c) => { const cj = safeJson(bodyOf(c)); return cj === null || (Array.isArray(cj) ? cj.length === 0 : typeof cj === 'object' && Object.keys(cj as Record<string, unknown>).length === 0); });
       if (is2xx(t) && tj !== null && (controlDenied || controlEmpty)) {
         const info = sensitiveBodyInfo(bodyOf(t));
-        if (info.strong || info.keys.length > 0) return { passed: true, detail: `NoSQL operator payload changed a denied/empty baseline into HTTP ${statusOf(t)} structured data (${info.keys.slice(0, 5).join(', ') || 'data'})` };
+        if (info.strong) return { passed: true, detail: `NoSQL operator payload changed a denied/empty baseline into HTTP ${statusOf(t)} structured data containing concrete sensitive value(s) (${info.values.slice(0, 3).map((v) => v.key).join(', ')})` };
       }
     }
   }
@@ -361,11 +773,25 @@ function analyzeSqliNoSqli(category: string, traffic: HttpTraffic[]): { passed: 
       const baseMax = Math.max(0, ...control.map((c) => Number(c.durationMs ?? 0)));
       for (const tr of timeReqs) {
         const ms = Number(tr.durationMs ?? 0);
-        if (ms >= Math.max(1000, baseMax + 800)) return { passed: true, detail: `time-based SQLi signal: attack request duration ${ms}ms versus control maximum ${baseMax}ms` };
+        if (ms >= Math.max(1000, baseMax + 800) && tr.durationMs !== undefined) return { passed: true, detail: `time-based SQLi signal: attack request duration ${ms}ms versus control maximum ${baseMax}ms` };
       }
     }
   }
-  return { passed: false, detail: 'fresh evidence lacks a database error signature absent from controls, a matched true/false differential, or a class-appropriate operator/auth/time proof' };
+  return { passed: false, detail: 'fresh evidence lacks a database error signature absent from controls, a normalized matched true/false differential with a baseline control, or a class-appropriate operator/time proof' };
+}
+
+function echoValsFromRequest(t: HttpTraffic): string[] {
+  const out: string[] = [];
+  try { const u = new URL(t.url); for (const v of u.searchParams.values()) if (v) out.push(v); } catch { /* ignore */ }
+  if (t.requestBody) {
+    const raw = String(t.requestBody);
+    try {
+      const j = JSON.parse(raw);
+      const walk = (v: unknown) => { if (typeof v === 'string' || typeof v === 'number') out.push(String(v)); else if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v === 'object') Object.values(v as Record<string, unknown>).forEach(walk); };
+      walk(j);
+    } catch { for (const m of raw.matchAll(/(?:^|&)([^=&]+)=([^&]*)/g)) if (m[2]) { try { out.push(decodeURIComponent(m[2])); } catch { out.push(m[2]); } } }
+  }
+  return [...new Set(out.filter((v) => v.length >= 2))];
 }
 
 function analyzeSsrf(traffic: HttpTraffic[], artifactTexts: string[]): { passed: boolean; detail: string } {
@@ -405,43 +831,268 @@ function analyzeSsrf(traffic: HttpTraffic[], artifactTexts: string[]): { passed:
   return { passed: false, detail: 'no observable server-side fetch interaction (loopback callback marker or verified interaction receipt artifact) in fresh evidence; reasoning text alone is not accepted' };
 }
 
+function concreteSensitiveValues(body: string): Array<{ key: string; value: string; kind: string }> {
+  return extractSensitiveValues(body).filter((v) => v.kind !== 'privileged');
+}
+
+function identityKeysDetailed(t: HttpTraffic): { key: string; markers: string[]; fingerprint: string } {
+  const info = identityContextOf(t);
+  return { key: info.key, markers: info.markers, fingerprint: headerVal(t.requestHeaders, 'x-drift-request-fingerprint') };
+}
+
+function responseContainsValue(body: string, marker: string): boolean {
+  if (!marker) return false;
+  return body.toLowerCase().includes(marker.toLowerCase()) || markerMatches(marker, [body]);
+}
+
 function analyzeAuthz(category: string, traffic: HttpTraffic[]): { passed: boolean; detail: string } {
   if (traffic.length < 2) return { passed: false, detail: `${category} requires paired fresh evidence from at least two identity/object contexts (got ${traffic.length} request(s))` };
-  const ctx = distinctRequestContexts(traffic);
-  if (ctx.objects.size < 2 && ctx.identities.size < 2) return { passed: false, detail: 'fresh evidence requests do not differ by object/URL or identity headers (no meaningful identity/object comparison)' };
-  const infoByName = traffic.map((t) => ({ t, info: sensitiveBodyInfo(bodyOf(t)) }));
-  const successes = infoByName.filter((x) => is2xx(x.t));
-  if (!successes.length) return { passed: false, detail: 'no successful 2xx response in fresh authorization evidence' };
-  // Find an attack-like response with sensitive data/privileged state that differs from another context's control.
-  for (const a of successes) {
-    const controlCandidates = traffic.filter((t) => t.id !== a.t.id);
-    for (const c of controlCandidates) {
-      const diffObject = (() => { try { const ua = new URL(a.t.url); const uc = new URL(c.url); return ua.pathname !== uc.pathname || ua.search !== uc.search; } catch { return a.t.url !== c.url; } })();
-      const diffIdentity = (() => {
-        const fa = headerVal(a.t.requestHeaders, 'x-drift-request-fingerprint');
-        const fc = headerVal(c.requestHeaders, 'x-drift-request-fingerprint');
-        if (fa || fc) return fa !== fc;
-        const ka = `${headerVal(a.t.requestHeaders, 'authorization')}|${headerVal(a.t.requestHeaders, 'cookie')}|${headerVal(a.t.requestHeaders, 'x-user-id')}`;
-        const kc = `${headerVal(c.requestHeaders, 'authorization')}|${headerVal(c.requestHeaders, 'cookie')}|${headerVal(c.requestHeaders, 'x-user-id')}`;
-        return ka !== kc;
-      })();
-      if (!diffObject && !diffIdentity) continue;
-      const cInfo = sensitiveBodyInfo(bodyOf(c));
-      const sensitive = a.info.strong;
-      const adminChanged = a.info.hasAdmin && !cInfo.hasAdmin;
-      const bodyDiff = bodyOf(a.t).trim() !== bodyOf(c).trim();
-      const cDenied = statusOf(c) >= 400 || statusOf(c) === 0;
-      // Require sensitive data/privileged field in the attacker 2xx response, and either control denied or a different object/identity/data context.
-      if (sensitive && (cDenied || diffObject || diffIdentity || bodyDiff)) {
-        return { passed: true, detail: `paired authorization evidence: 2xx response with sensitive fields (${a.info.keys.filter((k) => STRONG_SENSITIVE_KEYS.includes(k)).slice(0, 4).join(', ') || 'sensitive data'}) accessed across different ${diffObject ? 'object/URL' : 'identity'} context versus control (HTTP ${statusOf(c)})` };
+  // Exact-object proof groups requests by method + origin + path + exact query values.
+  const groups = new Map<string, HttpTraffic[]>();
+  for (const t of traffic) {
+    const key = requestObjectKey(t);
+    const arr = groups.get(key) ?? []; arr.push(t); groups.set(key, arr);
+  }
+  const sameOriginNoise = traffic.filter((t) => is2xx(t)).length;
+  if (!sameOriginNoise) return { passed: false, detail: 'no successful 2xx response in fresh authorization evidence' };
+  for (const [objectKey, group] of groups) {
+    const cells = group.map((t) => ({ t, id: identityKeysDetailed(t), info: sensitiveBodyInfo(bodyOf(t)) }));
+    const distinctIdentities = new Set(cells.map((c) => c.id.key));
+    if (distinctIdentities.size < 2) continue;
+    // Identify an authorized owner baseline: 2xx, concrete sensitive values, and response owner markers that match its requester markers.
+    const ownerBaselines = cells.filter((c) => {
+      if (!is2xx(c.t) || !c.info.strong) return false;
+      const owners = responseOwnersOf(bodyOf(c.t));
+      if (!owners.length) return false;
+      if (!c.id.markers.length) return false;
+      return owners.some((o) => o.value && markMatchesAnyRequester(o.value, c.id.markers));
+    });
+    for (const owner of ownerBaselines) {
+      const ownerBody = bodyOf(owner.t);
+      const ownerMarkers = responseOwnersOf(ownerBody);
+      for (const attack of cells) {
+        if (attack.t.id === owner.t.id || attack.id.key === owner.id.key) continue;
+        if (!is2xx(attack.t) || !attack.info.strong) continue;
+        // Cross-identity exposure: attacker response contains an owner marker from the authorized baseline that is not the attacker's own identity marker.
+        const exposed = ownerMarkers.filter((o) => responseContainsValue(bodyOf(attack.t), o.value));
+        if (!exposed.length) continue;
+        const foreign = exposed.filter((o) => !markMatchesAnyRequester(o.value, attack.id.markers));
+        if (!foreign.length) continue; // this is the attacker's own profile/tenant data
+        // Object identity inside response should not contradict the exact requested object when an object id is present.
+        const queryIds = extractRecordIdsFromUrl(attack.t.url);
+        if (queryIds.length && bodyOf(attack.t)) {
+          const bodyIds = extractRecordIdsFromBody(bodyOf(attack.t));
+          // Only require consistency when response exposes an id field.
+          if (bodyIds.length && !queryIds.some((id) => bodyIds.includes(id)) && !/\b(?:list|records|search|users|orders)\b/i.test(attack.t.url)) {
+            // Not fatal for endpoints that return parent/nested objects; keep explicit detail below.
+          }
+        }
+        const stillControl = cells.some((c) => c.t.id !== attack.t.id && c.id.key !== attack.id.key && (!is2xx(c.t) || !sensitiveBodyInfo(bodyOf(c.t)).strong || c.id.key === owner.id.key));
+        if (!stillControl) continue;
+        return {
+          passed: true,
+          detail: `${category} proof: requester ${attack.id.key} accessed the exact object ${objectKey} and received owner marker(s) ${foreign.slice(0, 3).map((x) => `${x.key}=${x.value}`).join(', ')} belonging to authorized baseline ${owner.id.key} (concrete sensitive values: ${attack.info.values.slice(0, 3).map((v) => v.key).join(', ')}), with distinct identity context and owner baseline control`,
+        };
       }
-      if (adminChanged && bodyDiff) {
-        return { passed: true, detail: `paired authorization evidence: privileged/admin state appears in the attack context 2xx response and differs from the control context` };
-      }
-      if (cDenied && sensitive) return { passed: true, detail: `control context denied (HTTP ${statusOf(c)}) while attack context received sensitive data` };
     }
   }
-  return { passed: false, detail: `${category} evidence lacks a paired identity/object comparison showing unauthorized sensitive data or privileged action (status/body differences alone are insufficient)` };
+  return { passed: false, detail: `${category} evidence lacks exact-object cross-identity exposure of an owner/tenant marker tied to an authorized baseline (own-profile/own-tenant data, different-object enumeration, key-presence-only JSON and status differences are rejected)` };
+}
+
+function markMatchesAnyRequester(value: string, markers: string[]): boolean {
+  if (!value || !markers.length) return false;
+  return markers.some((m) => markerMatches(value, [m]) || markerMatches(m, [value]));
+}
+
+function jwtMutationSignal(t: HttpTraffic): string {
+  const headers = t.requestHeaders ?? {};
+  const explicit = Object.entries(headers).find(([k]) => /^x-drift-test-case$/i.test(k))?.[1] ?? '';
+  if (/(?:jwt|alg[-_=]?none|unsigned|expired|weak[-_]?secret|key[-_]?confusion|tamper)/i.test(String(explicit))) return `explicit test-case header (${explicit})`;
+  const rawReq = `${t.requestBody ?? ''}\n${Object.values(headers).join('\n')}`;
+  if (/\[REDACTED\]/i.test(rawReq)) return '';
+  const jwtRe = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]*\b/g;
+  for (const m of rawReq.matchAll(jwtRe)) {
+    const token = m[0];
+    const payload = decodeJwtPayload(token);
+    const headerPart = token.split('.')[0] ?? '';
+    let headerObj: Record<string, unknown> | null = null;
+    try { headerObj = JSON.parse(Buffer.from(headerPart.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')) as Record<string, unknown>; } catch { headerObj = null; }
+    const alg = String(headerObj?.alg ?? '').toLowerCase();
+    if (alg === 'none' || alg === '') return 'unsigned alg=none JWT in fresh request';
+    if (payload && typeof payload.exp === 'number' && payload.exp * 1000 < Date.now()) return 'expired JWT in fresh request';
+  }
+  return '';
+}
+
+function analyzeJwt(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
+  if (traffic.length < 2) return { passed: false, detail: 'JWT verification requires fresh attack traffic plus a denied/non-sensitive control context on the same endpoint' };
+  for (const attack of traffic) {
+    if (!is2xx(attack)) continue;
+    const signal = jwtMutationSignal(attack);
+    if (!signal) continue;
+    const info = sensitiveBodyInfo(bodyOf(attack));
+    const concrete = concreteSensitiveValues(bodyOf(attack));
+    if (!info.strong || (!concrete.length && !info.hasAdmin)) continue;
+    const attackId = identityKeysDetailed(attack);
+    const controls = traffic.filter((c) => c.id !== attack.id && endpointKey(c) === endpointKey(attack) && identityKeysDetailed(c).key !== attackId.key);
+    for (const c of controls) {
+      const cInfo = sensitiveBodyInfo(bodyOf(c));
+      const controlDenied = !is2xx(c) || !cInfo.strong;
+      if (!controlDenied) continue;
+      return { passed: true, detail: `JWT proof: mutated token (${signal}) accepted with HTTP ${statusOf(attack)} returning concrete privileged/sensitive data (${info.values.slice(0, 4).map((v) => `${v.key}:${v.kind}`).join(', ')}) while fresh control identity ${identityKeysDetailed(c).key} was denied or returned no sensitive data (HTTP ${statusOf(c)})` };
+    }
+  }
+  return { passed: false, detail: 'JWT evidence lacks an explicit token-mutation signal plus denied/non-sensitive control and concrete privileged/sensitive access on the same endpoint' };
+}
+
+function analyzeOAuth(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
+  if (traffic.length < 2) return { passed: false, detail: 'OAuth redirect_uri verification requires paired fresh legit-redirect control and manipulated redirect request' };
+  const redirectStatuses = new Set([301, 302, 303, 307, 308]);
+  for (const attack of traffic) {
+    let attackUrl: URL; let reqRedirect = ''; let reqHost = '';
+    try {
+      attackUrl = new URL(attack.url);
+      reqRedirect = attackUrl.searchParams.get('redirect_uri') ?? attackUrl.searchParams.get('redirect') ?? '';
+      const ru = new URL(reqRedirect);
+      reqHost = ru.hostname.toLowerCase();
+      if (!reqHost || reqHost === attackUrl.hostname.toLowerCase()) continue;
+    } catch { continue; }
+    const loc = headerVal(attack.responseHeaders, 'location');
+    if (!redirectStatuses.has(statusOf(attack)) || !loc) continue;
+    let locUrl: URL;
+    try { locUrl = new URL(loc, attack.url); } catch { continue; }
+    if (locUrl.hostname.toLowerCase() !== reqHost) continue;
+    if (!/[?&#](?:code|access_token|id_token|token|authorization)=/i.test(loc)) continue;
+    const hasControl = traffic.some((c) => {
+      if (c.id === attack.id || endpointKey(c) !== endpointKey(attack)) return false;
+      let cRedirect = '';
+      try { const cu = new URL(c.url); cRedirect = cu.searchParams.get('redirect_uri') ?? cu.searchParams.get('redirect') ?? ''; } catch { /* ignore */ }
+      let cHost = '';
+      try { cHost = new URL(cRedirect).hostname.toLowerCase(); } catch { /* ignore */ }
+      const cLoc = headerVal(c.responseHeaders, 'location');
+      let cLocHost = '';
+      try { if (cLoc) cLocHost = new URL(cLoc, c.url).hostname.toLowerCase(); } catch { /* ignore */ }
+      const cTargetHost = (() => { try { return new URL(c.url).hostname.toLowerCase(); } catch { return ''; } })();
+      const legit = !cHost || cHost === cTargetHost;
+      return legit && cLocHost !== reqHost;
+    });
+    if (!hasControl) continue;
+    return { passed: true, detail: `OAuth redirect_uri proof: manipulated redirect_uri host ${reqHost} was accepted and response Location redirected with authorization code/token to ${locUrl.hostname}, while legit redirect_uri control stayed on an authorized host` };
+  }
+  return { passed: false, detail: 'OAuth evidence lacks external redirect_uri acceptance returning an authorization code/token to the attacker host with a legit-redirect control' };
+}
+
+function analyzeSession(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
+  if (!traffic.length) return { passed: false, detail: 'Session verification requires baseline/control, lifecycle action and persisted post-action read-back' };
+  // Pattern 1: logout/revocation does not invalidate session — same credential fingerprint succeeds before and after an explicit logout/revoke action.
+  for (const logout of traffic) {
+    const method = (logout.method ?? 'GET').toUpperCase();
+    const urlLower = logout.url.toLowerCase();
+    const explicitCase = /session[-_]?logout|revok|session/i.test(headerVal(logout.requestHeaders, 'x-drift-test-case'));
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && !explicitCase) continue;
+    if (!is2xx(logout)) continue;
+    if (!/(?:logout|signout|sign-out|revoke|session)/i.test(urlLower) && !explicitCase) continue;
+    const sortedSession = traffic.slice().sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+    const logoutIdx = sortedSession.indexOf(logout);
+    const logoutId = identityKeysDetailed(logout);
+    const baselines = sortedSession.filter((t, idx) => idx < logoutIdx && t.id !== logout.id && endpointKey(t) !== endpointKey(logout) && (t.method ?? 'GET').toUpperCase() === 'GET' && is2xx(t) && sensitiveBodyInfo(bodyOf(t)).strong && identityKeysDetailed(t).key === logoutId.key);
+    const replays = sortedSession.filter((t, idx) => idx > logoutIdx && t.id !== logout.id && endpointKey(t) !== endpointKey(logout) && (t.method ?? 'GET').toUpperCase() === 'GET' && is2xx(t) && sensitiveBodyInfo(bodyOf(t)).strong && identityKeysDetailed(t).key === logoutId.key);
+    for (const before of baselines) for (const after of replays) {
+      if (endpointKey(before) !== endpointKey(after)) continue;
+      // Control: a fresh anonymous/unrelated context on the same protected endpoint is denied or non-sensitive.
+      const controls = traffic.filter((c) => c.id !== before.id && c.id !== after.id && endpointKey(c) === endpointKey(before) && identityKeysDetailed(c).key !== logoutId.key);
+      if (!controls.some((c) => !is2xx(c) || !sensitiveBodyInfo(bodyOf(c)).strong)) continue;
+      return { passed: true, detail: `Session lifecycle proof: authenticated baseline ${endpointKey(before)} returned concrete sensitive data, logout ${method} ${endpointKey(logout)} returned HTTP ${statusOf(logout)}, and the same credential fingerprint still retrieved sensitive data afterward (HTTP ${statusOf(after)}) while an independent control context was denied/non-sensitive` };
+    }
+  }
+  // Pattern 2: session fixation — login keeps the pre-auth token. Supports raw unredacted request token or non-reversible hash header.
+  for (const login of traffic) {
+    const explicit = /session[-_]?fixation/i.test(headerVal(login.requestHeaders, 'x-drift-test-case'));
+    if ((login.method ?? '').toUpperCase() !== 'POST' || !is2xx(login) || !/(?:login|signin|auth)/i.test(login.url) && !explicit) continue;
+    const responseBody = bodyOf(login);
+    const preHashHeader = headerVal(login.requestHeaders, 'x-drift-test-pre-auth-hash');
+    if (!preHashHeader) continue;
+    const preAuthRaw = `${headerVal(login.requestHeaders, 'authorization')}|${headerVal(login.requestHeaders, 'cookie')}`;
+    const rawTokens = preAuthRaw.replace(/^Bearer\s+/i, '').split(/[|;=,\s]+/).map((x) => x.trim()).filter((x) => x.length >= 4 && !/^\[?redacted\]?$/i.test(x));
+    let retained = false;
+    const tokenCandidates = new Set<string>();
+    for (const m of responseBody.matchAll(/"([a-z0-9_-]*(?:token|session|sid|id)[a-z0-9_-]*)"\s*:\s*"([^"]{4,200})"/gi)) tokenCandidates.add(m[2]!);
+    for (const m of responseBody.matchAll(/\b([A-Za-z0-9._~-]{4,200})\b/g)) if (/(?:sess|token|sid)/i.test(m[1]!)) tokenCandidates.add(m[1]!);
+    for (const tok of tokenCandidates) {
+      if (crypto.createHash('sha256').update(tok).digest('hex').slice(0, 32) === preHashHeader.toLowerCase()) { retained = true; break; }
+    }
+    if (!retained && rawTokens.some((tok) => responseBody.includes(tok))) retained = true;
+    if (retained) return { passed: true, detail: 'Session fixation proof: login response returned a token whose SHA-256 prefix matches the pre-authentication session token supplied on the login request (session token was not rotated after authentication)' };
+  }
+  return { passed: false, detail: 'Session evidence lacks proof of a valid session still working after logout/revocation with an independent control, or a fresh login retaining the pre-auth token' };
+}
+
+function analyzeGraphql(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
+  if (traffic.length < 2) return { passed: false, detail: 'GraphQL authorization verification requires fresh attack and control/baseline requests on the same endpoint' };
+  const timed = traffic.filter((t) => (t.method ?? '').toUpperCase() === 'POST');
+  for (const attack of timed) {
+    if (!is2xx(attack)) continue;
+    let parsed: any = null;
+    try { parsed = JSON.parse(bodyOf(attack)); } catch { continue; }
+    if (!parsed || typeof parsed !== 'object' || !parsed.data || typeof parsed.data !== 'object') continue;
+    let reqQuery = '';
+    try { const rq = JSON.parse(String(attack.requestBody ?? '{}')); reqQuery = String(Array.isArray(rq) ? rq.map((x: any) => x?.query ?? '').join(' ') : rq.query ?? ''); } catch { reqQuery = String(attack.requestBody ?? ''); }
+    if (!reqQuery) continue;
+    const info = sensitiveBodyInfo(JSON.stringify(parsed.data));
+    const concrete = concreteSensitiveValues(JSON.stringify(parsed.data));
+    const ownerMarkers = responseOwnersOf(JSON.stringify(parsed.data));
+    const attackId = identityKeysDetailed(attack);
+    const controls = traffic.filter((c) => c.id !== attack.id && endpointKey(c) === endpointKey(attack));
+    const deniedControl = controls.find((c) => {
+      if (identityKeysDetailed(c).key === attackId.key) return false;
+      let cj: any = null; try { cj = JSON.parse(bodyOf(c)); } catch { return true; }
+      const hasData = Boolean(cj && typeof cj === 'object' && cj.data && typeof cj.data === 'object' && Object.keys(cj.data).length > 0);
+      return !is2xx(c) || !hasData || (cj.errors && !hasData);
+    });
+    const baseline = controls.find((c) => identityKeysDetailed(c).key !== attackId.key && is2xx(c));
+    // Field binding: returned sensitive key or privileged operation must be requested in the query.
+    const returnedKeys = new Set(sensitiveBodyInfo(JSON.stringify(parsed.data)).values.map((v) => v.key.split('.').pop()!.toLowerCase()));
+    const fieldBound = [...returnedKeys].some((k) => reqQuery.toLowerCase().includes(k)) || /(?:admin|mutation|secret|token|password|role)/i.test(reqQuery);
+    if (!fieldBound) continue;
+    // Own-data guard: if response owners match attacker markers, do not treat as cross-identity unless a denied identity control + privileged/admin concrete data exists.
+    const ownerIsAttacker = ownerMarkers.some((o) => markMatchesAnyRequester(o.value, attackId.markers));
+    const privilegedConcrete = concrete.length > 0 || info.hasAdmin;
+    if (deniedControl && baseline && privilegedConcrete && !ownerIsAttacker) {
+      const baseInfo = sensitiveBodyInfo(bodyOf(baseline));
+      if (baseline.id === deniedControl.id || baseInfo.strong === false || concrete.some((v) => !bodyOf(baseline).toLowerCase().includes(v.value.toLowerCase()))) {
+        return { passed: true, detail: `GraphQL authorization proof: attack query returned concrete sensitive field(s) ${concrete.slice(0, 4).map((v) => v.key).join(', ')} bound to requested query fields (HTTP ${statusOf(attack)}), while control identity ${identityKeysDetailed(deniedControl).key} was denied/empty and baseline returned different/less sensitive data` };
+      }
+    }
+    if (deniedControl && !ownerIsAttacker && privilegedConcrete && /(?:admin|secret|token|password)/i.test(reqQuery)) {
+      return { passed: true, detail: `GraphQL authorization proof: protected query returned concrete sensitive data (${concrete.slice(0, 4).map((v) => v.key).join(', ')}) for attacker identity while independent control identity was denied/empty` };
+    }
+  }
+  return { passed: false, detail: 'GraphQL evidence lacks a concrete sensitive/privileged response bound to the requested operation and a denied/less-sensitive control from a distinct identity on the same endpoint' };
+}
+
+function analyzeApi(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
+  if (traffic.length < 2) return { passed: false, detail: 'API method/content-type verification requires a denied/unsupported baseline control and an alternate request to the same endpoint' };
+  for (const attack of traffic) {
+    if (!is2xx(attack)) continue;
+    const info = sensitiveBodyInfo(bodyOf(attack));
+    const concrete = concreteSensitiveValues(bodyOf(attack));
+    const owners = responseOwnersOf(bodyOf(attack));
+    if (!info.strong || !concrete.length) continue;
+    const attackId = identityKeysDetailed(attack);
+    const controls = traffic.filter((c) => c.id !== attack.id && endpointKey(c) === endpointKey(attack) && (statusOf(c) >= 400 || /unsupported media|forbidden|denied|method/i.test(bodyOf(c))));
+    for (const c of controls) {
+      const cInfo = sensitiveBodyInfo(bodyOf(c));
+      if (is2xx(c) && cInfo.strong) continue;
+      const methodOrTypeChanged = (attack.method ?? '').toUpperCase() !== (c.method ?? '').toUpperCase() ||
+        headerVal(attack.requestHeaders, 'content-type') !== headerVal(c.requestHeaders, 'content-type') ||
+        Boolean(headerVal(attack.requestHeaders, 'x-http-method-override')) !== Boolean(headerVal(c.requestHeaders, 'x-http-method-override'));
+      if (!methodOrTypeChanged) continue;
+      const ownerIsAttacker = owners.length > 0 && owners.every((o) => markMatchesAnyRequester(o.value, attackId.markers));
+      if (ownerIsAttacker && !info.hasAdmin) continue;
+      return { passed: true, detail: `API boundary proof: control ${c.method} ${endpointKey(c)} was denied/unsupported (HTTP ${statusOf(c)}) while alternate method/content-type request ${attack.method} returned HTTP ${statusOf(attack)} with concrete sensitive values (${info.values.slice(0, 4).map((v) => v.key).join(', ')})` };
+    }
+  }
+  return { passed: false, detail: 'API evidence lacks a denied/unsupported method or content-type baseline control versus a concrete sensitive/privileged response to an alternate method/content-type on the same endpoint' };
 }
 
 const PRIVILEGED_FIELD_RE = /^(?:role|is[_-]?admin|admin|verified|email[_-]?verified|permissions|tenant[_-]?id|owner[_-]?id|balance|credits?|price|plan|status|approved|discount|refund)$/i;
@@ -544,96 +1195,240 @@ function analyzeBusinessLogic(traffic: HttpTraffic[]): { passed: boolean; detail
   return { passed: false, detail: 'fresh evidence does not show a real business-state/invariant change caused by tampered input (2xx success alone is insufficient)' };
 }
 
+function extractStateNumbers(body: string): number[] {
+  const out: number[] = [];
+  const j = safeJson(body);
+  if (j && typeof j === 'object') {
+    const walk = (v: unknown, depth = 0) => {
+      if (depth > 5) return;
+      if (Array.isArray(v)) { out.push(v.length); v.slice(0, 20).forEach((x) => walk(x, depth + 1)); return; }
+      if (typeof v === 'number' && Number.isFinite(v)) { out.push(v); return; }
+      if (v && typeof v === 'object') Object.values(v as Record<string, unknown>).forEach((x) => walk(x, depth + 1));
+    };
+    walk(j);
+  }
+  return out;
+}
+
 function analyzeRace(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
-  if (traffic.length < 3) return { passed: false, detail: `race-condition verification requires multiple fresh concurrent request/response records (got ${traffic.length}; need at least 3)` };
+  if (traffic.length < 4) return { passed: false, detail: `race-condition proof requires at least a concurrent burst plus before/after state read-back traffic (got ${traffic.length})` };
+  const sorted = traffic.slice().sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
   const groups = new Map<string, HttpTraffic[]>();
-  for (const t of traffic) {
-    let key = `${(t.method ?? 'GET').toUpperCase()} ${t.url}`;
-    try { const u = new URL(t.url); key = `${(t.method ?? 'GET').toUpperCase()} ${u.origin}${u.pathname}`; } catch { /* keep */ }
+  for (const t of sorted) {
+    const key = `${(t.method ?? 'GET').toUpperCase()} ${endpointKey(t)}`;
     const arr = groups.get(key) ?? []; arr.push(t); groups.set(key, arr);
   }
   for (const [key, group] of groups) {
-    if (group.length < 3) continue;
+    if (group.length < 2) continue;
     const successes = group.filter((t) => is2xx(t));
     if (successes.length < 2) continue;
-    const successfulBodies = successes.map((t) => ({ id: t.id, body: bodyOf(t), state: findBusinessState(bodyOf(t)) }));
-    const distinctState = new Set(successfulBodies.map((x) => JSON.stringify(x.state))).size;
-    const distinctBodies = new Set(successfulBodies.map((x) => x.body.trim())).size;
-    const ids = successfulBodies.map((x) => x.state.redemptionId ?? x.state.orderId ?? x.state.id ?? x.state.token ?? x.state.redemptionid).filter((v) => v !== undefined && v !== null);
-    const hasState = successfulBodies.some((x) => Object.keys(x.state).length > 0);
+    const burstIds = new Set<string>();
+    const stateSigs = new Set<string>();
+    for (const s of successes) {
+      const ids = extractRecordIdsFromBody(bodyOf(s));
+      // Include non-numeric string ids such as rdm_1 / redemptionId values.
+      const j = safeJson(bodyOf(s));
+      if (j && typeof j === 'object') {
+        const walk = (v: unknown, depth = 0) => {
+          if (depth > 4 || !v || typeof v !== 'object') return;
+          if (Array.isArray(v)) { v.slice(0, 10).forEach((x) => walk(x, depth + 1)); return; }
+          for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+            if (/(?:id|token|redemption|order|code)$/i.test(k) && (typeof val === 'string' || typeof val === 'number')) { const x = String(val); if (x.length >= 2) { burstIds.add(x); ids.push(x); } }
+            if (val && typeof val === 'object') walk(val, depth + 1);
+          }
+        };
+        walk(j);
+      }
+      ids.forEach((x) => burstIds.add(x));
+      const state = findBusinessState(bodyOf(s));
+      stateSigs.add(sha256Safe(JSON.stringify(state) + '|' + ids.sort().join(',')));
+    }
+    if (burstIds.size < 2 && stateSigs.size < 2 && new Set(successes.map((x) => bodyOf(x).trim())).size < 2) continue;
     const times = group.map((t) => Date.parse(t.ts || '') || 0).filter((x) => x > 0);
-    const spread = times.length >= 2 ? Math.max(...times) - Math.min(...times) : 0;
-    if (successes.length >= 2 && (distinctBodies > 1 || distinctState > 1 || new Set(ids).size > 1) && (hasState || distinctBodies > 1) && spread <= 5000) {
-      return { passed: true, detail: `race-condition proof: ${successes.length}/${group.length} concurrent ${key} requests succeeded with distinct state/bodies (${distinctBodies} distinct bodies, ${new Set(ids).size || distinctState} distinct state identifiers, burst spread ${spread}ms)` };
+    if (times.length < 2) continue;
+    const minTs = Math.min(...times); const maxTs = Math.max(...times);
+    if (maxTs - minTs > 5000) continue;
+    const groupIdxs = group.map((t) => sorted.indexOf(t));
+    const minIdx = Math.min(...groupIdxs); const maxIdx = Math.max(...groupIdxs);
+    // Find before/after read-back endpoints: same URL requested at least twice, once before and once after the burst.
+    const readbackGroups = new Map<string, { t: HttpTraffic; idx: number }[]>();
+    sorted.forEach((t, idx) => {
+      if ((t.method ?? 'GET').toUpperCase() !== 'GET' && (t.method ?? 'HEAD').toUpperCase() !== 'HEAD') return;
+      if (group.includes(t)) return;
+      if (endpointKey(t) === endpointKey(group[0]!)) return;
+      const k = `${(t.method ?? 'GET').toUpperCase()} ${requestObjectKey(t)}`;
+      const arr = readbackGroups.get(k) ?? []; arr.push({ t, idx }); readbackGroups.set(k, arr);
+    });
+    for (const [rbKey, rbItems] of readbackGroups) {
+      if (rbItems.length < 2) continue;
+      const beforeItem = rbItems.filter((x) => x.idx < minIdx).sort((a, b) => b.idx - a.idx)[0];
+      const afterItem = rbItems.filter((x) => x.idx > maxIdx).sort((a, b) => a.idx - b.idx)[0];
+      const before = beforeItem?.t; const after = afterItem?.t;
+      if (!before || !after || !is2xx(before) || !is2xx(after)) continue;
+      if (afterItem!.idx <= beforeItem!.idx) continue;
+      const beforeBody = bodyOf(before); const afterBody = bodyOf(after);
+      if (beforeBody.trim() === afterBody.trim()) continue;
+      const beforeIds = new Set(extractRecordIdsFromBody(beforeBody));
+      const afterIds = new Set(extractRecordIdsFromBody(afterBody));
+      const newBurstIdsInAfter = [...burstIds].filter((id) => afterBody.includes(id) && !beforeBody.includes(id));
+      const numericBefore = extractStateNumbers(beforeBody).reduce((max, n) => Math.max(max, n), 0);
+      const numericAfter = extractStateNumbers(afterBody).reduce((max, n) => Math.max(max, n), 0);
+      const numericDelta = numericAfter - numericBefore;
+      const idsBefore = beforeIds.size; const idsAfter = afterIds.size;
+      const multiple = newBurstIdsInAfter.length >= 2 || numericDelta >= 2 || (idsAfter - idsBefore >= 2) || (afterIds.size >= 2 && beforeIds.size === 0 && [...burstIds].filter((id) => afterBody.includes(id)).length >= 2);
+      if (!multiple) continue;
+      return {
+        passed: true,
+        detail: `race-condition proof: ${successes.length} concurrent ${key} requests succeeded with distinct response state/identifiers while before/after read-back ${rbKey} changed from ${beforeBody.slice(0, 70)} to ${afterBody.slice(0, 100)} proving persisted multiple-success invariant violation (${newBurstIdsInAfter.length} burst id(s) persisted, numeric delta ${numericDelta})`,
+      };
     }
   }
-  return { passed: false, detail: 'fresh concurrent request set does not show multiple successful distinct state transitions beyond a single-use invariant' };
+  return { passed: false, detail: 'fresh concurrent traffic does not show distinct successful state transitions persisted in before/after read-back evidence (response-level differences or transient 2xx bursts without state read-back are rejected)' };
 }
+
+function sha256Safe(input: string): string { return crypto.createHash('sha256').update(input).digest('hex').slice(0, 16); }
 
 function analyzeCsrf(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
-  if (traffic.length < 2) return { passed: false, detail: 'CSRF verification requires a fresh state-changing request and follow-up persisted read-back (at least 2 requests)' };
-  const mutating = traffic.filter((t) => ['POST', 'PUT', 'PATCH', 'DELETE'].includes((t.method ?? '').toUpperCase()) && is2xx(t));
-  for (const m of mutating) {
-    if (hasAntiCsrfProtection(m)) continue; // valid anti-CSRF token present; not proven bypass
-    const origin = headerVal(m.requestHeaders, 'origin');
-    const referer = headerVal(m.requestHeaders, 'referer');
+  if (traffic.length < 3) return { passed: false, detail: 'CSRF proof requires a pre-mutation baseline read, a cross-site state-changing request, and an independent persisted read-back (at least 3 requests)' };
+  const sorted = traffic.slice().sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+  for (const m of sorted) {
+    const method = (m.method ?? '').toUpperCase();
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) || !is2xx(m)) continue;
+    if (hasAntiCsrfProtection(m)) continue;
     const targetOrigin = originOfUrl(m.url);
-    if (origin && targetOrigin && origin.toLowerCase() === targetOrigin) continue; // same-origin request is not evidence of cross-site CSRF
+    const origin = headerVal(m.requestHeaders, 'origin').trim();
+    const fetchSite = headerVal(m.requestHeaders, 'sec-fetch-site').toLowerCase();
+    // Require explicit cross-site context; missing Origin with a body echo is not CSRF proof.
+    const crossSiteOrigin = Boolean(origin) && (origin.toLowerCase() === 'null' || origin.toLowerCase() !== targetOrigin);
+    if (!crossSiteOrigin && !(fetchSite === 'cross-site' && origin && origin.toLowerCase() === 'null')) continue;
+    if (!targetOrigin) continue;
+    // CSRF depends on ambient browser credentials (cookies). Bearer-only requests are not ambient CSRF.
+    if (!hasAmbientCookie(m)) continue;
     const markerValue = (() => {
       const j = safeJson(String(m.requestBody ?? ''));
-      if (j && typeof j === 'object') { const flat = flattenJsonKeys(j); const val = Object.values(flat).find((v) => typeof v === 'string' && v.length >= 6); return typeof val === 'string' ? val : ''; }
-      const body = String(m.requestBody ?? '');
-      const val = body.match(/[A-Za-z0-9_@.-]{6,}/)?.[0]; return val ?? '';
+      if (j && typeof j === 'object') {
+        const vals = Object.values(flattenJsonKeys(j)).filter((v): v is string => typeof v === 'string' && v.length >= 6 && v.length <= 200);
+        return vals[0] ?? '';
+      }
+      const raw = String(m.requestBody ?? '');
+      const form = raw.match(/(?:^|&)[^=&]+=([^&]{6,200})/);
+      if (form) { try { return decodeURIComponent(form[1]!); } catch { return form[1]!; } }
+      return raw.match(/[A-Za-z0-9_@.-]{6,}/)?.[0] ?? '';
     })();
     if (!markerValue) continue;
-    const idxM = traffic.indexOf(m);
-    const readback = traffic.slice(idxM + 1).find((t) => ['GET', 'HEAD'].includes((t.method ?? '').toUpperCase()) && bodyOf(t).includes(markerValue));
-    const responseEcho = bodyOf(m).includes(markerValue) && /"?(?:created|updated|saved|success|changed)"?\s*:\s*true/i.test(bodyOf(m));
-    if (readback || responseEcho) {
-      return { passed: true, detail: `CSRF proof: fresh ${m.method} state-changing request had no anti-CSRF token and ${origin ? `cross-origin Origin ${origin}` : 'no same-origin restriction'}, succeeded (HTTP ${statusOf(m)}) and persisted submitted state marker ${markerValue.slice(0, 24)}${readback ? ` in follow-up ${readback.method} read-back` : ' in response state'}` };
-    }
+    const mIdx = sorted.indexOf(m);
+    const mIdentity = identityKeysDetailed(m).key;
+    const mTs = Date.parse(m.ts || '') || 0;
+    const samePathReads = sorted.filter((t) => t.id !== m.id && ['GET', 'HEAD'].includes((t.method ?? '').toUpperCase()) && is2xx(t) && originOfUrl(t.url) === targetOrigin && (() => { try { return new URL(t.url).pathname === new URL(m.url).pathname; } catch { return false; } })());
+    if (!samePathReads.some((t) => tIdx(sorted, t) < mIdx && identityKeysDetailed(t).key === mIdentity && !bodyOf(t).includes(markerValue))) continue;
+    const readback = samePathReads.find((t) => tIdx(sorted, t) > mIdx && identityKeysDetailed(t).key === mIdentity && bodyOf(t).includes(markerValue));
+    if (!readback) continue;
+    const baseline = samePathReads.find((t) => tIdx(sorted, t) < mIdx && identityKeysDetailed(t).key === mIdentity && !bodyOf(t).includes(markerValue));
+    if (!baseline) continue;
+    return {
+      passed: true,
+      detail: `CSRF proof: fresh ${method} state-changing request with ambient cookie credentials and cross-site Origin ${origin} (target ${targetOrigin}), no anti-CSRF token, succeeded (HTTP ${statusOf(m)}) and submitted state marker ${markerValue.slice(0, 24)} was absent in pre-mutation ${baseline.method} baseline read and present in independent post-mutation read-back ${readback.method} ${new URL(readback.url).pathname}`,
+    };
   }
-  return { passed: false, detail: 'fresh evidence lacks a cross-site/state-changing request without CSRF protection plus persisted state change read-back' };
+  return { passed: false, detail: 'fresh evidence lacks a genuine cross-site Origin with ambient cookie credentials and no anti-CSRF token, a clean pre-mutation baseline read, and an independent persisted read-back containing the submitted state marker (missing Origin, same-origin, response-echo-only and token-protected requests are rejected)' };
 }
 
-function analyzeOpenRedirect(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
+function tIdx(arr: HttpTraffic[], t: HttpTraffic): number { return arr.findIndex((x) => x.id === t.id); }
+
+function externalUrlsInRequest(t: HttpTraffic): string[] {
+  const out = new Set<string>();
+  const targetHost = (() => { try { return new URL(t.url).hostname.toLowerCase(); } catch { return ''; } })();
+  const add = (raw: string) => {
+    const v = String(raw ?? '').trim();
+    if (!/^https?:\/\/[^\s]+$/i.test(v)) return;
+    try { const u = new URL(v); if (u.hostname.toLowerCase() !== targetHost) out.add(v); } catch { /* ignore */ }
+  };
+  try { for (const v of new URL(t.url).searchParams.values()) add(v); } catch { /* ignore */ }
+  const body = String(t.requestBody ?? '');
+  if (body) {
+    try {
+      const j = JSON.parse(body);
+      const walk = (v: unknown) => { if (typeof v === 'string') add(v); else if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v === 'object') Object.values(v as Record<string, unknown>).forEach(walk); };
+      walk(j);
+    } catch { for (const m of body.matchAll(/https?:\/\/[^\s"'&<>]+/gi)) add(m[0]); }
+  }
+  for (const m of decodeUrl(reqText(t)).matchAll(/https?:\/\/[^\s"'&<>]+/gi)) add(m[0].replace(/[),.;]+$/, ''));
+  return [...out];
+}
+
+function analyzeOpenRedirect(traffic: HttpTraffic[], artifactTexts: string[] = []): { passed: boolean; detail: string } {
   if (traffic.length < 2) return { passed: false, detail: 'open-redirect verification requires paired fresh control and attack requests' };
-  const externalUrlRe = /https?:\/\/([a-z0-9.-]+\.[a-z]{2,}|[a-z0-9-]+\.[a-z]{2,})(?:[:/]|$)/i;
   for (const t of traffic) {
-    const rt = reqText(t);
-    const m = rt.match(externalUrlRe); if (!m) continue;
-    const redirectHost = m[1]!.toLowerCase();
-    const targetHost = hostOfUrl(t.url).split(':')[0]!;
-    if (redirectHost === targetHost) continue;
+    const external = externalUrlsInRequest(t)[0];
+    if (!external) continue;
+    let externalHost = ''; try { externalHost = new URL(external).hostname.toLowerCase(); } catch { continue; }
+    const status = statusOf(t);
+    if (![301, 302, 303, 307, 308].includes(status)) continue;
     const loc = headerVal(t.responseHeaders, 'location');
-    const body = bodyOf(t);
-    const locExternal = loc && externalUrlRe.test(loc) && new URL(loc).hostname.toLowerCase().includes(redirectHost);
-    const metaOrJs = /(?:location\s*=|location\.href|http-equiv=["']refresh)/i.test(body) && body.includes(m[0]);
-    if (locExternal || metaOrJs) {
-      const controls = traffic.filter((c) => !externalUrlRe.test(reqText(c)));
-      if (!controls.length) return { passed: false, detail: 'external redirect observed but no fresh control request without external URL was captured' };
-      return { passed: true, detail: `open redirect proof: fresh attack request redirected to external host ${redirectHost} (${locExternal ? `Location: ${loc.slice(0, 100)}` : 'meta/JS redirect'}), while ${controls.length} fresh control request(s) did not` };
+    if (!loc) continue;
+    let locUrl: URL; try { locUrl = new URL(loc, t.url); } catch { continue; }
+    if (locUrl.hostname.toLowerCase() !== externalHost) continue;
+    const controls = traffic.filter((c) => {
+      if (c.id === t.id || endpointKey(c) !== endpointKey(t)) return false;
+      const cReq = decodeUrl(reqText(c));
+      const cLoc = headerVal(c.responseHeaders, 'location');
+      let cLocHost = ''; try { if (cLoc) cLocHost = new URL(cLoc, c.url).hostname.toLowerCase(); } catch { /* ignore */ }
+      const cHasExternal = externalUrlsInRequest(c).some((u) => { try { return new URL(u).hostname.toLowerCase() === externalHost; } catch { return false; } });
+      return !cHasExternal && cLocHost !== externalHost;
+    });
+    if (!controls.length) continue;
+    return { passed: true, detail: `open redirect proof: fresh attack request ${t.method} ${new URL(t.url).pathname} with attacker URL host ${externalHost} received HTTP ${status} Location header to ${locUrl.href.slice(0, 120)}, while ${controls.length} fresh control request(s) on the same endpoint did not redirect externally` };
+  }
+  // Optional verified browser navigation artifact tied to an external URL supplied in a fresh request.
+  for (const t of traffic) {
+    const external = externalUrlsInRequest(t)[0];
+    if (!external) continue;
+    let externalHost = ''; try { externalHost = new URL(external).hostname.toLowerCase(); } catch { continue; }
+    for (const text of artifactTexts) {
+      if (!text.includes(externalHost)) continue;
+      if (!/"?navigated"?\s*[:=]\s*true|browser[^\n]{0,80}(?:final[_ ]?url|navigated)/i.test(text)) continue;
+      if (new RegExp(`(?:final[_ ]?url|url)[^a-z0-9]{1,6}[^\\s"']*${externalHost.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i').test(text)) return { passed: true, detail: `open redirect proof via verified browser navigation artifact: fresh request supplied external host ${externalHost} and browser navigation artifact records final URL on that host` };
     }
   }
-  return { passed: false, detail: 'fresh responses do not show an external redirect to the request-provided untrusted host with a clean control' };
+  return { passed: false, detail: 'fresh responses do not show a real 3xx Location redirect (or verified browser navigation artifact) to a request-provided external host with a clean same-endpoint control; meta/JS body text alone is rejected' };
 }
 
 function analyzeCors(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
+  let sawAttackOrigin = false;
   for (const t of traffic) {
-    const origin = headerVal(t.requestHeaders, 'origin');
+    const origin = headerVal(t.requestHeaders, 'origin').trim();
     if (!origin) continue;
     const targetOrigin = originOfUrl(t.url);
     if (targetOrigin && origin.toLowerCase() === targetOrigin) continue;
-    const acao = headerVal(t.responseHeaders, 'access-control-allow-origin');
-    const acac = headerVal(t.responseHeaders, 'access-control-allow-credentials').toLowerCase();
-    if ((acao === origin && acac === 'true') || (acao === '*' && acac === 'true')) {
-      const info = sensitiveBodyInfo(bodyOf(t));
-      const authHeader = Boolean(headerVal(t.requestHeaders, 'cookie') || headerVal(t.requestHeaders, 'authorization'));
-      if (is2xx(t) && (info.strong || info.keys.length > 0) && authHeader) return { passed: true, detail: `CORS proof: ${origin} reflected in Access-Control-Allow-Origin with credentials=true and 2xx authenticated sensitive response` };
-      if (is2xx(t) && info.strong) return { passed: true, detail: `CORS proof: ${origin} reflected with credentials=true and 2xx response containing sensitive fields (${info.keys.slice(0, 4).join(', ')})` };
-    }
+    sawAttackOrigin = true;
+    const acao = headerVal(t.responseHeaders, 'access-control-allow-origin').trim();
+    const acac = headerVal(t.responseHeaders, 'access-control-allow-credentials').trim().toLowerCase();
+    // Browser CORS forbids ACAO:* with credentials; require exact origin reflection + credentials true.
+    if (acao !== origin || acac !== 'true') continue;
+    if (!is2xx(t)) continue;
+    const hasCredentials = Boolean(headerVal(t.requestHeaders, 'cookie').trim() || headerVal(t.requestHeaders, 'authorization').trim() || headerVal(t.requestHeaders, 'x-api-key').trim());
+    if (!hasCredentials) continue;
+    const info = sensitiveBodyInfo(bodyOf(t));
+    const concrete = concreteSensitiveValues(bodyOf(t));
+    if (!info.strong || !concrete.length) continue;
+    const controls = traffic.filter((c) => {
+      if (c.id === t.id || endpointKey(c) !== endpointKey(t)) return false;
+      const co = headerVal(c.requestHeaders, 'origin').trim();
+      if (co && co.toLowerCase() !== targetOrigin && co !== origin) return false; // control with another untrusted origin is not a trusted control
+      if (co && co.toLowerCase() === targetOrigin) return true;
+      if (!co) return true;
+      return false;
+    });
+    if (!controls.some((c) => {
+      const ca = headerVal(c.responseHeaders, 'access-control-allow-origin').trim();
+      const cc = headerVal(c.responseHeaders, 'access-control-allow-credentials').trim().toLowerCase();
+      return !(ca === origin && cc === 'true');
+    })) continue;
+    return { passed: true, detail: `CORS proof: exact untrusted Origin ${origin} reflected in Access-Control-Allow-Origin with credentials=true on an authenticated 2xx response containing concrete sensitive values (${concrete.slice(0, 3).map((v) => v.key).join(', ')}), while a trusted/no-Origin baseline control did not reflect the untrusted origin` };
   }
-  return { passed: false, detail: 'fresh response does not reflect the untrusted Origin with credentials and sensitive 2xx data' };
+  return { passed: false, detail: sawAttackOrigin
+    ? 'fresh CORS evidence lacks exact untrusted-origin reflection (ACAO must equal Origin, never wildcard) with credentials=true, authenticated request credentials, concrete sensitive response values and a clean baseline control'
+    : 'fresh evidence has no untrusted Origin request paired with a clean control' };
 }
 
 function analyzeHostHeader(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
@@ -661,75 +1456,174 @@ function analyzeHostHeader(traffic: HttpTraffic[]): { passed: boolean; detail: s
   return { passed: false, detail: 'fresh evidence lacks a paired control/attack showing injected host header reflection not present in control' };
 }
 
+function isSharedCacheable(headers: Record<string, string> | undefined, poisonedHeader?: string): { cacheable: boolean; reason: string } {
+  const cc = headerVal(headers, 'cache-control').toLowerCase();
+  if (/\bno-store\b|\bprivate\b/.test(cc)) return { cacheable: false, reason: `cache-control prevents shared caching (${cc || 'private/no-store'})` };
+  const vary = headerVal(headers, 'vary').toLowerCase();
+  if (poisonedHeader && vary.split(',').map((x) => x.trim()).includes(poisonedHeader.toLowerCase())) return { cacheable: false, reason: `Vary keys on ${poisonedHeader}` };
+  const shared = /\bpublic\b|\bs-maxage\b|\bmax-age\b/.test(cc) || Boolean(headerVal(headers, 'x-cache') || headerVal(headers, 'cf-cache-status') || Number(headerVal(headers, 'age') || 0) > 0);
+  return { cacheable: shared, reason: `cache-control="${cc || 'absent'}", vary="${vary || 'absent'}", x-cache="${headerVal(headers, 'x-cache')}", age="${headerVal(headers, 'age')}"` };
+}
+function replayLooksCacheHit(t: HttpTraffic): boolean {
+  const x = `${headerVal(t.responseHeaders, 'x-cache')} ${headerVal(t.responseHeaders, 'cf-cache-status')}`.toLowerCase();
+  return /hit|stale|updating/.test(x) || Number(headerVal(t.responseHeaders, 'age') || 0) > 0;
+}
+
 function analyzeCachePoisoning(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
-  if (traffic.length < 2) return { passed: false, detail: 'cache-poisoning verification requires paired baseline and poisoned-header fresh traffic' };
+  if (traffic.length < 3) return { passed: false, detail: 'cache-poisoning proof requires clean baseline, poisoned cacheable response, and replay without the poison header (at least 3 requests)' };
+  const sorted = traffic.slice().sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
   const attackHeaders = ['x-forwarded-host', 'x-forwarded-scheme', 'x-original-url', 'x-rewrite-url'];
-  for (const attack of traffic) {
+  for (const attack of sorted) {
     if (statusOf(attack) !== 200) continue;
-    for (const ctrl of traffic) {
-      if (ctrl.id === attack.id || statusOf(ctrl) !== 200) continue;
-      for (const h of attackHeaders) {
-        const av = headerVal(attack.requestHeaders, h);
-        const cv = headerVal(ctrl.requestHeaders, h);
-        if (!av || av === cv) continue;
-        const token = av.replace(/^https?:\/\//i, '').split(/[;,/]/)[0]!.replace(/^\/+/, '');
-        if (!token || token.length < 4) continue;
-        const inAttack = bodyOf(attack).includes(token) || headerVal(attack.responseHeaders, 'location').includes(token);
-        const inControl = bodyOf(ctrl).includes(token) || headerVal(ctrl.responseHeaders, 'location').includes(token);
-        if (inAttack && !inControl) return { passed: true, detail: `cache-poisoning proof: unkeyed header ${h} token (${token.slice(0, 60)}) reflected in fresh 200 attack response and absent from fresh baseline response` };
-      }
+    for (const h of attackHeaders) {
+      const av = headerVal(attack.requestHeaders, h);
+      if (!av) continue;
+      const token = av.replace(/^https?:\/\//i, '').split(/[;,/\s]/).filter(Boolean)[0] ?? '';
+      if (token.length < 4) continue;
+      const attackBody = bodyOf(attack);
+      const inAttack = attackBody.includes(token) || headerVal(attack.responseHeaders, 'location').includes(token);
+      if (!inAttack) continue;
+      const cache = isSharedCacheable(attack.responseHeaders, h);
+      if (!cache.cacheable) continue;
+      const attackIdx = sorted.indexOf(attack);
+      const cleanControls = sorted.filter((c) => c.id !== attack.id && endpointKey(c) === endpointKey(attack) && statusOf(c) === 200 && !bodyOf(c).includes(token) && !attackHeaders.some((hh) => headerVal(c.requestHeaders, hh).includes(token)));
+      if (!cleanControls.length) continue;
+      const replay = sorted.slice(attackIdx + 1).find((r) => {
+        if (r.id === attack.id || statusOf(r) !== 200) return false;
+        if ((r.method ?? 'GET').toUpperCase() !== (attack.method ?? 'GET').toUpperCase()) return false;
+        // Same cache key URL, without the poison header value.
+        if (!sameUrlIgnoringQueryOrder(r.url, attack.url)) return false;
+        if (headerVal(r.requestHeaders, h).includes(token)) return false;
+        return bodyOf(r).includes(token) || headerVal(r.responseHeaders, 'location').includes(token);
+      });
+      if (!replay) continue;
+      const replayHit = replayLooksCacheHit(replay);
+      const revengeCache = isSharedCacheable(replay.responseHeaders, h);
+      if (!replayHit && !(cache.cacheable && revengeCache.cacheable && bodyOf(replay).trim() === attackBody.trim())) continue;
+      const sameBody = bodyOf(replay).trim() === attackBody.trim();
+      if (!sameBody && !bodyOf(replay).includes(token)) continue;
+      return { passed: true, detail: `cache-poisoning proof: unkeyed header ${h} token ${token.slice(0, 40)} reflected in cacheable 200 attack response (${cache.reason}); a non-poisoned replay after the attack returned the cached marker (${replayHit ? 'cache HIT/age signal' : 'same public-cacheable body'}) without the poison header, while clean baseline was uncontaminated` };
     }
   }
-  return { passed: false, detail: 'fresh evidence lacks a paired baseline/attack showing an unkeyed header reflected in a 200 response' };
+  return { passed: false, detail: 'fresh evidence lacks cacheability, clean baseline, and a post-attack replay without the poison header returning the stored poisoned content with cache-hit/shared-cache proof' };
 }
 
 function analyzeCacheDeception(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
+  if (traffic.length < 2) return { passed: false, detail: 'cache-deception proof requires a static-extension cacheable HTML response containing concrete sensitive values plus a control comparison' };
   for (const t of traffic) {
     if (statusOf(t) !== 200) continue;
-    const path = (() => { try { return new URL(t.url).pathname; } catch { return t.url; } })();
+    let path = ''; try { path = new URL(t.url).pathname; } catch { path = t.url; }
     if (!/\.(?:css|js|png|jpg|jpeg|gif|svg|ico|map|woff2?|txt|pdf)$/i.test(path)) continue;
     const ct = contentType(t);
     if (!ct.includes('text/html')) continue;
     const info = sensitiveBodyInfo(bodyOf(t));
-    const cache = `${headerVal(t.responseHeaders, 'cache-control')} ${headerVal(t.responseHeaders, 'x-cache')} ${headerVal(t.responseHeaders, 'cf-cache-status')} ${headerVal(t.responseHeaders, 'age')}`.toLowerCase();
-    if ((info.strong || info.keys.length > 0) && /(?:public|max-age|s-maxage|hit|miss|age)/.test(cache)) return { passed: true, detail: `cache-deception proof: static-extension path ${path} returned cacheable HTML containing sensitive data fields` };
+    const concrete = concreteSensitiveValues(bodyOf(t));
+    if (!info.strong || !concrete.length) continue;
+    const cache = isSharedCacheable(t.responseHeaders);
+    if (!cache.cacheable) continue;
+    const controls = traffic.filter((c) => c.id !== t.id && endpointKey(c) === endpointKey(t).replace(/\.(?:css|js|png|jpg|jpeg|gif|svg|ico|map|woff2?|txt|pdf)$/i, '')) ;
+    const controlFs = traffic.filter((c) => c.id !== t.id && originOfUrl(c.url) === originOfUrl(t.url));
+    if (!controls.length && !controlFs.length) continue;
+    return { passed: true, detail: `cache-deception proof: static-extension path ${path} returned cacheable HTML (${cache.reason}) containing concrete sensitive values (${concrete.slice(0, 3).map((v) => v.key).join(', ')}) with a distinct control context` };
   }
-  return { passed: false, detail: 'fresh evidence lacks cacheable HTML with sensitive content served from a static-extension path' };
+  return { passed: false, detail: 'fresh evidence lacks cacheable HTML with concrete sensitive data served from a static-extension path plus control comparison' };
+}
+
+function findJsonScalarProperty(value: unknown, target: string, path = ''): string[] {
+  const out: string[] = [];
+  if (Array.isArray(value)) return out; // array membership alone is not parameter selection proof
+  if (value && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const p = path ? `${path}.${k}` : k;
+      if (typeof v === 'string' || typeof v === 'number') { if (String(v) === target) out.push(p); }
+      else if (v && typeof v === 'object') out.push(...findJsonScalarProperty(v, target, p));
+    }
+  }
+  return out;
 }
 
 function analyzeHpp(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
   if (traffic.length < 2) return { passed: false, detail: 'HPP verification requires single-value control and duplicate-parameter attack traffic' };
-  const dup = traffic.find((t) => { try { const u = new URL(t.url); const counts = new Map<string, number>(); for (const k of u.searchParams.keys()) counts.set(k, (counts.get(k) ?? 0) + 1); return [...counts.values()].some((n) => n > 1); } catch { return false; } });
+  const dup = traffic.find((t) => {
+    try {
+      const u = new URL(t.url); const counts = new Map<string, number>();
+      for (const k of u.searchParams.keys()) counts.set(k, (counts.get(k) ?? 0) + 1);
+      return [...counts.values()].some((n) => n > 1);
+    } catch { return false; }
+  });
   if (!dup) return { passed: false, detail: 'no fresh request with duplicate parameters found' };
-  const single = traffic.find((t) => t.id !== dup.id && (() => { try { const u = new URL(t.url); return [...u.searchParams.keys()].every((k, _, a) => a.indexOf(k) === a.lastIndexOf(k)); } catch { return false; } })());
-  if (!single) return { passed: false, detail: 'no single-parameter control request found for HPP comparison' };
-  if (bodyOf(single) === bodyOf(dup) && statusOf(single) === statusOf(dup)) return { passed: false, detail: 'duplicate-parameter response is identical to single-parameter control' };
-  const vals = [...new URL(dup.url).searchParams.values()];
-  if (!vals.some((v) => v.length >= 2 && (bodyOf(dup).includes(v) || bodyOf(single) !== bodyOf(dup)))) return { passed: false, detail: 'HPP response difference is not tied to the supplied parameter values' };
-  return { passed: true, detail: `HPP proof: duplicate parameter request response differs from single-parameter control (HTTP ${statusOf(single)} vs ${statusOf(dup)}) and reflects parameter handling` };
+  let dupParam = ''; let dupValues: string[] = [];
+  try {
+    const u = new URL(dup.url);
+    for (const k of new Set(u.searchParams.keys())) { const vals = u.searchParams.getAll(k); if (vals.length > 1) { dupParam = k; dupValues = vals; break; } }
+  } catch { /* ignore */ }
+  if (!dupParam || dupValues.length < 2) return { passed: false, detail: 'duplicate parameter values could not be parsed' };
+  const first = dupValues[0]!; const second = dupValues[dupValues.length - 1]!;
+  if (first === second) return { passed: false, detail: 'duplicate parameter values are identical (no pollution differential)' };
+  const single = traffic.find((t) => {
+    if (t.id === dup.id) return false;
+    try {
+      const u = new URL(t.url);
+      return u.searchParams.getAll(dupParam).length === 1 && u.searchParams.get(dupParam) === first && endpointKey(t) === endpointKey(dup);
+    } catch { return false; }
+  });
+  if (!single) return { passed: false, detail: 'no same-endpoint single-parameter control request with the first value found for HPP comparison' };
+  if (statusOf(single) !== statusOf(dup) && !is2xx(dup)) return { passed: false, detail: 'duplicate-parameter response did not succeed while control differed' };
+  if (bodyOf(single) === bodyOf(dup)) return { passed: false, detail: 'duplicate-parameter response is identical to single-parameter control' };
+  const dupJson = safeJson(bodyOf(dup));
+  const singleJson = safeJson(bodyOf(single));
+  if (dupJson && singleJson) {
+    const selectedPaths = findJsonScalarProperty(dupJson, second);
+    if (selectedPaths.length) {
+      const controlUsesFirst = findJsonScalarProperty(singleJson, first).length > 0;
+      const controlUsesSecond = findJsonScalarProperty(singleJson, second).length > 0;
+      if (controlUsesFirst && !controlUsesSecond && selectedPaths.length > 0) {
+        return { passed: true, detail: `HPP proof: duplicate "${dupParam}" values changed the effective scalar parameter from first value to second value at JSON field(s) ${selectedPaths.slice(0, 3).join(', ')}, while single-value control used only the first value` };
+      }
+    }
+  }
+  return { passed: false, detail: 'duplicate-parameter handling merely concatenated/reflected values or differed without proving the second value became the effective structured parameter; HPP proof requires a scalar value selection differential versus the single-value control' };
 }
 
 function analyzePrototypePollution(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
   if (traffic.length < 2) return { passed: false, detail: 'prototype-pollution verification requires paired baseline and attack traffic' };
-  const attack = traffic.find((t) => /__proto__|constructor(?:\[|\.)prototype|prototype\[/i.test(reqText(t)));
+  const protoRe = /__proto__|constructor(?:\[|\.)prototype|prototype\[/i;
+  const attack = traffic.find((t) => protoRe.test(reqText(t)));
   if (!attack) return { passed: false, detail: 'no fresh request contains a prototype-pollution-shaped key' };
-  const baseline = traffic.find((t) => t.id !== attack.id && !/__proto__|constructor(?:\[|\.)prototype|prototype\[/i.test(reqText(t)));
-  if (!baseline) return { passed: false, detail: 'no fresh clean baseline request found' };
-  const changed = bodyOf(attack) !== bodyOf(baseline) || statusOf(attack) !== statusOf(baseline);
-  const pollutedMarker = /"(?:polluted|prototype|__proto__)"\s*:\s*(?:true|\{)|constructor\.prototype|xss/i.test(bodyOf(attack)) || statusOf(attack) >= 500 && statusOf(baseline) < 500;
-  if (changed && pollutedMarker) return { passed: true, detail: 'prototype-pollution proof: prototype-shaped input changed response/status relative to baseline with pollution/error signature' };
-  return { passed: false, detail: 'prototype-shaped input did not produce an observable pollution/response effect versus baseline' };
+  const baseline = traffic.find((t) => t.id !== attack.id && !protoRe.test(reqText(t)) && endpointKey(t) === endpointKey(attack));
+  if (!baseline) return { passed: false, detail: 'no fresh same-endpoint clean baseline request found' };
+  if (bodyOf(attack) === bodyOf(baseline) && statusOf(attack) === statusOf(baseline)) return { passed: false, detail: 'prototype-shaped input did not change the application response versus baseline' };
+  const reqDecoded = decodeUrl(reqText(attack));
+  const canaryMatch = reqDecoded.match(/(?:__proto__|prototype|constructor)(?:\[|\.)([A-Za-z][A-Za-z0-9_]{2,})/) ?? reqDecoded.match(/driftpp[a-z0-9]{4,}/i);
+  const canary = canaryMatch ? (canaryMatch[1] ?? canaryMatch[0]) : '';
+  const body = bodyOf(attack);
+  const json = safeJson(body);
+  let observable = false; let detail = '';
+  if (json && typeof json === 'object' && canary) {
+    if (findJsonScalarProperty(json, '1').length && Object.keys(flattenJsonKeys(json)).some((k) => k.toLowerCase().includes(canary.toLowerCase()))) { observable = true; detail = `canary property ${canary}=1 observed in response JSON`; }
+    if (!observable) {
+      const flat = flattenJsonKeys(json);
+      for (const [k, v] of Object.entries(flat)) {
+        if (k.toLowerCase().includes(canary.toLowerCase()) && v !== undefined && v !== null && String(v) !== '' && String(v) !== '0' && String(v) !== 'false') { observable = true; detail = `polluted property ${k}=${String(v).slice(0, 40)} observed in attack JSON`; break; }
+      }
+    }
+    if (!observable && /"?(?:polluted|prototype[_-]?polluted|__proto__)"?\s*:\s*(?:true|\{)/i.test(body) && (body.includes(canary) || !canary)) { observable = true; detail = 'explicit pollution state marker (polluted=true/prototype object) observed in attack response JSON'; }
+  }
+  if (observable && !bodyOf(baseline).includes(canary) && !/"?(?:polluted|prototype[_-]?polluted)"?\s*:\s*true/i.test(bodyOf(baseline))) {
+    return { passed: true, detail: `prototype-pollution proof: prototype-shaped input produced an observable application-state effect versus clean baseline (${detail})` };
+  }
+  return { passed: false, detail: 'prototype-shaped request changed response/status without observable prototype/application-state pollution effect (generic status/500 changes or plain reflection rejected)' };
 }
 
-function analyzeInjectionGeneric(category: string, traffic: HttpTraffic[]): { passed: boolean; detail: string } {
+function analyzeInjectionGeneric(category: string, traffic: HttpTraffic[], artifactTexts: string[] = []): { passed: boolean; detail: string } {
   if (traffic.length < 2) return { passed: false, detail: `${category} verification requires paired baseline and attack traffic` };
   const reqOf = (t: HttpTraffic) => reqText(t);
   const isAttack = (t: HttpTraffic) => {
     const r = reqOf(t);
-    if (category === 'ssti') return /\{\{|\$\{|<%=|#\{|%\{(?!})/.test(r);
+    if (category === 'ssti') return /\{\{|\$\{|<%=|#\{|%\{/.test(r);
     if (category === 'command_injection') return /(?:;|\||`|\$\(|&&|%0a)\s*(?:echo|id|whoami|ping|sleep|drift)/i.test(r);
     if (category === 'path_traversal' || category === 'lfi') return /\.\.\/|\.\.\\|%2e%2e|%252e|etc\/passwd|win\.ini|\/etc\/passwd/i.test(r);
-    if (category === 'xxe') return /<!DOCTYPE|<!ENTITY|SYSTEM\s+["']file:/i.test(r);
+    if (category === 'xxe') return /<!DOCTYPE|<!ENTITY|SYSTEM\s+["'](?:file:|http:|https:)/i.test(r);
     return false;
   };
   const attacks = traffic.filter(isAttack); const controls = traffic.filter((t) => !isAttack(t));
@@ -750,8 +1644,7 @@ function analyzeInjectionGeneric(category: string, traffic: HttpTraffic[]): { pa
     for (const rawReq of attacks.map(reqOf)) {
       for (const m of rawReq.matchAll(/((?:drift)?cmd[a-f0-9]{8,})/gi)) {
         const marker = m[1]!;
-        const split = rawReq.includes(marker);
-        if (!split && bodies.includes(marker) && !controlBodies.includes(marker)) return { passed: true, detail: `fresh command output marker ${marker} appeared in attack response but was only present quote-split in request (proves execution, not reflection)` };
+        if (!rawReq.includes(marker) && bodies.includes(marker) && !controlBodies.includes(marker)) return { passed: true, detail: `fresh command output marker ${marker} appeared in attack response but was only present quote-split in request (proves execution, not reflection)` };
       }
       const cleaned = rawReq.replace(/['"]/g, '');
       for (const m of cleaned.matchAll(/((?:drift)?cmd[a-f0-9]{8,})/gi)) if (!rawReq.includes(m[1]!) && bodies.includes(m[1]!) && !controlBodies.includes(m[1]!)) return { passed: true, detail: `fresh command output marker ${m[1]} reconstructed from quote-split request and observed in attack response` };
@@ -764,27 +1657,38 @@ function analyzeInjectionGeneric(category: string, traffic: HttpTraffic[]): { pa
     return { passed: false, detail: 'fresh attack response lacks a sensitive local file signature absent from baseline control' };
   }
   if (category === 'xxe') {
-    const sig = bodies.match(/root:x:0:0:|\[fonts\]|<!ENTITY|XXE_MARKER|driftxxe/i)?.[0];
-    if (sig && !controlBodies.includes(sig)) return { passed: true, detail: `fresh attack response contains XXE entity/file signature (${sig}) absent from control` };
-    return { passed: false, detail: 'fresh attack response lacks an XXE entity/file signature absent from control' };
+    // Only a sensitive local-file/entity expansion outcome counts; reflected <!ENTITY declarations and generic words are not proof.
+    for (const a of attacks) {
+      const body = bodyOf(a);
+      const sig = body.match(/root:x:0:0:root:[^\n]{0,80}|daemon:x:1:1:[^\n]{0,80}|\[fonts\]|\[extensions\]/i)?.[0];
+      if (sig && !controls.some((c) => bodyOf(c).includes(sig))) return { passed: true, detail: `fresh XXE attack response contains sensitive local file signature (${sig.slice(0, 50)}) absent from control; reflected entity declarations are ignored` };
+    }
+    for (const text of artifactTexts) {
+      if (/"interactions"\s*:\s*\[[^\]]+\]|callback\s+received/i.test(text) && /xxe|entity|oast|callback/i.test(text)) return { passed: true, detail: 'fresh artifact contains structured XXE external-entity callback interaction receipt' };
+    }
+    return { passed: false, detail: 'fresh attack response lacks sensitive local file/entity expansion outcome absent from control; reflected <!ENTITY text and generic markers are rejected' };
   }
   return { passed: false, detail: `no deterministic analyzer for ${category}` };
 }
 
 function analyzeInfoDisclosure(traffic: HttpTraffic[]): { passed: boolean; detail: string } {
   if (!traffic.length) return { passed: false, detail: 'no fresh traffic for sensitive disclosure verification' };
-  const strongSecretRe = /(?:api[_-]?key|secret|password|private key|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY|bearer\s+[a-z0-9._-]{16,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|eyJ[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,})/i;
-  const sensitiveFileRe = /root:x:0:0:|DB_PASSWORD|DATABASE_URL|STRIPE_SECRET|AWS_SECRET/i;
   for (const t of traffic) {
     if (!is2xx(t)) continue;
     const body = bodyOf(t);
-    const match = body.match(strongSecretRe)?.[0] ?? body.match(sensitiveFileRe)?.[0];
-    if (match) {
-      const controlHas = traffic.some((c) => c.id !== t.id && bodyOf(c).includes(match));
-      if (!controlHas) return { passed: true, detail: `fresh 2xx response exposes sensitive secret/credential data (${match.slice(0, 24)}…) with no identical value in control evidence` };
+    const secrets = extractDisclosureSecrets(body);
+    const fileSig = body.match(/root:x:0:0:root:[^\n]{0,80}|daemon:x:1:1:[^\n]{0,80}/i)?.[0] ?? '';
+    if (fileSig) {
+      const controlHas = traffic.some((c) => c.id !== t.id && bodyOf(c).includes(fileSig));
+      if (!controlHas) return { passed: true, detail: `fresh 2xx response exposes sensitive system file content (${fileSig.slice(0, 50)}) with no identical value in control evidence` };
+    }
+    for (const sec of secrets) {
+      const controlHas = traffic.some((c) => c.id !== t.id && (bodyOf(c).includes(sec.value) || (sec.value.length > 12 && bodyOf(c).includes(sec.value.slice(0, 12)))));
+      if (controlHas) continue;
+      return { passed: true, detail: `fresh 2xx response exposes a credential-shaped value (${sec.kind}, key ${sec.key}, value prefix ${sec.value.slice(0, 8)}…) with no identical value in control evidence` };
     }
   }
-  return { passed: false, detail: 'fresh evidence does not expose verifiable sensitive secret/credential data' };
+  return { passed: false, detail: 'fresh evidence does not expose a verified credential-shaped secret/private key/sensitive file signature; sensitive-looking key names or placeholder words are rejected' };
 }
 
 /**
@@ -798,47 +1702,106 @@ export function analyzeVulnerabilityEvidence(input: { category: string; traffic:
   if (cat === 'xss') return analyzeXss(traffic, artifacts);
   if (cat === 'sqli' || cat === 'nosqli') return analyzeSqliNoSqli(cat, traffic);
   if (cat === 'ssrf') return analyzeSsrf(traffic, artifacts);
-  if (['idor', 'bola', 'bfla', 'authz', 'tenant_isolation', 'privilege_escalation', 'auth', 'session', 'oauth', 'jwt', 'graphql_authz', 'api'].includes(cat)) return analyzeAuthz(cat, traffic);
+  if (['idor', 'bola', 'bfla', 'authz', 'tenant_isolation', 'privilege_escalation', 'auth'].includes(cat)) return analyzeAuthz(cat, traffic);
+  if (cat === 'jwt') return analyzeJwt(traffic);
+  if (cat === 'oauth') return analyzeOAuth(traffic);
+  if (cat === 'session') return analyzeSession(traffic);
+  if (cat === 'graphql_authz') return analyzeGraphql(traffic);
+  if (cat === 'api') return analyzeApi(traffic);
   if (cat === 'mass_assignment') return analyzeMassAssignment(traffic);
   if (cat === 'business_logic') return analyzeBusinessLogic(traffic);
   if (cat === 'race_condition' || cat === 'race') return analyzeRace(traffic);
   if (cat === 'csrf') return analyzeCsrf(traffic);
-  if (cat === 'open_redirect') return analyzeOpenRedirect(traffic);
+  if (cat === 'open_redirect') return analyzeOpenRedirect(traffic, artifacts);
   if (cat === 'cors') return analyzeCors(traffic);
   if (cat === 'host_header') return analyzeHostHeader(traffic);
   if (cat === 'cache_poisoning') return analyzeCachePoisoning(traffic);
   if (cat === 'cache_deception') return analyzeCacheDeception(traffic);
   if (cat === 'hpp') return analyzeHpp(traffic);
   if (cat === 'prototype_pollution') return analyzePrototypePollution(traffic);
-  if (['ssti', 'command_injection', 'path_traversal', 'lfi', 'xxe'].includes(cat)) return analyzeInjectionGeneric(cat, traffic);
+  if (['ssti', 'command_injection', 'path_traversal', 'lfi', 'xxe'].includes(cat)) return analyzeInjectionGeneric(cat, traffic, artifacts);
   if (cat === 'info_disclosure') return analyzeInfoDisclosure(traffic);
   if (cat === 'file_upload') {
     const uploads = traffic.filter((t) => ['POST', 'PUT'].includes((t.method ?? '').toUpperCase()) && /multipart\/form-data|filename=/i.test(`${headerVal(t.requestHeaders, 'content-type')} ${t.requestBody ?? ''}`));
     if (!uploads.length) return { passed: false, detail: 'no fresh file upload request found' };
+    if (traffic.length < 3) return { passed: false, detail: 'file-upload verification requires baseline upload control, accepted attack upload and fresh retrieval response' };
     for (const upload of uploads) {
+      if (!is2xx(upload)) continue;
       const body = String(upload.requestBody ?? '');
-      const acceptedDangerous = is2xx(upload) && /\.(?:html?|svg|php|jsp|aspx?|exe|js)\b/i.test(body);
-      if (!acceptedDangerous) continue;
-      const marker = body.match(/(driftfile[a-z0-9]{6,})/i)?.[1] ?? body.match(/filename="([^"]+)"/i)?.[1]?.split('.')[0] ?? '';
-      const readback = marker ? traffic.find((t) => t.id !== upload.id && is2xx(t) && bodyOf(t).includes(marker)) : undefined;
-      if (readback) return { passed: true, detail: `file-upload proof: uploaded executable/active content accepted by server and retrievable marker observed in fresh read-back` };
+      const filename = body.match(/filename="([^"]+)"/i)?.[1] ?? '';
+      const activeExtension = /\.(?:html?|svg|php|jsp|aspx?|exe|js)\b/i.test(filename || body);
+      const marker = body.match(/(driftfile[a-z0-9]{3,})/i)?.[1] ?? body.match(/__driftUpload_[a-z0-9]+/i)?.[0] ?? '';
+      if (!activeExtension || !marker) continue;
+      const uploadTs = Date.parse(upload.ts || '') || 0;
+      const reads = traffic.filter((t) => t.id !== upload.id && ['GET', 'HEAD'].includes((t.method ?? '').toUpperCase()) && is2xx(t) && (Date.parse(t.ts || '') || 0) >= uploadTs && bodyOf(t).includes(marker));
+      const controlTraffic = traffic.filter((t) => t.id !== upload.id && !reads.includes(t));
+      if (!controlTraffic.length) continue;
+      if (controlTraffic.some((c) => bodyOf(c).includes(marker))) continue;
+      for (const readback of reads) {
+        const ct = contentType(readback);
+        const disp = headerVal(readback.responseHeaders, 'content-disposition').toLowerCase();
+        const rb = bodyOf(readback);
+        const activeType = /text\/html|image\/svg\+xml|application\/xhtml\+xml|application\/javascript|text\/javascript/.test(ct);
+        const activeMarkup = /<script\b|<svg\b|\son(?:load|error)\s*=|javascript:/i.test(rb);
+        if (!activeType || !activeMarkup || /attachment/.test(disp)) continue;
+        const ownsUploaded = filename && rb.includes(filename) || rb.includes(marker);
+        if (!ownsUploaded) continue;
+        return { passed: true, detail: `file-upload proof: executable/active file ${filename || marker} was accepted (HTTP ${statusOf(upload)}), a fresh retrieval response served it inline with active content-type "${ct}" containing raw active markup/marker ${marker}, and control traffic did not contain the uploaded marker` };
+      }
     }
-    return { passed: false, detail: 'file upload lacks accepted active/executable file plus retrievable read-back evidence' };
+    return { passed: false, detail: 'file upload lacks accepted active/executable file with evidence of inline active content-type/markup served on retrieval and a clean baseline control (upload+retrieval alone is insufficient)' };
   }
   if (cat === 'file_download') {
-    const sensitiveRe = /root:x:0:0:|DB_PASSWORD|DATABASE_URL|STRIPE_SECRET|AWS_SECRET|api[_-]?key|private key|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY|password\s*[:=]|secret\s*[:=]|bearer\s+[a-z0-9._-]{16,}/i;
-    const attack = traffic.find((t) => is2xx(t) && sensitiveRe.test(bodyOf(t)));
-    if (!attack) return { passed: false, detail: 'no fresh 2xx file/download response with sensitive file/secret content found' };
-    const marker = bodyOf(attack).match(sensitiveRe)?.[0] ?? '';
-    const controlDenied = traffic.some((t) => t.id !== attack.id && (statusOf(t) === 401 || statusOf(t) === 403 || (is2xx(t) && !bodyOf(t).includes(marker))));
-    if (controlDenied) return { passed: true, detail: `file-download proof: fresh 2xx response exposed sensitive file/secret content (${marker.slice(0, 24)}…) while a control context was denied or lacked the marker` };
-    return { passed: false, detail: 'file download lacks a denied/control context comparison' };
+    if (traffic.length < 2) return { passed: false, detail: 'file-download verification requires an attack response and a denied/non-sensitive control context' };
+    const isSensitiveBody = (b: string): string => {
+      const fileSig = b.match(/root:x:0:0:root:[^\n]{0,80}|daemon:x:1:1:[^\n]{0,80}/i)?.[0];
+      if (fileSig) return fileSig;
+      const sec = extractDisclosureSecrets(b)[0];
+      if (sec) return sec.value;
+      if (/\b(?:DB_PASSWORD|DATABASE_URL|STRIPE_SECRET|AWS_SECRET)\s*[:=]\s*[^\s"']{8,}/i.test(b)) return b.match(/\b(?:DB_PASSWORD|DATABASE_URL|STRIPE_SECRET|AWS_SECRET)\s*[:=]\s*[^\s"']{8,}/i)![0];
+      return '';
+    };
+    for (const attack of traffic) {
+      if (!is2xx(attack)) continue;
+      const marker = isSensitiveBody(bodyOf(attack));
+      if (!marker) continue;
+      const controls = traffic.filter((c) => c.id !== attack.id && (!is2xx(c) || !bodyOf(c).includes(marker)) && (endpointKey(c) === endpointKey(attack) || originOfUrl(c.url) === originOfUrl(attack.url)));
+      if (!controls.length) continue;
+      return { passed: true, detail: `file-download proof: fresh 2xx response exposed concrete sensitive file/secret content (${marker.slice(0, 40)}) while an independent control context was denied or lacked the marker (HTTP ${statusOf(controls[0]!)})` };
+    }
+    return { passed: false, detail: 'file download lacks a 2xx response with concrete sensitive file/secret content plus a denied/control context without the marker' };
   }
   if (cat === 'websocket' || cat === 'websocket_authz') {
-    const upgrade = traffic.find((t) => statusOf(t) === 101 || /upgrade/i.test(headerVal(t.requestHeaders, 'connection')) || /upgrade/i.test(headerVal(t.requestHeaders, 'upgrade')));
-    if (!upgrade) return { passed: false, detail: 'no fresh WebSocket upgrade handshake evidence found' };
-    if (statusOf(upgrade) === 101 && traffic.some((t) => t.id !== upgrade.id && statusOf(t) === 403 || statusOf(t) === 401)) return { passed: true, detail: 'WebSocket handshake accepted (101) for attack context while another fresh context was denied (401/403)' };
-    return { passed: false, detail: 'WebSocket authorization requires accepted 101 handshake versus denied unauthorized context' };
+    const upgradeHeader = (t: HttpTraffic) => Boolean(/websocket/i.test(headerVal(t.requestHeaders, 'upgrade')) && /upgrade/i.test(headerVal(t.requestHeaders, 'connection')));
+    const upgrades = traffic.filter((t) => statusOf(t) === 101 && upgradeHeader(t));
+    if (!upgrades.length) return { passed: false, detail: 'no fresh WebSocket upgrade handshake evidence (HTTP 101 with Upgrade: websocket) found' };
+    for (const u of upgrades) {
+      const uEp = endpointKey(u);
+      const uId = identityKeysDetailed(u);
+      const uOrigin = headerVal(u.requestHeaders, 'origin').trim();
+      const targetOrigin = originOfUrl(u.url);
+      const denied = traffic.filter((d) => d.id !== u.id && d.status && [401, 403].includes(statusOf(d)) && endpointKey(d) === uEp && (d.method ?? 'GET').toUpperCase() === 'GET');
+      if (!denied.length) continue;
+      // Bind control to endpoint + origin/session context; reject unrelated 401/403 elsewhere.
+      const sameOriginOrSessionDenied = denied.find((d) => {
+        const dOrigin = headerVal(d.requestHeaders, 'origin').trim();
+        const dId = identityKeysDetailed(d);
+        const originMatches = !uOrigin || !dOrigin || dOrigin.toLowerCase() === uOrigin.toLowerCase() || dOrigin.toLowerCase() === targetOrigin.toLowerCase();
+        const sessionMatches = dId.key === uId.key || (identityContextOf(u).anonymous && identityContextOf(d).anonymous);
+        return originMatches && sessionMatches;
+      });
+      if (!sameOriginOrSessionDenied) continue;
+      const crossOrigin = Boolean(uOrigin) && uOrigin.toLowerCase() !== targetOrigin;
+      if (crossOrigin) {
+        const baseline = traffic.find((b) => b.id !== u.id && statusOf(b) === 101 && upgradeHeader(b) && endpointKey(b) === uEp && headerVal(b.requestHeaders, 'origin').trim().toLowerCase() === targetOrigin && identityKeysDetailed(b).key === uId.key);
+        if (!baseline) continue;
+        return { passed: true, detail: `WebSocket CSWSH proof: cross-origin handshake from ${uOrigin} with the same authenticated session fingerprint as legitimate-origin baseline succeeded HTTP 101 on ${uEp}, while a same-endpoint bound control context was denied (HTTP ${statusOf(sameOriginOrSessionDenied)})` };
+      }
+      if (identityContextOf(u).anonymous) {
+        return { passed: true, detail: `WebSocket upgrade authz proof: unauthenticated HTTP 101 upgrade on ${uEp} (Origin ${uOrigin || 'absent'}) while same-endpoint same-origin control request was denied HTTP ${statusOf(sameOriginOrSessionDenied)}` };
+      }
+    }
+    return { passed: false, detail: 'WebSocket evidence lacks a denied control bound to the same endpoint/origin/session or a legitimate-origin baseline with the same session proving cross-origin/unauth handshake authorization impact' };
   }
   return { passed: false, detail: `no class-specific deterministic evidence analyzer for category "${cat || 'unknown'}"; refusing to confirm based on generic traffic/reasoning` };
 }
@@ -1016,18 +1979,141 @@ export function validateImpactEvidenceDeterministically(params: {
     const okSession = Boolean(params.sessionId && params.assessmentSessionId === params.sessionId);
     add('impact_session_ownership', 'Impact evidence session matches the recorded verification session for the assessment', okSession, okSession ? 'assessment and evidence session IDs match' : `assessment verification session ${params.assessmentSessionId} != evidence session ${params.sessionId ?? 'missing'}`);
   }
-  const meaningfulImpactBody = (t: HttpTraffic): boolean => {
+  const impactType = String(params.escalationType ?? '');
+  const impactCategory = String(params.findingCategory ?? '').toLowerCase();
+  const concreteStateOf = (t: HttpTraffic): Record<string, unknown> => {
+    if (!is2xx(t)) return {};
+    const state = findBusinessState(bodyOf(t));
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(state)) {
+      const leaf = (k.split('.').pop() ?? k).toLowerCase();
+      if (/^(?:status)$/.test(leaf)) continue;
+      if (typeof v === 'boolean' && v === true) out[k] = v;
+      else if (typeof v === 'number' && /charged|discount|price|total|amount|balance|credits?|refund|quantity/.test(leaf)) out[k] = v;
+      else if (/role|plan|tier|approved|paid|status|state|redeemed|discountapplied/.test(leaf) && /admin|approved|paid|completed|active|unlimited|redeemed|true/i.test(String(v))) out[k] = v;
+    }
+    return out;
+  };
+  const meaningfulImpactTraffic = (t: HttpTraffic): boolean => {
     if (!is2xx(t)) return false;
     const body = bodyOf(t);
     const info = sensitiveBodyInfo(body);
-    if (info.strong || info.hasAdmin) return true;
-    const state = findBusinessState(body);
-    const keys = Object.keys(state);
-    if (keys.some((k) => !/^status$/i.test(k.split('.').pop() ?? ''))) return true;
-    return /"(?:status|role|plan|tier)"\s*:\s*"(?:admin|approved|paid|completed|active|unlimited)"/i.test(body) || /"(?:charged|balance|discount|amount|total|credits?|approved|redeemed|refund|quantity|coupon|paid|success)"\s*:\s*(?:true|[1-9]|0\.)/i.test(body);
+    if (concreteSensitiveValues(body).length > 0) return true;
+    if (Object.keys(concreteStateOf(t)).length > 0) return true;
+    if (extractDisclosureSecrets(body).length > 0) return true;
+    return false;
   };
-  const observable = freshTraffic.some(meaningfulImpactBody) || (params.artifacts.some((a) => a && a.hashOk && a.role === 'impact_escalation' && a.sessionId === params.sessionId && a.text.trim().length > 0));
-  add('impact_evidence_substance', 'Fresh impact evidence contains observable sensitive/state data or verified artifact content', observable, observable ? 'observable impact data/state verified in fresh evidence' : 'fresh impact evidence lacks observable sensitive/state data or artifact content');
+  const artifactConcrete = (a: ArtifactInspection): boolean => {
+    if (!a || !a.hashOk || !a.hasContent) return false;
+    const text = String(a.text ?? '');
+    if (text.trim().length < 8) return false;
+    const json = safeJson(text);
+    if (json && typeof json === 'object') {
+      const vals = extractSensitiveValues(JSON.stringify(json));
+      if (vals.length > 0) return true;
+      const flat = flattenJsonKeys(json);
+      for (const [k, v] of Object.entries(flat)) {
+        if (/(?:secret|token|password|file_content|response_body|output|result|callback|interaction|final_url)/i.test(k)) {
+          if (typeof v === 'string' && (isCredentialShapedValue(v) || /root:x:0:0:|\[fonts\]|https?:\/\//i.test(v) || v.length >= 16)) return true;
+          if (v && typeof v === 'object' && Object.keys(v as Record<string, unknown>).length > 0) return true;
+        }
+      }
+      if (Array.isArray((json as any).interactions) && (json as any).interactions.length > 0) return true;
+    }
+    const discl = extractDisclosureSecrets(text);
+    if (discl.length > 0) return true;
+    if (/root:x:0:0:root:[^\n]{0,80}|daemon:x:1:1:[^\n]{0,80}|\[fonts\]|\[extensions\]/i.test(text)) return true;
+    if (/"interactions"\s*:\s*\[[^\]]+\]|callback\s+received|interaction\s+recorded/i.test(text) && /callback|oast|token|id["']?\s*:/i.test(text)) return true;
+    if (/\bexecuted_command\b\s*[:=]/i.test(text) && /output/i.test(text)) return true;
+    return false;
+  };
+  const concreteArtifacts = freshArtifacts.filter(artifactConcrete);
+  const substance = freshTraffic.some(meaningfulImpactTraffic) || concreteArtifacts.length > 0;
+  add('impact_evidence_substance', 'Fresh impact evidence contains concrete sensitive values, changed business state, structured interaction/execution proof or verified concrete artifact content (key presence and arbitrary text rejected)', substance, substance ? 'concrete observable impact data/state verified in fresh evidence' : 'fresh impact evidence lacks concrete sensitive/state data or verifiable artifact proof (sensitive-looking key presence or arbitrary artifact text is not substance)');
+
+  // Escalation-type-specific contract: concrete evidence/read-back/control appropriate to the escalation class.
+  const successfulImpact = freshTraffic.filter((t) => is2xx(t));
+  const concreteIdentityBoundary = (): boolean => {
+    for (const attack of successfulImpact) {
+      const aInfo = sensitiveBodyInfo(bodyOf(attack));
+      const aConcrete = concreteSensitiveValues(bodyOf(attack));
+      const aState = concreteStateOf(attack);
+      if (!aConcrete.length && !Object.keys(aState).length && !(aInfo.hasAdmin && /admin|role/i.test(bodyOf(attack)))) continue;
+      const aId = identityKeysDetailed(attack);
+      // Owner marker or concrete victim data must be exposed.
+      const aOwners = responseOwnersOf(bodyOf(attack));
+      const attackerOwnsData = aOwners.length > 0 && aOwners.every((o) => markMatchesAnyRequester(o.value, aId.markers));
+      if (attackerOwnsData) continue; // own-profile/own-tenant data is not cross-boundary escalation
+      for (const control of freshTraffic) {
+        if (control.id === attack.id) continue;
+        if (endpointKey(control) !== endpointKey(attack) && !sameServiceHost(control.url, attack.url)) continue;
+        const cId = identityKeysDetailed(control);
+        if (cId.key === aId.key) continue;
+        const cConcrete = is2xx(control) ? concreteSensitiveValues(bodyOf(control)) : [];
+        const controlDenied = !is2xx(control) || cConcrete.length === 0;
+        const ownerBaselineControl = aOwners.length > 0 && aOwners.some((o) => responseContainsValue(bodyOf(control), o.value) && markMatchesAnyRequester(o.value, cId.markers)) && aOwners.some((o) => responseContainsValue(bodyOf(attack), o.value) && !markMatchesAnyRequester(o.value, aId.markers));
+        if (!controlDenied && !ownerBaselineControl) continue;
+        if (aConcrete.length > 0 && (controlDenied || ownerBaselineControl)) return true;
+        if (Object.keys(aState).length > 0 && controlDenied) return true;
+      }
+    }
+    // Artifact-only structured identity proof is not sufficient without paired traffic control.
+    return false;
+  };
+  const stateChangeReadback = (): boolean => {
+    const sortedFresh = freshTraffic.slice().sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+    for (let i = 0; i < sortedFresh.length; i++) {
+      const attack = sortedFresh[i]!;
+      if (!is2xx(attack)) continue;
+      const method = (attack.method ?? 'GET').toUpperCase();
+      if (method === 'GET' || method === 'HEAD') {
+        // GET-based business state impact requires an explicit concrete invariant violation value.
+        const state = concreteStateOf(attack);
+        const body = bodyOf(attack);
+        if (Object.keys(state).length && (/"(?:charged)"\s*:\s*0\b/i.test(body) || /"(?:discountapplied|approved|redeemed|paid)"\s*:\s*true/i.test(body) || /"(?:role)"\s*:\s*"admin"/i.test(body))) return true;
+        continue;
+      }
+      const attackState = concreteStateOf(attack);
+      const readback = sortedFresh.slice(i + 1).find((r) => ['GET', 'HEAD'].includes((r.method ?? '').toUpperCase()) && is2xx(r) && (sameServiceHost(r.url, attack.url) || endpointKey(r) === endpointKey(attack)) && (Date.parse(r.ts || '') || 0) >= (Date.parse(attack.ts || '') || 0));
+      if (!readback) continue;
+      const rbState = concreteStateOf(readback);
+      const rbBody = bodyOf(readback);
+      if (Object.keys(rbState).length && JSON.stringify(rbState) !== JSON.stringify(attackState)) return true;
+      if (Object.keys(attackState).length && /"(?:charged)"\s*:\s*0\b/i.test(JSON.stringify(attackState)) && rbBody.trim().length > 0) return true;
+      if (/"(?:discountapplied|approved|redeemed|paid)"\s*:\s*true/i.test(rbBody) || /"(?:role)"\s*:\s*"admin"/i.test(rbBody)) return true;
+    }
+    return false;
+  };
+  const dataExecutionConcrete = (): boolean => {
+    for (const t of successfulImpact) {
+      const body = bodyOf(t);
+      if (extractDisclosureSecrets(body).length > 0) return true;
+      if (/root:x:0:0:root:[^\n]{0,80}|daemon:x:1:1:[^\n]{0,80}|\[fonts\]|\[extensions\]/i.test(body)) return true;
+      if (/(?:drift)?cmd[a-f0-9]{8,}/i.test(body) && !reqText(t).includes(body.match(/(?:drift)?cmd[a-f0-9]{8,}/i)?.[0] ?? '\u0000')) return true;
+    }
+    return concreteArtifacts.some((a) => /root:x:0:0:|BEGIN .*PRIVATE KEY|\b(?:cmd|executed_command|command_output|interactions)\b/i.test(a.text));
+  };
+  let typeSpecific = true; let typeDetail = 'no escalation type-specific contract supplied';
+  if (impactType === 'cross_user_tenant_or_privilege' || impactType === 'account_boundary' || impactType === 'privileged_workflow_or_admin_action' || impactType === 'cross_tenant_or_workflow_chain' || impactType === 'graphql_or_schema_boundary') {
+    const ok = concreteIdentityBoundary();
+    typeSpecific = ok; typeDetail = ok ? 'paired distinct-identity traffic demonstrates concrete cross-boundary sensitive/privileged access beyond the original context' : 'requires paired fresh traffic from distinct identities/control contexts on the same service showing concrete cross-boundary sensitive/privileged data (single weak row rejected)';
+  } else if (impactType === 'economic_or_state_abuse') {
+    const ok = stateChangeReadback();
+    typeSpecific = ok; typeDetail = ok ? 'persisted business-state change/invariant violation observed with read-back or concrete state evidence' : 'requires concrete state-changing request plus persisted read-back or explicit invariant-violation business state (approved/paid/redeemed/role=admin/charged=0)';
+  } else if (impactType === 'data_or_code_execution') {
+    const ok = dataExecutionConcrete();
+    typeSpecific = ok; typeDetail = ok ? 'concrete secret/file content or command-execution output observed in fresh evidence' : 'requires concrete sensitive secret/file signature or command output tied to the attack request (generic text/keys rejected)';
+  } else if (impactType === 'internal_network_service_access') {
+    const ok = freshTraffic.some((t) => is2xx(t) && (extractDisclosureSecrets(bodyOf(t)).length > 0 || /(?:drift-ssrf-callback|FETCHED\s+200\s+drift-ssrf-callback|metadata|internal)/i.test(bodyOf(t)) && !reqText(t).includes('drift-ssrf-callback'))) || concreteArtifacts.some((a) => /"interactions"\s*:\s*\[[^\]]+\]|callback\s+received/i.test(a.text));
+    typeSpecific = ok; typeDetail = ok ? 'concrete internal fetch response or structured callback interaction receipt observed' : 'requires concrete internal response data or structured callback/interaction receipt (arbitrary artifact text rejected)';
+  } else if (impactType === 'session_or_action_compromise' || impactType === 'token_or_oauth_material_access') {
+    const ok = successfulImpact.some((t) => { const body = bodyOf(t); const vals = extractSensitiveValues(body); return vals.some((v) => v.kind === 'secret') || (vals.some((v) => v.kind === 'privileged') && /"(?:session|token|email|account|admin|action|performed)"\s*:/i.test(body)); }) || concreteArtifacts.some((a) => extractDisclosureSecrets(a.text).length > 0 || /"session_token"|"access_token"|"executed_action"/i.test(a.text));
+    typeSpecific = ok; typeDetail = ok ? 'concrete session/OAuth credential or privileged victim action outcome observed' : 'requires concrete session/OAuth secret value or privileged victim action state (role/admin alone or arbitrary artifact text rejected)';
+  } else if (impactType === 'trust_boundary_or_cache_impact') {
+    const ok = successfulImpact.some((t) => meaningfulImpactTraffic(t)) || concreteArtifacts.some((a) => /final_url|interactions|callback|token/i.test(a.text) && artifactConcrete(a));
+    typeSpecific = ok; typeDetail = ok ? 'concrete trust-boundary/cache/redirect/token impact evidence observed' : 'requires concrete sensitive/state data or structured cache/redirect/token artifact tied to the impacted service';
+  }
+  add('impact_type_specific_evidence', 'Fresh impact evidence satisfies the escalation-type-specific concrete evidence/read-back/control contract', typeSpecific, typeDetail);
   if (params.findingEndpoint !== undefined) {
     const endpoint = String(params.findingEndpoint || '');
     const relevant = freshTraffic.some((t) => sameServiceHost(t.url, endpoint) || normalizedStepPath(t.url) === normalizedStepPath(endpoint) || normalizedStepPath(t.url).startsWith(normalizedStepPath(endpoint) + '/')) ||

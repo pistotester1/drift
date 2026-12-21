@@ -273,20 +273,27 @@ test('0.1.2 demonstrated-only impact upgrade: rejects inapplicable type, session
       seq++;
       const session = opts.sessionId ?? `imp-session-${seq}`;
       const assessment = t.platform.impact.create({ taskId: task.id, projectId: project.id, findingId, escalationType: opts.type ?? 'cross_user_tenant_or_privilege', hypothesis: 'Cross-user/tenant escalation hypothesis' });
+      const attackBody = opts.body ?? '{"tenant":"tenant-b","owner":"victim","email":"victim@example.test","secret":"victim-token-1234","role":"admin","balance":9999}';
+      const ownerBody = opts.body !== undefined ? opts.body : '{"tenant":"tenant-a","owner":"victim","email":"victim@example.test","secret":"owner-token-1234","role":"user","balance":10}';
       const tr = t.platform.traffic.add({
         taskId: task.id, role: (opts.role ?? 'impact_escalation') as string, method: 'GET', url: opts.url ?? 'http://app.example.test/api/users/2',
-        requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'application/json' },
-        responseBody: opts.body ?? '{"tenant":"tenant-b","email":"victim@example.test","secret":"sensitive-token","role":"admin","balance":9999}',
+        requestHeaders: { 'x-drift-identity-label': 'attacker' }, requestBody: null, status: 200, responseHeaders: { 'content-type': 'application/json' },
+        responseBody: attackBody,
         responseTruncated: false, durationMs: 5, error: null, agentName: 'impact_escalation', sessionId: opts.trafficSession ?? session, runId: null, toolName: 'drift_http',
+      });
+      const ownerTr = t.platform.traffic.add({
+        taskId: task.id, role: (opts.role ?? 'impact_escalation') as string, method: 'GET', url: opts.url ?? 'http://app.example.test/api/users/2',
+        requestHeaders: { 'x-drift-identity-label': 'victim' }, requestBody: null, status: 200, responseHeaders: { 'content-type': 'application/json' },
+        responseBody: ownerBody, responseTruncated: false, durationMs: 5, error: null, agentName: 'impact_escalation', sessionId: opts.trafficSession ?? session, runId: null, toolName: 'drift_http',
       });
       const demo = t.platform.impact.update(assessment.id, {
         status: 'demonstrated', reasoning: opts.reasoning ?? 'Fresh controlled testing with authorized identities demonstrated cross-tenant sensitive record access beyond the original finding.',
         demonstratedImpact: opts.impact ?? 'Fresh evidence demonstrated unauthorized cross-tenant access to another tenant sensitive account records beyond the single object.',
         additionalSeverity: (opts.severity === undefined ? 'high' : opts.severity) as any,
-        evidence: { traffic_ids: [tr.id], ...(opts.evidenceSessionId === null ? {} : { sessionId: opts.evidenceSessionId ?? session }) },
+        evidence: { traffic_ids: [ownerTr.id, tr.id], ...(opts.evidenceSessionId === null ? {} : { sessionId: opts.evidenceSessionId ?? session }) },
         verificationSessionId: opts.verificationSessionId === null ? null : (opts.verificationSessionId ?? session),
       })!;
-      return { assessment, traffic: tr, demo };
+      return { assessment, traffic: tr, ownerTraffic: ownerTr, demo };
     };
     // 1) Inapplicable escalation type for BOLA.
     const wrongType = makeDemo({ type: 'economic_or_state_abuse' });

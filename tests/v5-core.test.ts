@@ -117,7 +117,16 @@ test('v5 planner: persistent goals/hypotheses/intents, dedupe + closed-hypothesi
     const early = await tool(t, task.id, 'assessment', tok, 'drift_finish', { summary: 'Finished early without acknowledging open high-value work.', coverage: ['baseline review'], unresolved: [] });
     assert.equal(early.ok, false, 'finish gate must block when actionable high-value frontier remains');
     assert.match(early.text, /frontier|hypothesis|exploration/i);
-    const acknowledged = await tool(t, task.id, 'assessment', tok, 'drift_finish', { summary: 'Finished with explicit acknowledgement of untested high-value work.', coverage: ['baseline review'], unresolved: ['Admin authz frontier intentionally deferred to a follow-up task'] });
+    const narrativeOnly = await tool(t, task.id, 'assessment', tok, 'drift_finish', { summary: 'Finished with narrative-only acknowledgement of untested high-value work.', coverage: ['baseline review'], unresolved: ['Admin authz frontier intentionally deferred to a follow-up task'] });
+    assert.equal(narrativeOnly.ok, false, 'narrative-only unresolved entry must not bypass blocker binding');
+    const taskNow = t.platform.tasks.get(task.id)!;
+    const blockers = t.platform.planner.finishBlockers(taskNow);
+    const waivers = [
+      ...t.platform.plans.list(task.id).filter((i) => ['pending', 'in_progress'].includes(i.status)).map((i) => ({ blocker: `plan:${i.id}`, reason: 'Admin authz frontier intentionally deferred to a follow-up task.' })),
+      ...blockers.frontier.map((x) => ({ blocker: `node:${x.node.id}`, reason: 'Admin authz frontier intentionally deferred to a follow-up task.' })),
+      ...blockers.coverageGaps.map((g) => ({ blocker: `coverage:${g.method} ${g.endpoint}`, reason: 'Coverage gap intentionally deferred to a follow-up task.' })),
+    ];
+    const acknowledged = await tool(t, task.id, 'assessment', tok, 'drift_finish', { summary: 'Finished with explicit blocker-bound waivers for untested high-value work.', coverage: ['baseline review'], unresolved: ['Admin authz frontier intentionally deferred to a follow-up task'], waivers });
     assert.equal(acknowledged.ok, true, acknowledged.text);
   } finally { await t.close(); }
 });
@@ -278,9 +287,10 @@ test('v5 advanced chains & impacts: relation graph, ranked multi-step paths, com
     assert.equal(blocked.status, 400);
     assert.equal(t.platform.findings.get(bola)!.severity, 'high', 'not_demonstrated cannot alter severity');
     const demo = bolaImpacts[1]!;
-    const demoTr = t.platform.traffic.add({ taskId: task.id, role: 'impact_escalation', method: 'GET', url: `${lab.url}/api/users/2`, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'application/json' }, responseBody: '{"tenant":"beta","email":"victim@example.test","secret":"s"}', responseTruncated: false, durationMs: 8, error: null, agentName: 'impact_escalation', sessionId: 'is1', runId: null, toolName: 'drift_http' });
+    const demoOwnerTr = t.platform.traffic.add({ taskId: task.id, role: 'impact_escalation', method: 'GET', url: `${lab.url}/api/users/2`, requestHeaders: { 'x-drift-identity-label': 'victim' }, requestBody: null, status: 200, responseHeaders: { 'content-type': 'application/json' }, responseBody: '{"tenant":"beta","owner":"victim","email":"victim@example.test","secret":"victim-secret-value-123"}', responseTruncated: false, durationMs: 8, error: null, agentName: 'impact_escalation', sessionId: 'is1', runId: null, toolName: 'drift_http' });
+    const demoTr = t.platform.traffic.add({ taskId: task.id, role: 'impact_escalation', method: 'GET', url: `${lab.url}/api/users/2`, requestHeaders: { 'x-drift-identity-label': 'attacker' }, requestBody: null, status: 200, responseHeaders: { 'content-type': 'application/json' }, responseBody: '{"tenant":"beta","owner":"victim","email":"victim@example.test","secret":"victim-secret-value-123"}', responseTruncated: false, durationMs: 8, error: null, agentName: 'impact_escalation', sessionId: 'is1', runId: null, toolName: 'drift_http' });
     t.platform.findings.update(bola, { severity: 'medium' });
-    t.platform.impact.update(demo.id, { status: 'demonstrated', reasoning: 'Fresh controlled testing with a dedicated second tenant identity demonstrated cross-tenant sensitive record access beyond the original finding.', demonstratedImpact: 'Fresh evidence demonstrated unauthorized cross-tenant access to sensitive account records for a second tenant.', additionalSeverity: 'high', evidence: { traffic_ids: [demoTr.id], notes: 'fresh impact testing' }, verificationSessionId: 'is1' });
+    t.platform.impact.update(demo.id, { status: 'demonstrated', reasoning: 'Fresh controlled testing with a dedicated second tenant identity demonstrated cross-tenant sensitive record access beyond the original finding.', demonstratedImpact: 'Fresh evidence demonstrated unauthorized cross-tenant access to sensitive account records for a second tenant.', additionalSeverity: 'high', evidence: { traffic_ids: [demoOwnerTr.id, demoTr.id], notes: 'fresh impact testing' }, verificationSessionId: 'is1' });
     const upgraded = await t.api('POST', `/api/impact-assessments/${demo.id}/apply-upgrade`, {});
     assert.equal(upgraded.finding.severity, 'high');
     assert.equal(t.platform.findings.get(bola)!.severity, 'high');

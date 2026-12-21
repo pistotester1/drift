@@ -190,3 +190,14 @@ Limitations: live TokenRouter/LLM validation and Wine/win32 validation were not 
 | Live-model benchmark | Env-key live provider decision/contract harness; executed 8/8 checks on free model (2 calls, latency/tokens/error/free basis recorded; key never stored); explicit small-fixture limitations | `tests/helpers/live-benchmark-0_3.ts`, `docs/BENCHMARK_0_3.*` |
 | Competitor harness | ARTEX/Strix availability probes + optional operator JSON argv commands + bounded/redacted output + explicit null metrics/reportedFindings; ARTEX probe available/no scan, Strix unavailable, 0 scores reported | `tests/helpers/competitor-0_3.ts`, `docs/COMPETITOR_COMPARISON_0_3.md` |
 | Verification | Full suite 128 tests/126 pass/2 skip; Wine final pass (~122.4s); benchmark run ~48s; UI/API/docs updated to 0.3 artifact | `docs/TEST_REPORT.md`, `docs/CHANGELOG.md` |
+
+
+## 10. 0.3.1 milestone additions (Milestone A — evidence integrity and safety)
+
+| Area | Added in 0.3.1 | Evidence |
+| --- | --- | --- |
+| Proof-grade analyzers | Explicit proof contracts for authz/JWT/OAuth/session/GraphQL/API, XSS/CSP parser, info disclosure, CSRF, CORS, cache poisoning/deception, race, HPP, prototype pollution, injection/XXE, open redirect, upload/download, WebSocket, and escalation-specific impact validation | `src/server/services/evidence-analysis.ts`, `docs/EVIDENCE_INTEGRITY_0_3_1.md` |
+| Zero-FP benign fixtures | **84** benign authenticated-response fixtures produce zero confirmations plus positive fixtures across analyzer families | `tests/evidence-integrity-0_3_1.test.ts` |
+| Finish gate integrity | Explicit per-blocker waiver binding via `waivers`/handles for open plan items, frontier nodes and coverage gaps; `drift_planner action=blockers` | `src/server/tools/gateway.ts`, `src/server/services/planner.ts` |
+| Coverage closure | Closed statuses require task-owned evidence traffic IDs or justified waivers; candidate/verified/falsified require evidence | `src/server/tools/gateway.ts`, regression tests |
+| Redaction-safe markers | Non-secret identity/test-case/hash markers let analyzers distinguish contexts without persisting credentials | `src/server/hunting/engine.ts`, redaction tests |

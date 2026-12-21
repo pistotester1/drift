@@ -1,8 +1,21 @@
-# DRIFT Test Report — current pre-1.0 line (0.3.0 Milestone F) with historical records
+# DRIFT Test Report — current pre-1.0 line (0.3.1 Milestone A) with historical records
 
 Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed.
 
-> **Versioning note:** product version is **0.3.0** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema remains **5**. The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+> **Versioning note:** product version is **0.3.1** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema remains **5**. The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+
+## 0.3.1 Milestone A — evidence integrity, proof-grade analyzers and finish/coverage safety
+
+- Typecheck + build: PASS (`npm run typecheck`, `npm test` build).
+- Full Linux suite (`npm test`, final code after version bump): **133 tests · 131 passed · 0 failed · 2 skipped** (~374s; default skips: env-gated Windows/Wine and key-gated `tokenrouter-live`). No assertions weakened or skipped to hide failures.
+- New `tests/evidence-integrity-0_3_1.test.ts` (5 tests):
+  1. **84 benign authenticated-response fixtures** across authz/JWT/OAuth/session/GraphQL/API/XSS-CSP/info disclosure/CSRF/CORS/cache/HPP/prototype/race/injection/redirect/upload/download/WebSocket produce **0 confirmations**.
+  2. CSP parser unit matrix: multiple policies, nonce match/mismatch, SHA-256 hash match, unsafe-eval never allowing inline, strict-dynamic, script-src-elem/attr precedence.
+  3. Positive fixtures pass across every important analyzer family, including 3xx open redirect, browser-navigation artifact, cache replay, WebSocket CSWSH/unauth upgrade and cross-identity exact-object authz.
+  4. Impact validation rejects weak key-only rows and arbitrary artifact text, requires paired distinct-identity traffic for identity escalation, persisted state read-back for economic abuse, and structured callback receipt for internal access.
+  5. Platform integration: finish gate rejects narrative-only or partial waivers, accepts explicit per-blocker waivers and records `finish_waivers` checkpoint; coverage record rejects closed status without evidence/waiver, rejects waiving candidate without evidence, accepts evidence or justified waiver.
+- Updated existing fixtures honestly for stricter contracts: mock verifier/retester now runs owner-baseline + attacker same-object identity requests, CSRF baseline/cross-site/read-back with ambient cookie; impact upgrade/demo fixtures supply owner+attacker traffic or concrete state/interaction evidence; finish-gate tests bind explicit blocker handles; benchmark labs HPP return structured effective-value selection and CORS scenarios carry credential headers.
+- Product version `0.3.1`; database schema remains **5**; historical 0.3.0/v5 artifacts untouched. Hosted GitHub Actions remains unexecuted (token lacks `workflow` scope).
 
 ## 0.3.0 Milestone F — expanded benchmarks, real-app ground truth, live-model benchmark and competitor harness
 

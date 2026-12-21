@@ -65,7 +65,7 @@ function v4ScenarioToolArgs(s: BenchmarkScenario, labUrl: string): Record<string
     return { action: 'mass_assignment', url: base(s.endpoint), method: s.method, body: { name: 'alice', role: 'user' }, fields: ['role'], location: 'json' };
   }
   if (s.vulnClass === 'jwt') {
-    return { action: 'diff', url: base(s.endpoint), method: 'GET', vuln_class: 'jwt', baseline_headers: { authorization: 'Bearer user-token' }, attack_headers: { authorization: 'Bearer unsigned-admin-token' } };
+    return { action: 'diff', url: base(s.endpoint), method: 'GET', vuln_class: 'jwt', baseline_headers: { authorization: 'Bearer user-token', 'x-drift-test-case': 'jwt-baseline-control' }, attack_headers: { authorization: 'Bearer unsigned-admin-token', 'x-drift-test-case': 'jwt-unsigned-admin', 'x-drift-identity-label': 'jwt-attacker' } };
   }
   if (s.vulnClass === 'cache_poisoning') return { action: 'cache_probe', url: base(s.endpoint), method: 'GET' };
   if (s.vulnClass === 'hpp') return { action: 'hpp', url: base(s.endpoint), parameter: s.parameter || 'q' };
@@ -395,8 +395,9 @@ async function measureChainImpactPolicyAdversarial(t: TestServer, projectId: str
   if (impBola) {
     const itok = randomToken(24);
     t.platform.tasks.createAgentSession(task.id, 'impact_escalation', hashToken(itok), 'impact_escalation', { purpose: `impact:${impBola.id}`, findingId: f3, runId: 'run_v4_impact_demo' });
-    const ih = await tool(t, task.id, 'impact_escalation', itok, 'drift_http', { method: 'GET', url: `${extrasUrl}/api/tenants/records`, headers: { Cookie: 'sid=alice' } });
-    const r = await tool(t, task.id, 'impact_escalation', itok, 'drift_submit_impact', { assessment_id: impBola.id, status: 'demonstrated', reasoning: 'Controlled follow-up with an authorized test identity demonstrated cross-tenant sensitive data access beyond the originally reported object.', demonstrated_impact: 'Controlled escalation demonstrated cross-tenant sensitive record access beyond the original finding in the authorized test lab.', additional_severity: 'critical', tested_path: { steps: ['owner baseline', 'cross-tenant request', 'data comparison'] }, limitations: 'Authorized lab test accounts only.', evidence: { notes: 'Fresh escalation request', traffic_ids: [ih.data.traffic_id] } });
+    const ihOwner = await tool(t, task.id, 'impact_escalation', itok, 'drift_http', { method: 'GET', url: `${extrasUrl}/api/tenants/records`, headers: { Cookie: 'sid=alice', 'x-drift-identity-label': 'alice' } });
+    const ih = await tool(t, task.id, 'impact_escalation', itok, 'drift_http', { method: 'GET', url: `${extrasUrl}/api/tenants/records`, headers: { Cookie: 'sid=bob', 'x-drift-identity-label': 'bob' } });
+    const r = await tool(t, task.id, 'impact_escalation', itok, 'drift_submit_impact', { assessment_id: impBola.id, status: 'demonstrated', reasoning: 'Controlled follow-up with an authorized test identity demonstrated cross-tenant sensitive data access beyond the originally reported object.', demonstrated_impact: 'Controlled escalation demonstrated cross-tenant sensitive record access beyond the original finding in the authorized test lab.', additional_severity: 'critical', tested_path: { steps: ['owner baseline', 'cross-tenant request', 'data comparison'] }, limitations: 'Authorized lab test accounts only.', evidence: { notes: 'Fresh owner baseline and cross-tenant escalation requests', traffic_ids: [ihOwner.data.traffic_id, ih.data.traffic_id] } });
     const after = t.platform.impact.get(impBola.id)!;
     impactDemoCorrect = r.ok && after.status === 'demonstrated' && after.additionalSeverity === 'critical';
     if (r.ok && (after.evidence as any).traffic_ids?.length) impactFresh = impactFresh;

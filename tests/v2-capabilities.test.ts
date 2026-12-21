@@ -44,7 +44,7 @@ async function tool(taskId: string, role: string, token: string, name: string, a
 
 test('v2 catalog: identity, tools, specialists, skills and optional external tools are exposed', async () => {
   const cat = await t.api('GET', '/api/catalog');
-  assert.deepEqual(cat.app, { name: 'DRIFT', version: '0.3.0' });
+  assert.deepEqual(cat.app, { name: 'DRIFT', version: '0.3.1' });
   const names = cat.tools.map((x: any) => x.name);
   for (const n of ['drift_delegate', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_http', 'drift_submit_verdict']) assert.ok(names.includes(n), n);
   assert.equal(cat.tools.find((x: any) => x.name === 'drift_delegate').roles.join(','), 'assessment');
@@ -335,7 +335,7 @@ test('v2 evidence integrity, SARIF export, webhooks notifications and system hea
   // System health + audit coverage
   const health = await t.api('GET', '/api/system/health');
   assert.equal(health.ok, health.checks.every((c: any) => c.status !== 'fail'));
-  assert.equal(health.version, '0.3.0');
+  assert.equal(health.version, '0.3.1');
   const dbCheck = health.checks.find((c: any) => c.id === 'database');
   assert.equal(dbCheck.status, 'ok');
   assert.ok(health.checks.find((c: any) => c.id === 'storage'));

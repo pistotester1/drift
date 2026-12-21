@@ -132,7 +132,10 @@ test('0.1.1 planner: model-proposal validation, semantic near-duplicate preventi
     const early = await tool(t, gapTask.id, 'assessment', aTok, 'drift_finish', { summary: 'Trying to finish while coverage gaps remain unprocessed.', coverage: ['mapped endpoint'], unresolved: [] });
     assert.equal(early.ok, false);
     assert.match(early.text, /coverage gap/i);
-    const ack = await tool(t, gapTask.id, 'assessment', aTok, 'drift_finish', { summary: 'Finished with explicit acknowledgement of deferred coverage gaps.', coverage: ['mapped endpoint'], unresolved: ['Admin user authorization classes intentionally deferred'] });
+    const narrativeOnly = await tool(t, gapTask.id, 'assessment', aTok, 'drift_finish', { summary: 'Finished with narrative-only acknowledgement of deferred coverage gaps.', coverage: ['mapped endpoint'], unresolved: ['Admin user authorization classes intentionally deferred'] });
+    assert.equal(narrativeOnly.ok, false, 'narrative acknowledgement alone must not bypass explicit blocker handles');
+    const waiverList = blockers.coverageGaps.map((g) => ({ blocker: `coverage:${g.method} ${g.endpoint}`, reason: 'Admin user authorization classes intentionally deferred to a follow-up task.' }));
+    const ack = await tool(t, gapTask.id, 'assessment', aTok, 'drift_finish', { summary: 'Finished with explicit blocker-bound waivers for deferred coverage gaps.', coverage: ['mapped endpoint'], unresolved: ['Admin user authorization classes intentionally deferred'], waivers: waiverList });
     assert.equal(ack.ok, true, ack.text);
   } finally { await t.close(); }
 });

@@ -70,6 +70,18 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
 
   if (role === 'assessment') {
     if (/Assessment completion recorded/.test(allText)) return { text: 'Assessment complete. Summary recorded.' };
+    const lastToolText = toolResults[toolResults.length - 1] || '';
+    if (/finish blocker\(s\) are unresolved/i.test(lastToolText)) {
+      const handles = [...lastToolText.matchAll(/^- ((?:plan|node|coverage):[^\n]+?) —/gm)].map((m) => m[1]!.trim());
+      if (handles.length) {
+        return { toolCall: { name: 'drift_finish', args: {
+          summary: 'Completed web assessment; remaining high-value blockers explicitly waived with per-blocker handles after finish-gate validation.',
+          coverage: ['Scope review', 'XSS search testing', 'API authorization testing'],
+          unresolved: ['Remaining high-value items explicitly waived after blocker inspection'],
+          waivers: handles.map((h) => ({ blocker: h, reason: 'Deferred explicitly as outside this focused assessment run with blocker handle bound.' })),
+        } } };
+      }
+    }
     const delegateMode = messages.some((m) => m.role === 'user' && /\[DELEGATE_TEST\]/.test(typeof m.content === 'string' ? m.content : JSON.stringify(m.content)));
     if (delegateMode) {
       switch (assistantToolTurns) {
@@ -218,30 +230,34 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
     const isXss = category === 'xss' || /xss|search/i.test(title);
     const step = assistantToolTurns;
     const freshTids = () => [...new Set([...toolResults.slice(1).join('\n').matchAll(/trf_[a-f0-9]{16}/g)].map((m) => m[0]))];
-    const tids = freshTids().slice(-2);
+    const tids = freshTids().slice(isCsrf ? -3 : -2);
     const lastTool = toolResults[toolResults.length - 1] || '';
     const lastAttackTool = toolResults[toolResults.length - 1] || '';
     if (step === 0) return { toolCall: { name: 'drift_get_finding', args: { id: findingId } } };
     if (isCsrf) {
       const marker = `csrf-proof-${findingId}`;
-      if (step === 1) return { toolCall: { name: 'drift_http', args: { method: 'POST', url: `${lab}/api/notes`, headers: { Origin: 'https://attacker.example', 'content-type': 'application/json' }, body: JSON.stringify({ note: marker }) } } };
-      if (step === 2) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: `${lab}/api/notes` } } };
-      if (step >= 3) {
+      const victimHeaders = { Cookie: 'sid=victim-session', 'x-drift-identity-label': 'victim' };
+      if (step === 1) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: `${lab}/api/notes`, headers: victimHeaders } } };
+      if (step === 2) return { toolCall: { name: 'drift_http', args: { method: 'POST', url: `${lab}/api/notes`, headers: { ...victimHeaders, Origin: 'https://attacker.example', 'content-type': 'application/json' }, body: JSON.stringify({ note: marker }) } } };
+      if (step === 3) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: `${lab}/api/notes`, headers: victimHeaders } } };
+      if (step >= 4) {
         let verdict = 'confirmed'; let confidence = 'high';
         let reasoning = 'Independently executed a cross-origin state-changing POST without an anti-CSRF token; the server accepted it and a follow-up GET read-back returned the persisted submitted note, confirming CSRF state change impact against baseline behavior.';
         if (/\[FALSIFIED\]|\[FALSE\]/i.test(title)) { verdict = 'falsified'; reasoning = 'Independently executed the state-changing request and read-back; the state change was rejected or not persisted, so the claim is falsified.'; }
         return { toolCall: { name: 'drift_submit_verdict', args: { finding_id: findingId, verdict, confidence, reasoning, negative_control: 'Baseline request to the same endpoint without the cross-site state change did not contain the submitted note marker; follow-up read-back only contains the marker after the attack.', impact_assessment: verdict === 'falsified' ? 'No unauthorized state change persisted; no security impact.' : 'State-changing request persisted cross-site, enabling unauthorized modification of account data as the victim.', security_relevant: verdict !== 'falsified', reproduced: true, evidence: { notes: `Verifier observed cross-origin POST and read-back: ${lastTool.split('\n')[0]}`, traffic_ids: tids } } } };
       }
     }
-    const baselineUrl = isXss ? `${lab}/search?q=benign baseline` : `${lab}/api/users/1`;
+    const baselineUrl = isXss ? `${lab}/search?q=benign baseline` : `${lab}/api/users/2`;
     const attackUrl = isXss ? `${lab}/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E` : `${lab}/api/users/2`;
-    if (step === 1) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: baselineUrl } } };
-    if (step === 2) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: attackUrl } } };
+    const baselineHeaders = isXss ? undefined : { Cookie: 'sid=bob', 'x-drift-identity-label': 'bob' };
+    const attackHeaders = isXss ? undefined : { Cookie: 'sid=mallory', 'x-drift-identity-label': 'mallory' };
+    if (step === 1) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: baselineUrl, ...(baselineHeaders ? { headers: baselineHeaders } : {}) } } };
+    if (step === 2) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: attackUrl, ...(attackHeaders ? { headers: attackHeaders } : {}) } } };
     if (step >= 3) {
       let verdict = 'confirmed'; let confidence = 'high';
       let reasoning = isXss
         ? 'Independently executed fresh baseline and attack requests for the XSS payload; the fresh attack response contains raw executable markup in active HTML context while the baseline is clean, confirming script execution impact.'
-        : 'Independently executed fresh baseline object /api/users/1 and attacker object /api/users/2 requests; the attacker response returned another user\'s sensitive record with email and private fields without ownership control, confirming BOLA impact.';
+        : 'Independently executed fresh owner-baseline identity (bob) and attacker identity (mallory) requests for the exact same object /api/users/2; the attacker response returned the owner\'s sensitive record with email and private fields without ownership control, confirming BOLA impact.';
       if (/\[FALSIFIED\]|\[FALSE\]/i.test(title)) {
         verdict = 'falsified';
         reasoning = 'Independently executed the candidate reproduction with baseline and attack requests. The response did not demonstrate any security impact; the claimed behaviour is expected functionality and not a vulnerability.';
@@ -268,14 +284,16 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
     const isXss = category === 'xss' || /xss|search/i.test(title);
     const step = assistantToolTurns;
     const freshTids = () => [...new Set([...toolResults.slice(1).join('\n').matchAll(/trf_[a-f0-9]{16}/g)].map((m) => m[0]))];
-    const tids = freshTids().slice(-2);
+    const tids = freshTids().slice(isCsrf ? -3 : -2);
     const lastTool = toolResults[toolResults.length - 1] || '';
     if (step === 0) return { toolCall: { name: 'drift_get_finding', args: { id: findingId } } };
     if (isCsrf) {
       const marker = `csrf-retest-${findingId}`;
-      if (step === 1) return { toolCall: { name: 'drift_http', args: { method: 'POST', url: `${lab}/api/notes`, headers: { Origin: 'https://attacker.example', 'content-type': 'application/json' }, body: JSON.stringify({ note: marker }) } } };
-      if (step === 2) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: `${lab}/api/notes` } } };
-      if (step >= 3) {
+      const victimHeaders = { Cookie: 'sid=victim-session', 'x-drift-identity-label': 'victim' };
+      if (step === 1) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: `${lab}/api/notes`, headers: victimHeaders } } };
+      if (step === 2) return { toolCall: { name: 'drift_http', args: { method: 'POST', url: `${lab}/api/notes`, headers: { ...victimHeaders, Origin: 'https://attacker.example', 'content-type': 'application/json' }, body: JSON.stringify({ note: marker }) } } };
+      if (step === 3) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: `${lab}/api/notes`, headers: victimHeaders } } };
+      if (step >= 4) {
         const fixed = /HTTP 403|forbidden|"created":false/i.test(lastTool) || !lastTool.includes(marker);
         const verdict = fixed ? 'fixed' : 'still_present';
         const summary = fixed ? 'CSRF state change no longer reproduces; mitigation observed in fresh retest.' : 'CSRF state change still reproduces with fresh cross-origin POST and persisted read-back.';
@@ -283,10 +301,12 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
         return { toolCall: { name: 'drift_submit_retest_verdict', args: { finding_id: findingId, verdict, summary, reasoning, comparison: `Original finding showed cross-site state change persisted; fresh retest ${fixed ? 'shows rejection/no persistence' : 'shows the same persisted state change'} compared against baseline control.`, evidence: { notes: `Retest observed: ${lastTool.split('\n')[0]}`, traffic_ids: tids } } } };
       }
     }
-    const baselineUrl = isXss ? `${lab}/search?q=benign baseline` : `${lab}/api/users/1`;
+    const baselineUrl = isXss ? `${lab}/search?q=benign baseline` : `${lab}/api/users/2`;
     const attackUrl = isXss ? `${lab}/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E` : `${lab}/api/users/2`;
-    if (step === 1) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: baselineUrl } } };
-    if (step === 2) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: attackUrl } } };
+    const baselineHeaders = isXss ? undefined : { Cookie: 'sid=bob', 'x-drift-identity-label': 'bob' };
+    const attackHeaders = isXss ? undefined : { Cookie: 'sid=mallory', 'x-drift-identity-label': 'mallory' };
+    if (step === 1) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: baselineUrl, ...(baselineHeaders ? { headers: baselineHeaders } : {}) } } };
+    if (step === 2) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: attackUrl, ...(attackHeaders ? { headers: attackHeaders } : {}) } } };
     if (step >= 3) {
       const fixed = /&lt;script|HTTP 401|HTTP 403|"error":"unauthorized"/i.test(lastTool) || !/HTTP 200/i.test(lastTool.split('\n')[0]);
       const verdict = fixed ? 'fixed' : 'still_present';

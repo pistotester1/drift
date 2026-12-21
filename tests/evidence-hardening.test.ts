@@ -98,10 +98,10 @@ test('evidence hardening: authorization requires paired identity/object comparis
   const denied = tr({ url: 'https://app.test/api/orders/2', requestHeaders: { 'x-drift-request-fingerprint': 'fp-alice' }, status: 403, responseHeaders: json, responseBody: '{"error":"forbidden"}' });
   const allowedEmpty = tr({ url: 'https://app.test/api/orders/2', requestHeaders: { 'x-drift-request-fingerprint': 'fp-bob' }, responseHeaders: json, responseBody: '{"ok":true}' });
   assert.equal(analyzeVulnerabilityEvidence({ category: 'bola', traffic: [denied, allowedEmpty], stage: 'verification' }).passed, false);
-  // Different object with sensitive fields passes even unauthenticated (unique object enumeration).
+  // Different-object enumeration without a shared exact object/owner baseline is rejected under the strict contract.
   const obj1 = tr({ url: 'https://app.test/api/users/1', responseHeaders: json, responseBody: '{"id":1,"email":"a@example.test","name":"Alice"}' });
-  const obj2 = tr({ url: 'https://app.test/api/users/2', responseHeaders: json, responseBody: '{"id":2,"email":"b@example.test","secret":"private"}' });
-  assert.equal(analyzeVulnerabilityEvidence({ category: 'bola', traffic: [obj1, obj2], stage: 'verification' }).passed, true);
+  const obj2 = tr({ url: 'https://app.test/api/users/2', responseHeaders: json, responseBody: '{"id":2,"email":"b@example.test","secret":"b@example.test-private-secret"}' });
+  assert.equal(analyzeVulnerabilityEvidence({ category: 'bola', traffic: [obj1, obj2], stage: 'verification' }).passed, false);
   // Same URL, no identity difference, public data rejected.
   const sameA = tr({ url: 'https://app.test/api/profile', responseHeaders: json, responseBody: '{"name":"Alice","role":"user"}' });
   const sameB = tr({ url: 'https://app.test/api/profile', responseHeaders: json, responseBody: '{"name":"Alice","role":"user"}' });
@@ -127,21 +127,29 @@ test('evidence hardening: business logic, race, CSRF require state/invariant/per
   assert.equal(analyzeVulnerabilityEvidence({ category: 'business_logic', traffic: [step1, tamper], stage: 'verification' }).passed, true);
   const plain200 = tr({ url: 'https://app.test/checkout?token=t1', responseHeaders: json, responseBody: '{"ok":true}' });
   assert.equal(analyzeVulnerabilityEvidence({ category: 'business_logic', traffic: [step1, plain200], stage: 'verification' }).passed, false);
-  // Race: multiple distinct successful redemption states required.
+  // Race: multiple distinct successful redemption states plus before/after persisted state read-back required.
+  const raceBefore = tr({ url: 'https://app.test/api/redeem-state?code=ONCE', responseHeaders: json, responseBody: '{"redeemedCount":0,"redemptionIds":[],"state":"available"}' });
   const burst = Array.from({ length: 4 }, () => tr({ url: 'https://app.test/api/redeem?code=ONCE', responseHeaders: json, responseBody: `{"redeemed":true,"redemptionId":"rdm_${Math.random().toString(36).slice(2)}"}` }));
-  assert.equal(analyzeVulnerabilityEvidence({ category: 'race_condition', traffic: burst, stage: 'verification' }).passed, true);
+  const persistedIds = burst.map((b) => JSON.parse(b.responseBody!).redemptionId);
+  const raceAfter = tr({ url: 'https://app.test/api/redeem-state?code=ONCE', responseHeaders: json, responseBody: JSON.stringify({ redeemedCount: 4, redemptionIds: persistedIds, state: 'redeemed' }) });
+  assert.equal(analyzeVulnerabilityEvidence({ category: 'race_condition', traffic: [raceBefore, ...burst, raceAfter], stage: 'verification' }).passed, true);
+  assert.equal(analyzeVulnerabilityEvidence({ category: 'race_condition', traffic: burst, stage: 'verification' }).passed, false);
   const singleOk = burst.slice(0, 2);
   assert.equal(analyzeVulnerabilityEvidence({ category: 'race_condition', traffic: singleOk, stage: 'verification' }).passed, false);
-  // CSRF: cross-origin no-token POST + persisted read-back passes; same-origin or token-protected rejected.
-  const csrfPost = tr({ method: 'POST', url: 'https://app.test/api/notes', requestHeaders: { origin: 'https://attacker.example', 'content-type': 'application/json' }, requestBody: '{"note":"csrf-marker-123"}', status: 201, responseHeaders: json, responseBody: '{"created":true,"note":"csrf-marker-123"}' });
-  const csrfRead = tr({ url: 'https://app.test/api/notes', responseHeaders: json, responseBody: '{"notes":["csrf-marker-123"]}' });
-  assert.equal(analyzeVulnerabilityEvidence({ category: 'csrf', traffic: [csrfPost, csrfRead], stage: 'verification' }).passed, true);
+  // CSRF: cross-site Origin + ambient cookie POST + pre-mutation baseline read + independent persisted read-back passes.
+  const csrfBase = tr({ url: 'https://app.test/api/notes', requestHeaders: { cookie: 'sid=victim-session-1' }, responseHeaders: json, responseBody: '{"notes":[]}' });
+  const csrfPost = tr({ method: 'POST', url: 'https://app.test/api/notes', requestHeaders: { origin: 'https://attacker.example', cookie: 'sid=victim-session-1', 'content-type': 'application/json' }, requestBody: '{"note":"csrf-marker-123"}', status: 201, responseHeaders: json, responseBody: '{"created":true,"note":"csrf-marker-123"}' });
+  const csrfRead = tr({ url: 'https://app.test/api/notes', requestHeaders: { cookie: 'sid=victim-session-1' }, responseHeaders: json, responseBody: '{"notes":["csrf-marker-123"]}' });
+  assert.equal(analyzeVulnerabilityEvidence({ category: 'csrf', traffic: [csrfBase, csrfPost, csrfRead], stage: 'verification' }).passed, true);
   const sameOrigin = tr({ ...csrfPost, requestHeaders: { ...csrfPost.requestHeaders, origin: 'https://app.test' } });
-  assert.equal(analyzeVulnerabilityEvidence({ category: 'csrf', traffic: [sameOrigin, csrfRead], stage: 'verification' }).passed, false);
+  assert.equal(analyzeVulnerabilityEvidence({ category: 'csrf', traffic: [csrfBase, sameOrigin, csrfRead], stage: 'verification' }).passed, false);
+  const missingOrigin = tr({ ...csrfPost, requestHeaders: { cookie: 'sid=victim-session-1', 'content-type': 'application/json' } });
+  assert.equal(analyzeVulnerabilityEvidence({ category: 'csrf', traffic: [csrfBase, missingOrigin, csrfRead], stage: 'verification' }).passed, false);
   const withToken = tr({ ...csrfPost, requestHeaders: { ...csrfPost.requestHeaders, 'x-csrf-token': 'valid-token' } });
-  assert.equal(analyzeVulnerabilityEvidence({ category: 'csrf', traffic: [withToken, csrfRead], stage: 'verification' }).passed, false);
-  const noReadback = tr({ ...csrfPost, id: newId('trf') });
-  assert.equal(analyzeVulnerabilityEvidence({ category: 'csrf', traffic: [noReadback], stage: 'verification' }).passed, false);
+  assert.equal(analyzeVulnerabilityEvidence({ category: 'csrf', traffic: [csrfBase, withToken, csrfRead], stage: 'verification' }).passed, false);
+  const echoOnlyPost = tr({ ...csrfPost, responseBody: '{"created":true,"note":"csrf-marker-123"}' });
+  assert.equal(analyzeVulnerabilityEvidence({ category: 'csrf', traffic: [csrfBase, echoOnlyPost], stage: 'verification' }).passed, false);
+  assert.equal(analyzeVulnerabilityEvidence({ category: 'csrf', traffic: [csrfBase, csrfPost], stage: 'verification' }).passed, false);
 });
 
 test('evidence hardening: artifact integrity hashes actual bytes; ownership/freshness/reuse/validator-plan rules enforced', async () => {
@@ -195,8 +203,9 @@ test('evidence hardening: artifact integrity hashes actual bytes; ownership/fres
     // Impact evidence requires impact-owned fresh evidence, postdating attempt, verified artifact bytes.
     const assessment = p.impact.create({ taskId: task.id, projectId: project.id, findingId: finding.id, escalationType: 'cross_user_tenant_or_privilege', hypothesis: 'Cross-tenant escalation' });
     await new Promise((r) => setTimeout(r, 5));
-    const impactTr = p.traffic.add({ taskId: task.id, role: 'impact_escalation', method: 'GET', url: 'https://app.example.test/api/orders/2', requestHeaders: {}, requestBody: null, status: 200, responseHeaders: json, responseBody: '{"email":"victim@example.test","secret":"s"}', responseTruncated: false, durationMs: 3, error: null, agentName: 'impact_escalation', sessionId: 'is-1', runId: null, toolName: 'drift_http' });
-    const impactChecks = validateImpactEvidenceDeterministically({ findingId: finding.id, assessmentId: assessment.id, assessmentCreatedAt: assessment.createdAt, sessionId: 'is-1', evidence: { traffic_ids: [impactTr.id], sessionId: 'is-1' }, traffic: [impactTr], artifacts: [] });
+    const impactOwnerTr = p.traffic.add({ taskId: task.id, role: 'impact_escalation', method: 'GET', url: 'https://app.example.test/api/orders/2', requestHeaders: { 'x-drift-identity-label': 'victim' }, requestBody: null, status: 200, responseHeaders: json, responseBody: '{"owner":"victim","email":"victim@example.test","secret":"victim-private-secret-1234"}', responseTruncated: false, durationMs: 3, error: null, agentName: 'impact_escalation', sessionId: 'is-1', runId: null, toolName: 'drift_http' });
+    const impactTr = p.traffic.add({ taskId: task.id, role: 'impact_escalation', method: 'GET', url: 'https://app.example.test/api/orders/2', requestHeaders: { 'x-drift-identity-label': 'attacker' }, requestBody: null, status: 200, responseHeaders: json, responseBody: '{"owner":"victim","email":"victim@example.test","secret":"victim-private-secret-1234","balance":9999}', responseTruncated: false, durationMs: 3, error: null, agentName: 'impact_escalation', sessionId: 'is-1', runId: null, toolName: 'drift_http' });
+    const impactChecks = validateImpactEvidenceDeterministically({ findingId: finding.id, assessmentId: assessment.id, assessmentCreatedAt: assessment.createdAt, sessionId: 'is-1', evidence: { traffic_ids: [impactOwnerTr.id, impactTr.id], sessionId: 'is-1' }, traffic: [impactOwnerTr, impactTr], artifacts: [], escalationType: 'cross_user_tenant_or_privilege', findingCategory: 'xss', findingEndpoint: 'https://app.example.test/api/orders/2', demonstratedImpact: 'Fresh evidence demonstrated unauthorized cross-user sensitive record access beyond the original finding.', additionalSeverity: 'critical', findingSeverity: 'high', applicableEscalationTypes: ['cross_user_tenant_or_privilege'] });
     assert.equal(impactChecks.every((c) => c.passed), true, JSON.stringify(impactChecks));
     const wrongImpact = validateImpactEvidenceDeterministically({ findingId: finding.id, assessmentId: assessment.id, assessmentCreatedAt: assessment.createdAt, sessionId: 'is-1', evidence: { traffic_ids: [attackTr.id] }, traffic: [attackTr], artifacts: [] });
     assert.equal(wrongImpact.some((c) => !c.passed), true);

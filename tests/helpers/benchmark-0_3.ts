@@ -507,7 +507,7 @@ export async function runBenchmark03(opts: RunBenchmark03Options = {}): Promise<
 
   const result = {
     version: VERSION,
-    benchmark: 'DRIFT 0.3.0 expanded independent benchmark',
+    benchmark: `DRIFT ${VERSION} expanded independent benchmark`,
     generatedAt: new Date().toISOString(),
     environment: { platform: process.platform, arch: process.arch, node: process.version, cpus: os.cpus().length, repeats, durationMs: Date.now() - started },
     headline,
@@ -543,7 +543,7 @@ export async function runBenchmark03(opts: RunBenchmark03Options = {}): Promise<
 export function renderBenchmark03Markdown(r: Record<string, any>): string {
   const h = r.headline;
   const lines: string[] = [];
-  lines.push('# DRIFT 0.3.0 expanded independent benchmark report');
+  lines.push(`# DRIFT ${VERSION} expanded independent benchmark report`);
   lines.push('');
   lines.push(`Generated from \`docs/BENCHMARK_0_3.json\` (product ${r.version}) on ${r.generatedAt} (${r.environment?.platform}/${r.environment?.arch}, Node ${r.environment?.node}). Every number below is computed from actual execution in this run; datasets are separated and never blended into a single inflated score.`);
   lines.push('');

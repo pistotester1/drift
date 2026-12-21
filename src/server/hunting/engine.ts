@@ -4,7 +4,7 @@ import { URL } from 'node:url';
 import { executeHttpTool, type HttpToolContext, type HttpToolParams, type HttpToolResult } from '../tools/http.js';
 import { parseHtmlDocument } from '../tools/recon-intel.js';
 import { redactUrl, sha256 } from '../crypto.js';
-import { classifyXssContext, extractDangerousXssPayloads } from '../services/evidence-analysis.js';
+import { classifyXssContext, extractDangerousXssPayloads, cspAllowsInlineExecution, sensitiveBodyInfo } from '../services/evidence-analysis.js';
 
 export interface TestObservation {
   status: 'candidate' | 'negative' | 'inconclusive' | 'blocked';
@@ -189,8 +189,11 @@ async function xssScan(url: string, args: Record<string, unknown>, ctx: HttpTool
         const pidx = body.indexOf(exact);
         const ctx = classifyXssContext(body, pidx, exact);
         if (!ctx.active) { inertReason = `reflected payload is inert (${ctx.context}: ${ctx.reason})`; continue; }
-        const cspDirective = csp.match(/(?:script-src|default-src)[^;]*/i)?.[0]?.toLowerCase() ?? '';
-        if (cspDirective && !cspDirective.includes("'unsafe-inline'") && !cspDirective.includes("'unsafe-eval'")) { inertReason = `raw markup reflected but CSP blocks inline script execution (${cspDirective.slice(0, 90)})`; continue; }
+        if (csp) {
+          const cspKind = ctx.context === 'script-tag' ? 'script-tag' : ctx.context === 'html-event-handler' ? 'event-handler' : 'javascript-url';
+          const cspResult = cspAllowsInlineExecution(csp, exact, cspKind);
+          if (!cspResult.allowed) { inertReason = `raw markup reflected but CSP blocks inline script execution (${cspResult.reason.slice(0, 120)})`; continue; }
+        }
         candidate = {
           status: 'candidate', vulnClass: 'xss', endpoint: baseURL.origin + baseURL.pathname, method, parameter: p.name,
           confidence: ctx.context === 'script-tag' || ctx.context === 'html-event-handler' ? 'high' : 'medium',
@@ -412,11 +415,11 @@ async function genericScan(action: string, url: string, args: Record<string, unk
       const loc = String(res.headers?.location ?? '');
       const body = res.body ?? '';
       const baseLoc = String(baseRes.headers?.location ?? '');
-      const redirected = loc.includes(`${c}.example`) && [301, 302, 303, 307, 308].includes(res.status ?? 0);
-      const metaOrJs = !redirected && body.includes(`${c}.example`) && /(?:location\s*=|location\.href|http-equiv=["']refresh)/i.test(body);
+      let locHost = ''; try { locHost = loc ? new URL(loc, url).hostname.toLowerCase() : ''; } catch { locHost = ''; }
+      const redirected = [301, 302, 303, 307, 308].includes(res.status ?? 0) && locHost === `${c}.example`;
       const baselineSafe = !String(baseRes.headers?.location ?? '').includes(`${c}.example`) && !(baseRes.body ?? '').includes(`${c}.example`);
-      if ((redirected || metaOrJs) && baselineSafe) {
-        observations.push({ status: 'candidate', vulnClass: 'open_redirect', endpoint, method, parameter: param, confidence: redirected ? 'high' : 'medium', summary: `${redirected ? 'HTTP redirect' : 'Client-side redirect'} to attacker-controlled host via "${param}" (baseline control with local target did not redirect externally).`, details: { payload: attackUrl, status: res.status, location: loc || null, baselineStatus: baseRes.status, baselineLocation: baseLoc || null, evidenceSnippet: metaOrJs ? body.slice(0, 300) : undefined }, evidenceTrafficIds: [...rawEvidence(baseRes), ...rawEvidence(res)], negativeControl: { sameSiteLocation: !redirected, baselineSafe } });
+      if (redirected && baselineSafe) {
+        observations.push({ status: 'candidate', vulnClass: 'open_redirect', endpoint, method, parameter: param, confidence: 'high', summary: `HTTP 3xx Location redirect to attacker-controlled host via "${param}" (baseline control with local target did not redirect externally).`, details: { payload: attackUrl, status: res.status, location: loc || null, locationHost: locHost, baselineStatus: baseRes.status, baselineLocation: baseLoc || null }, evidenceTrafficIds: [...rawEvidence(baseRes), ...rawEvidence(res)], negativeControl: { sameSiteLocation: false, baselineSafe } });
         coverage.push({ endpoint, method, vulnClass: 'open_redirect', status: 'candidate', result: 'external-redirect', notes: `parameter=${param}`, evidenceTrafficIds: rawEvidence(res) });
         break;
       }
@@ -424,21 +427,27 @@ async function genericScan(action: string, url: string, args: Record<string, unk
   } else if (action === 'cors') {
     const origins = Array.isArray(args.origins) ? (args.origins as string[]) : [`https://${canary('cors')}.example`, 'null'];
     const corsBaseline = await send(ctx, baseReq);
+    const hasCreds = Boolean((baseReq.headers && Object.keys(baseReq.headers).some((k) => /^(?:cookie|authorization|x-api-key)$/i.test(k))));
+    let sawWildcardCreds = false;
     for (const origin of origins) {
       const res = await send(ctx, { ...baseReq, headers: { ...(baseReq.headers ?? {}), Origin: origin } });
-      const acao = res.headers?.['access-control-allow-origin'] ?? '';
-      const acac = String(res.headers?.['access-control-allow-credentials'] ?? '').toLowerCase();
+      const acao = String(res.headers?.['access-control-allow-origin'] ?? '').trim();
+      const acac = String(res.headers?.['access-control-allow-credentials'] ?? '').trim().toLowerCase();
       const reflected = acao === origin;
-      const wildcardCreds = acao === '*' && acac === 'true';
-      if ((reflected && acac === 'true') || wildcardCreds) {
-        observations.push({ status: 'candidate', vulnClass: 'cors', endpoint, method, confidence: 'high', summary: `CORS reflects ${origin === 'null' ? 'null' : 'arbitrary'} origin with credentials enabled. Validate whether authenticated sensitive data is readable cross-origin.`, details: { origin, acao, acac, status: res.status, baselineAcao: corsBaseline.headers?.['access-control-allow-origin'] ?? null }, evidenceTrafficIds: [...rawEvidence(corsBaseline), ...rawEvidence(res)] });
+      if (acao === '*' && acac === 'true') sawWildcardCreds = true;
+      const info = sensitiveBodyInfo(res.body ?? '');
+      const concrete = info.values.filter((v) => v.kind !== 'privileged');
+      const statusOk = Number(res.status ?? 0) >= 200 && Number(res.status ?? 0) < 300;
+      if (reflected && acac === 'true' && statusOk && hasCreds && info.strong && concrete.length > 0) {
+        observations.push({ status: 'candidate', vulnClass: 'cors', endpoint, method, confidence: 'high', summary: `CORS exactly reflects ${origin === 'null' ? 'null' : 'arbitrary'} Origin with credentials enabled on an authenticated 2xx response containing concrete sensitive values; validate cross-origin readability.`, details: { origin, acao, acac, status: res.status, sensitiveKeys: concrete.slice(0, 5).map((v) => v.key), baselineAcao: corsBaseline.headers?.['access-control-allow-origin'] ?? null, authenticatedRequest: hasCreds }, evidenceTrafficIds: [...rawEvidence(corsBaseline), ...rawEvidence(res)] });
         coverage.push({ endpoint, method, vulnClass: 'cors', status: 'candidate', result: 'reflected-origin-with-credentials', evidenceTrafficIds: rawEvidence(res) });
         break;
       }
     }
     if (!observations.length) {
-      observations.push({ status: 'negative', vulnClass: 'cors', endpoint, method, confidence: 'medium', summary: 'No arbitrary-origin reflection with credentials observed.', details: { originsTested: origins }, evidenceTrafficIds: [], negativeControl: { origins } });
-      coverage.push({ endpoint, method, vulnClass: 'cors', status: 'negative', result: 'no-reflected-credentials', evidenceTrafficIds: [] });
+      const reason = sawWildcardCreds ? 'wildcard ACAO with credentials is browser-rejected and not valid credentialed CORS proof' : !hasCreds ? 'request carried no credential headers (authenticated sensitive access not demonstrated)' : 'no exact untrusted-origin reflection with credentials on a sensitive 2xx response observed';
+      observations.push({ status: 'negative', vulnClass: 'cors', endpoint, method, confidence: 'medium', summary: `No exploitable credentialed CORS reflection observed (${reason}).`, details: { originsTested: origins, sawWildcardCreds, authenticatedRequest: hasCreds }, evidenceTrafficIds: [...rawEvidence(corsBaseline)], negativeControl: { origins, authenticatedRequest: hasCreds } });
+      coverage.push({ endpoint, method, vulnClass: 'cors', status: 'negative', result: 'no-reflected-credentials', evidenceTrafficIds: rawEvidence(corsBaseline) });
     }
   } else if (action === 'host_header') {
     const c = canary('hh');
@@ -543,7 +552,25 @@ async function genericScan(action: string, url: string, args: Record<string, unk
     const u = new URL(url); u.searchParams.append(param, a); u.searchParams.append(param, b);
     const dup = await send(ctx, { ...baseReq, url: u.toString() });
     const singleBody = single.body ?? ''; const dupBody = dup.body ?? '';
-    if (singleBody !== dupBody && (dupBody.includes(b) || dupBody.includes(a) && !singleBody.includes(b))) {
+    const jsonScalarEquals = (body: string, target: string): boolean => {
+      try {
+        const j = JSON.parse(body);
+        const walk = (v: unknown): boolean => {
+          if (Array.isArray(v)) return false;
+          if (v && typeof v === 'object') {
+            for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+              if (k === 'values' || k === 'items') continue;
+              if ((typeof val === 'string' || typeof val === 'number') && String(val) === target) return true;
+              if (val && typeof val === 'object' && walk(val)) return true;
+            }
+          }
+          return false;
+        };
+        return walk(j);
+      } catch { return false; }
+    };
+    const dupUsesSecond = dupBody.includes(b) && (jsonScalarEquals(dupBody, b) || !dupBody.trim().startsWith('{'));
+    if (singleBody !== dupBody && dupUsesSecond && !jsonScalarEquals(singleBody, b)) {
       observations.push({ status: 'candidate', vulnClass: 'hpp', endpoint, method, parameter: param, confidence: 'low', summary: `Duplicate parameter handling differs (single vs repeated "${param}"); review whether second value overrides authorization or validates inconsistently.`, details: { singleStatus: single.status, duplicateStatus: dup.status, singleBytes: single.body_bytes, duplicateBytes: dup.body_bytes, containsSecondValue: dupBody.includes(b) }, evidenceTrafficIds: [...rawEvidence(single), ...rawEvidence(dup)] });
       coverage.push({ endpoint, method, vulnClass: 'hpp', status: 'candidate', result: 'parameter-differential', notes: `parameter=${param}`, evidenceTrafficIds: rawEvidence(dup) });
     } else {
@@ -560,7 +587,10 @@ async function genericScan(action: string, url: string, args: Record<string, unk
       const res = await send(ctx, mutateRequest(baseReq, payload.split('=')[0]!, loc, payload.split('=')[1] ?? '1'));
       const body = res.body ?? '';
       const json = (() => { try { return JSON.parse(body); } catch { return null; } })();
-      const polluted = body.includes(`"${c}"`) || (json && JSON.stringify(json).includes(c)) || (res.status !== baseline.status && res.status === 500);
+      const jsonHasCanaryKey = Boolean(json && typeof json === 'object' && Object.keys(json as Record<string, unknown>).some((k) => k.toLowerCase().includes(c.toLowerCase())));
+      const explicitPolluted = /"?(?:polluted|prototypePolluted|__proto__)"?\s*:\s*(?:true|\{)/i.test(body) && (body.includes(c) || !c);
+      const signature = body.includes(`"${c}"`) || (json && JSON.stringify(json).includes(c));
+      const polluted = (jsonHasCanaryKey || explicitPolluted) && signature && body !== (baseline.body ?? '');
       if (polluted) {
         hit = true;
         observations.push({ status: 'candidate', vulnClass: 'prototype_pollution', endpoint, method, confidence: 'low', summary: `Prototype-pollution-shaped payload "${payload}" changed response/status; verify with side-effect or reflection control.`, details: { payload, status: res.status, baselineStatus: baseline.status }, evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)] });
@@ -602,7 +632,7 @@ async function authzMatrix(args: Record<string, unknown>, ctx: HttpToolContext):
     const cells: Array<{ identity: string; res: HttpToolResult; summary: Record<string, unknown> }> = [];
     for (const ident of identities.slice(0, 8)) {
       const name = String(ident.name ?? 'identity');
-      const headers: Record<string, string> = { ...((args.headers as Record<string, string>) ?? {}), ...((ep.headers as Record<string, string>) ?? {}), ...((ident.headers as Record<string, string>) ?? {}) };
+      const headers: Record<string, string> = { ...((args.headers as Record<string, string>) ?? {}), ...((ep.headers as Record<string, string>) ?? {}), ...((ident.headers as Record<string, string>) ?? {}), 'x-drift-identity-label': name };
       const body = (ep.body ?? args.body ?? ident.body) as string | undefined;
       const res = await send(ctx, { method, url: endpointUrl, headers, body, session: ident.session ? String(ident.session) : undefined, follow_redirects: false });
       const sum = responseSummary(res);
@@ -1178,8 +1208,8 @@ async function jwtTrust(args: Record<string, unknown>, ctx: HttpToolContext): Pr
     return send(ctx, { method, url, headers, body: args.body !== undefined ? String(args.body) : undefined, follow_redirects: false });
   };
   const endpoint = pathOf(url);
-  const anonymous = await sendWithToken(null);
-  const malformed = await sendWithToken('invalid.jwt.control');
+  const anonymous = await sendWithToken(null, { 'x-drift-identity-label': 'jwt-anonymous-control', 'x-drift-test-case': 'jwt-control-anonymous' });
+  const malformed = await sendWithToken('invalid.jwt.control', { 'x-drift-identity-label': 'jwt-malformed-control', 'x-drift-test-case': 'jwt-control-malformed' });
   const accepted = (r: HttpToolResult): boolean => Number(r.status ?? 0) >= 200 && Number(r.status ?? 0) < 300 && looksSensitiveOrPrivileged(r.body);
   const controlsDenied = !accepted(anonymous) && !accepted(malformed);
   const observations: TestObservation[] = [];
@@ -1208,7 +1238,7 @@ async function jwtTrust(args: Record<string, unknown>, ctx: HttpToolContext): Pr
   }
   const acceptedTests: Array<{ label: string; description: string; res: HttpToolResult }> = [];
   for (const test of tests.slice(0, 14)) {
-    const res = await sendWithToken(test.token);
+    const res = await sendWithToken(test.token, { 'x-drift-test-case': `jwt-${test.label}`, 'x-drift-identity-label': `jwt-attacker-${test.label}` });
     if (accepted(res) && controlsDenied) acceptedTests.push({ ...test, res });
   }
   if (!controlsDenied) {
@@ -1333,9 +1363,9 @@ async function graphqlAuthz(args: Record<string, unknown>, ctx: HttpToolContext)
   const baselineQuery = String(args.baseline_query ?? query);
   const operationName = args.operation_name ? String(args.operation_name) : undefined;
   const payload = (q: string, vars?: Record<string, unknown>) => ({ query: q, ...(vars ? { variables: vars } : {}), ...(operationName ? { operationName } : {}) });
-  const control = await graphqlRequest(ctx, url, payload(baselineQuery, undefined), controlHeaders);
-  const baseline = await graphqlRequest(ctx, url, payload(baselineQuery, variables), baselineHeaders);
-  const attack = await graphqlRequest(ctx, url, payload(query, attackVariables), attackHeaders);
+  const control = await graphqlRequest(ctx, url, payload(baselineQuery, undefined), { ...controlHeaders, 'x-drift-identity-label': 'graphql-anonymous-control' });
+  const baseline = await graphqlRequest(ctx, url, payload(baselineQuery, variables), { ...baselineHeaders, 'x-drift-identity-label': 'graphql-baseline' });
+  const attack = await graphqlRequest(ctx, url, payload(query, attackVariables), { ...attackHeaders, 'x-drift-identity-label': 'graphql-attacker' });
   const cInfo = graphqlDataPresent(control.body);
   const bInfo = graphqlDataPresent(baseline.body);
   const aInfo = graphqlDataPresent(attack.body);
@@ -1547,7 +1577,7 @@ async function websocketAuthz(args: Record<string, unknown>, ctx: HttpToolContex
   const control = await handshake(controlHeaders, origin);
   const crossOrigin = await handshake(attackHeaders, attackOrigin);
   const crossOriginNoCreds = await handshake(controlHeaders, attackOrigin);
-  const deniedPlain = await send(ctx, { method: 'GET', url: httpUrl, headers: controlHeaders, follow_redirects: false });
+  const deniedPlain = await send(ctx, { method: 'GET', url: httpUrl, headers: { Origin: origin, ...controlHeaders }, follow_redirects: false });
   const is101 = (r: HttpToolResult): boolean => Number(r.status ?? 0) === 101 || /^websocket$/i.test(String(r.headers?.upgrade ?? ''));
   const baselineOk = is101(baseline);
   const observations: TestObservation[] = [];
@@ -1562,7 +1592,7 @@ async function websocketAuthz(args: Record<string, unknown>, ctx: HttpToolContex
     });
     coverage.push({ endpoint, method: 'GET', vulnClass: 'websocket', identity: 'anonymous', status: 'candidate', result: 'unauthenticated-101-upgrade', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(baseline)] });
   }
-  if (baselineOk && is101(crossOrigin) && responseSummary(crossOrigin).bodyHash !== ' ' && attackOrigin !== origin) {
+  if (baselineOk && is101(crossOrigin) && attackOrigin !== origin) {
     observations.push({
       status: 'candidate', vulnClass: 'websocket', endpoint, method: 'GET', confidence: 'high',
       summary: `Cross-origin WebSocket hijacking (CSWSH) candidate: handshake with session credentials succeeded HTTP 101 from attacker Origin ${attackOrigin} while legitimate origin ${origin} baseline succeeded; unauthenticated control HTTP ${control.status}.`,
@@ -1669,7 +1699,7 @@ async function sessionLifecycle(args: Record<string, unknown>, ctx: HttpToolCont
   const logoutUrl = String(args.logout_url ?? '').trim();
   if (logoutUrl && baselineOk) {
     const logoutMethod = String(args.logout_method ?? 'POST').toUpperCase();
-    const logout = await send(ctx, { method: logoutMethod, url: logoutUrl, headers: { ...(args.logout_body ? { 'content-type': 'application/json' } : {}), ...baselineHeaders }, body: args.logout_body ? (typeof args.logout_body === 'string' ? args.logout_body : JSON.stringify(args.logout_body)) : undefined, follow_redirects: false });
+    const logout = await send(ctx, { method: logoutMethod, url: logoutUrl, headers: { ...(args.logout_body ? { 'content-type': 'application/json' } : {}), ...baselineHeaders, 'x-drift-test-case': 'session-logout', 'x-drift-identity-label': String(args.identity_label ?? args.session ?? 'session-test') }, body: args.logout_body ? (typeof args.logout_body === 'string' ? args.logout_body : JSON.stringify(args.logout_body)) : undefined, follow_redirects: false });
     const replay = await replayOf();
     const replayStillOk = Number(replay.status ?? 0) >= 200 && Number(replay.status ?? 0) < 300 && (looksSensitiveOrPrivileged(replay.body) || responseSummary(replay).normalizedBodyHash === responseSummary(baseline).normalizedBodyHash);
     if (replayStillOk) {
@@ -1692,7 +1722,8 @@ async function sessionLifecycle(args: Record<string, unknown>, ctx: HttpToolCont
     const pre = { ...((args.pre_auth_headers as Record<string, string> | undefined) ?? baselineHeaders) };
     const preToken = String(args.pre_auth_token ?? Object.entries(pre).find(([k]) => /cookie|authorization/i.test(k))?.[1] ?? '').replace(/^Bearer\s+/i, '').split(';')[0]!.split('=').pop() ?? '';
     const loginBody = args.login_body !== undefined ? (typeof args.login_body === 'string' ? args.login_body : JSON.stringify(args.login_body)) : undefined;
-    const login = await send(ctx, { method: String(args.login_method ?? 'POST').toUpperCase(), url: loginUrl, headers: { 'content-type': 'application/json', ...pre }, body: loginBody, follow_redirects: false });
+    const preAuthHash = preToken ? crypto.createHash('sha256').update(preToken).digest('hex').slice(0, 32) : '';
+    const login = await send(ctx, { method: String(args.login_method ?? 'POST').toUpperCase(), url: loginUrl, headers: { 'content-type': 'application/json', ...pre, 'x-drift-test-case': 'session-fixation', ...(preAuthHash ? { 'x-drift-test-pre-auth-hash': preAuthHash } : {}), 'x-drift-identity-label': String(args.identity_label ?? 'session-login-test') }, body: loginBody, follow_redirects: false });
     const setCookie = String(login.headers?.['set-cookie'] ?? '');
     const retained = Boolean(preToken && preToken.length >= 4 && (setCookie.includes(preToken) || String(login.body ?? '').includes(preToken)));
     const loginOk = Number(login.status ?? 0) >= 200 && Number(login.status ?? 0) < 300;

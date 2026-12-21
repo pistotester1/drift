@@ -34,7 +34,7 @@ export function scenarioToolArgs(s: BenchmarkScenario, labUrl: string): Record<s
     case 'command_injection': return { action: 'command_injection', url: base(s.endpoint), parameter: s.parameter };
     case 'path_traversal': return { action: 'path_traversal', url: base(s.endpoint), parameter: s.parameter };
     case 'open_redirect': return { action: 'open_redirect', url: base(s.endpoint), parameter: s.parameter };
-    case 'cors': return { action: 'cors', url: base(s.endpoint) };
+    case 'cors': return { action: 'cors', url: base(s.endpoint), headers: { Cookie: 'sid=benchmark' } };
     case 'host_header': return { action: 'host_header', url: base(s.endpoint) };
     case 'authz': return {
       action: 'authz_matrix', url: labUrl, endpoints: [{ method: 'GET', path: s.endpoint }],

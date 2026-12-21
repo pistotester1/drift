@@ -1,4 +1,4 @@
-import type { Asset, ExplorationNode, Finding, Task } from '../../shared/types.js';
+import type { Asset, CoverageEntry, ExplorationNode, Finding, Task } from '../../shared/types.js';
 import { ExplorationRepo } from '../repositories/exploration.js';
 import { CoverageRepo } from '../repositories/coverage.js';
 import { AssetRepo } from '../repositories/assets.js';
@@ -6,7 +6,7 @@ import { FindingRepo } from '../repositories/findings.js';
 import { KnowledgeRepo } from '../repositories/knowledge.js';
 import { CollabRepo } from '../repositories/collab.js';
 import { PlannerCycleRepo } from '../repositories/planner.js';
-import { recommendSkills, recommendPlaybookBundles } from '../catalog.js';
+import { recommendSkills, recommendPlaybookBundles, SPECIALISTS } from '../catalog.js';
 import { nowIso, newId, randomToken } from '../crypto.js';
 
 export interface PlannerDeps {
@@ -89,6 +89,82 @@ function normalizeDirection(text: string): string {
   return String(text ?? '').toLowerCase().replace(/https?:\/\/[^\s/]+/g, '').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 240);
 }
 
+const VALID_SPECIALIST_IDS = new Set(SPECIALISTS.map((sp) => sp.id));
+const STOP_WORDS = new Set(['the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'via', 'onto', 'use', 'using', 'test', 'testing', 'check', 'probe', 'investigate', 'investigation', 'assess', 'assessment', 'verify', 'verification', 'validate', 'validation', 'endpoint', 'target', 'auth', 'authorization', 'access']);
+
+/** Canonical endpoint representation for dedupe/scoring (scheme-independent path, numeric ids normalized). */
+function canonicalPath(target: string): string {
+  let raw = String(target ?? '').trim().toLowerCase();
+  if (!raw) return '';
+  try {
+    if (/^https?:\/\//.test(raw) || raw.startsWith('/')) raw = new URL(raw, 'http://local.invalid').pathname;
+  } catch {
+    raw = raw.split(/[?#]/)[0] ?? raw;
+  }
+  raw = raw.split(/[?#]/)[0] ?? raw;
+  raw = raw.replace(/\/{2,}/g, '/').replace(/\/$/, '') || '/';
+  raw = raw.replace(/\/[0-9a-f]{8,}(?=\/|$)/gi, '/:id').replace(/\/\d+(?=\/|$)/g, '/:id').replace(/\{[^}/]+\}/g, ':id');
+  return raw;
+}
+
+/** Normalize vuln classes into coarse families only where the evidence/action semantics overlap. */
+function classFamily(raw: string): string {
+  const c = String(raw ?? '').trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+  if (!c) return '';
+  if (['idor', 'bola', 'bfla', 'authz', 'access_control', 'authorization', 'privilege_escalation', 'tenant_isolation', 'tenant'].includes(c)) return 'authz';
+  if (['sqli', 'sql', 'nosqli', 'nosql', 'sqli_scan', 'nosqli_scan'].includes(c)) return 'injection';
+  if (['business_logic', 'logic', 'race', 'race_condition', 'race_conditions'].includes(c)) return 'business_logic';
+  if (['auth', 'authn', 'authentication', 'session', 'jwt', 'oauth'].includes(c)) return 'authn';
+  if (['ssrf', 'ssrf_probe'].includes(c)) return 'ssrf';
+  if (['xss', 'xss_scan'].includes(c)) return 'xss';
+  return c;
+}
+
+function meaningfulTokens(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const tok of String(text ?? '').toLowerCase().replace(/[^a-z0-9_]+/g, ' ').split(/\s+/)) {
+    if (tok.length < 3 || STOP_WORDS.has(tok) || /^\d+$/.test(tok)) continue;
+    out.add(tok.endsWith('s') && tok.length > 4 ? tok.slice(0, -1) : tok);
+  }
+  return out;
+}
+
+function tokenSimilarity(a: string, b: string): number {
+  const ta = meaningfulTokens(a);
+  const tb = meaningfulTokens(b);
+  if (!ta.size || !tb.size) return 0;
+  let common = 0;
+  for (const t of ta) if (tb.has(t)) common++;
+  return common / Math.max(1, Math.min(ta.size, tb.size)); // containment-biased so short paraphrases match longer descriptions
+}
+
+interface ScoringContext {
+  now?: Date;
+  findings: Finding[];
+  collabMessages: Array<{ refs?: Record<string, unknown> }>;
+  coverageByEndpoint: Map<string, CoverageEntry[]>;
+  coverageAll: CoverageEntry[];
+  nodesById: Map<string, ExplorationNode>;
+  allNodes: ExplorationNode[];
+}
+
+function endpointKeys(raw: string): string[] {
+  const keys = new Set<string>();
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (!s) return [];
+  keys.add(s);
+  try {
+    const u = new URL(s, 'http://local.invalid');
+    if (!/^https?:\/\//.test(s) && !s.startsWith('/')) return [...keys];
+    keys.add(u.pathname.toLowerCase() || '/');
+    keys.add(u.pathname.replace(/\/\d+(?=\/|$)/g, '/:id').toLowerCase() || '/');
+  } catch {
+    const path = s.split(/[?#]/)[0] ?? s;
+    keys.add(path || '/');
+  }
+  return [...keys];
+}
+
 const HIGH_VALUE_RE = /\/(?:api\/|graphql|auth|login|logout|oauth|token|session|admin|tenant|org|account|user|profile|order|payment|checkout|billing|invite|role|reset|forgot|mfa|upload|download|export|webhook|graphql|search|fetch|redirect)\b/i;
 const MUTATING_METHOD_RE = /^(?:POST|PUT|PATCH|DELETE)$/i;
 
@@ -135,30 +211,162 @@ export class PlannerService {
     return { technologies, architecture: [...architecture], authTypes: [...authHints], identities, endpoints, apiTypes: architecture.has('GraphQL API') ? ['GraphQL'] : architecture.has('REST/HTTP API') ? ['REST'] : [], roles: [...roles].slice(0, 30), tenants: [...tenants].slice(0, 30) };
   }
 
-  /** Seed coverage/asset hypotheses idempotently. */
+  // ------------------------- Validation, dedupe and scoring context helpers -------------------------
+
+  private normalizePriority(value: unknown, fallback = 2): { ok: true; value: number } | { ok: false; error: string } {
+    if (value === undefined || value === null || value === '') return { ok: true, value: fallback };
+    const n = Number(value);
+    if (!Number.isFinite(n)) return { ok: false, error: 'priority must be a finite number between 1 and 3' };
+    return { ok: true, value: Math.min(3, Math.max(1, Math.round(n))) };
+  }
+
+  private normalizeMaxAttempts(value: unknown, fallback = 2): { ok: true; value: number } | { ok: false; error: string } {
+    if (value === undefined || value === null || value === '') return { ok: true, value: fallback };
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 1) return { ok: false, error: 'max_attempts must be a finite number >= 1' };
+    return { ok: true, value: Math.min(5, Math.max(1, Math.round(n))) };
+  }
+
+  private validateSpecialist(value: unknown): { ok: true; id: string } | { ok: false; error: string } {
+    const id = String(value ?? '').trim().toLowerCase();
+    if (!id) return { ok: true, id: '' };
+    if (!VALID_SPECIALIST_IDS.has(id)) return { ok: false, error: `unknown specialist "${id}"; choose one of: ${[...VALID_SPECIALIST_IDS].join(', ')}` };
+    return { ok: true, id };
+  }
+
+  private nodesAreNearDuplicate(candidate: { title: string; description?: string; target?: string; vulnClass?: string; specialist?: string; direction?: string; parentIds?: string[]; hypothesisId?: string }, node: ExplorationNode): { match: boolean; reason?: string } {
+    if (node.kind === 'goal') return { match: false };
+    if (candidate.parentIds?.includes(node.id) || candidate.hypothesisId === node.id) return { match: false };
+    const candDir = normalizeDirection(candidate.direction || `${candidate.title} ${candidate.target ?? ''}`);
+    const nodeDir = normalizeDirection(node.direction || `${node.title} ${node.target}`);
+    if (candDir && candDir === nodeDir) return { match: true, reason: 'exact normalized direction' };
+    const candPath = canonicalPath(candidate.target ?? '');
+    const nodePath = canonicalPath(node.target);
+    const candClass = classFamily(candidate.vulnClass ?? '');
+    const nodeClass = classFamily(node.vulnClass);
+    const candSpec = String(candidate.specialist ?? '').trim().toLowerCase();
+    const candText = `${candidate.title} ${candidate.description ?? ''}`;
+    const nodeText = `${node.title} ${node.description}`;
+    if (candPath && nodePath && candPath === nodePath) {
+      if (candClass && nodeClass && candClass === nodeClass) return { match: true, reason: `same canonical target ${candPath} and vulnerability class family ${candClass}` };
+      if ((!candClass || !nodeClass) && candSpec && node.specialist === candSpec && tokenSimilarity(candText, nodeText) >= 0.6) return { match: true, reason: `same target ${candPath}, specialist ${candSpec}, and similar hypothesis wording` };
+      if (tokenSimilarity(candText, nodeText) >= 0.8) return { match: true, reason: `same target ${candPath} and near-identical wording` };
+    }
+    const sim = tokenSimilarity(candText, nodeText);
+    if (sim >= 0.85 && (!candClass || !nodeClass || candClass === nodeClass) && (!candSpec || !node.specialist || candSpec === node.specialist)) {
+      return { match: true, reason: `near-duplicate wording (similarity ${sim.toFixed(2)})` };
+    }
+    return { match: false };
+  }
+
+  private findDuplicate(task: Task, candidate: { title: string; description?: string; target?: string; vulnClass?: string; specialist?: string; direction?: string; parentIds?: string[]; hypothesisId?: string; excludeId?: string }, nodes?: ExplorationNode[]): { active?: ExplorationNode; closed?: ExplorationNode; terminal?: ExplorationNode; reason?: string } {
+    const all = nodes ?? this.deps.exploration.list(task.id, { limit: 1000 });
+    const activeStatuses = new Set(['open', 'claimed', 'in_progress']);
+    let closed: ExplorationNode | undefined;
+    let closedReason = '';
+    let terminal: ExplorationNode | undefined;
+    let terminalReason = '';
+    for (const node of all) {
+      if (candidate.excludeId && node.id === candidate.excludeId) continue;
+      const near = this.nodesAreNearDuplicate(candidate, node);
+      if (!near.match) continue;
+      if (activeStatuses.has(node.status)) return { active: node, reason: near.reason };
+      if (node.status === 'closed') { closed = closed ?? node; closedReason = closedReason || (near.reason ?? ''); }
+      else if (['done', 'blocked', 'dead', 'superseded', 'failed'].includes(node.status)) { terminal = terminal ?? node; terminalReason = terminalReason || (near.reason ?? ''); }
+    }
+    if (closed) return { closed, reason: closedReason };
+    if (terminal) return { terminal, reason: terminalReason };
+    return {};
+  }
+
+  private buildScoringContext(task: Task, opts: { now?: Date; findings?: Finding[]; collabMessages?: Array<{ refs?: Record<string, unknown> }> } = {}): ScoringContext {
+    const findings = opts.findings ?? this.deps.findings.list({ taskId: task.id, limit: 500 });
+    const collabMessages = opts.collabMessages ?? this.deps.collab.list(task.id, { limit: 100 });
+    const coverageAll = this.deps.coverage.list(task.id, { limit: 2000 });
+    const coverageByEndpoint = new Map<string, CoverageEntry[]>();
+    for (const entry of coverageAll) {
+      for (const key of endpointKeys(entry.endpoint)) {
+        const list = coverageByEndpoint.get(key) ?? [];
+        list.push(entry);
+        coverageByEndpoint.set(key, list);
+      }
+    }
+    const allNodes = this.deps.exploration.list(task.id, { limit: 1000 });
+    const nodesById = new Map(allNodes.map((n) => [n.id, n]));
+    return { now: opts.now, findings, collabMessages, coverageByEndpoint, coverageAll, nodesById, allNodes };
+  }
+
+  private coverageForNode(node: ExplorationNode, ctx: ScoringContext): CoverageEntry[] {
+    const out = new Map<string, CoverageEntry>();
+    for (const key of endpointKeys(node.target)) {
+      for (const entry of ctx.coverageByEndpoint.get(key) ?? []) out.set(entry.id, entry);
+    }
+    return [...out.values()];
+  }
+
+  /** Deterministic planner-input validation used for both API/gateway callers and model-proposed actions. */
+  validateProposal(task: Task, input: { kind?: string; title?: string; specialist?: string; priority?: unknown; maxAttempts?: unknown }): { ok: boolean; error?: string } {
+    const spec = this.validateSpecialist(input.specialist);
+    if (!spec.ok) return spec;
+    if (input.priority !== undefined) { const pr = this.normalizePriority(input.priority); if (!pr.ok) return pr; }
+    if (input.maxAttempts !== undefined) { const ma = this.normalizeMaxAttempts(input.maxAttempts); if (!ma.ok) return ma; }
+    if (input.kind !== undefined && !['goal', 'intent', 'hypothesis', 'coverage_gap', 'asset_investigation', 'operator_focus', 'chain_hypothesis'].includes(input.kind)) return { ok: false, error: `unsupported exploration kind "${input.kind}"` };
+    void task;
+    return { ok: true };
+  }
+
+  /** Seed coverage/asset hypotheses idempotently with preloaded indexes (no per-node N+1 queries). */
   seed(task: Task): ExplorationNode[] {
     const existing = this.deps.exploration.list(task.id, { limit: 1000 });
-    const has = (title: string, target: string) => existing.some((n) => n.title === title && n.target === target);
     const createdNodes: ExplorationNode[] = [];
     let created = 0;
+    const trackedClass = new Set<string>();
+    const trackedPathSpecialist = new Set<string>();
+    const track = (path: string, cls: string, specialist: string) => {
+      const p = canonicalPath(path);
+      if (p && cls) trackedClass.add(`${p}::${classFamily(cls)}`);
+      if (p && specialist) trackedPathSpecialist.add(`${p}::${specialist}`);
+    };
+    for (const n of existing) {
+      track(n.target, n.vulnClass, n.specialist);
+    }
+    const coverageAll = this.deps.coverage.list(task.id, { limit: 2000 });
+    const coverageByEndpoint = new Map<string, CoverageEntry[]>();
+    const coveredPaths = new Set<string>();
+    for (const entry of coverageAll) {
+      const path = canonicalPath(entry.endpoint);
+      if (path) coveredPaths.add(path);
+      for (const key of endpointKeys(entry.endpoint)) {
+        const list = coverageByEndpoint.get(key) ?? [];
+        list.push(entry);
+        coverageByEndpoint.set(key, list);
+      }
+    }
     const frontier = this.deps.coverage.intelligenceFrontier(task.id);
     for (const gap of frontier) {
       if (created >= 14) break;
       if (gap.priority > 2) continue;
-      const classes = gap.missingClasses.slice(0, 3);
+      const gapPath = canonicalPath(gap.endpoint);
+      const untracked = gap.missingClasses.filter((c) => !trackedClass.has(`${gapPath}::${classFamily(c)}`));
+      const classes = untracked.slice(0, 3);
+      if (!classes.length) continue;
       const specialist = inferSpecialist('', gap.endpoint);
+      // An active broad investigation for this endpoint and specialist already covers the gap; don't seed duplicate checklist work.
+      if (existing.some((n) => ['open', 'claimed', 'in_progress'].includes(n.status) && ['asset_investigation', 'operator_focus'].includes(n.kind) && canonicalPath(n.target) === gapPath && (!n.specialist || n.specialist === specialist))) continue;
       const title = `${gap.method} ${gap.endpoint}: ${classes.map(inferVulnClass).join(', ')}`;
-      if (has(title, gap.endpoint)) continue;
+      const candidate = { title, target: gap.endpoint, vulnClass: classes[0] ?? '', specialist, direction: normalizeDirection(`${gap.method} ${gap.endpoint} ${classes.join(',')}`) };
+      if (existing.some((n) => this.nodesAreNearDuplicate(candidate, n).match)) continue;
       const bundle = recommendPlaybookBundles({ roleId: specialist, categories: classes, endpoints: [gap.endpoint], query: gap.reason, limit: 1 })[0];
       const skills = [...new Set([...(bundle?.skills ?? []), ...recommendSkills({ roleId: specialist, categories: classes, endpoints: [gap.endpoint], profile: task.profile, limit: 5 })])].slice(0, 7);
       const node = this.deps.exploration.create({
         taskId: task.id, kind: 'coverage_gap', title, description: `${gap.reason}. Test meaningful ${classes.join(', ')} hypotheses on this endpoint using baseline/negative controls before claiming coverage.`,
-        priority: gap.priority, target: gap.endpoint, vulnClass: classes[0] ?? '', specialist, direction: normalizeDirection(`${gap.method} ${gap.endpoint} ${classes.join(',')}`),
+        priority: gap.priority, target: gap.endpoint, vulnClass: classes[0] ?? '', specialist, direction: candidate.direction,
         skillNames: skills,
         expectedEvidence: 'Fresh Traffic-ID/Artifact-ID demonstrating a concrete security impact with negative control; otherwise record negative coverage.',
         metadata: { method: gap.method, missingClasses: gap.missingClasses, testedClasses: gap.testedClasses, route: 'api_or_web', playbookBundle: bundle?.id ?? null, playbookRationale: bundle?.rationale ?? null }, createdBy: 'planner', maxAttempts: 2,
       });
       existing.push(node); createdNodes.push(node); created++;
+      track(gap.endpoint, node.vulnClass, specialist);
     }
     const assets = this.deps.assets.list({ projectId: task.projectId, type: 'endpoint', limit: 300 });
     for (const a of assets) {
@@ -166,38 +374,42 @@ export class PlannerService {
       const ep = a.value.toLowerCase();
       if (!/\/api\/|graphql|login|oauth|auth|admin|account|invite|checkout|payment|order|user|tenant|webhook|upload|reset|profile/.test(ep)) continue;
       let path = a.value; try { path = new URL(a.value).pathname; } catch { /* keep */ }
-      const hasCoverage = this.deps.coverage.list(task.id, { endpoint: path, limit: 1 }).length > 0;
-      if (hasCoverage) continue;
+      const pathKey = canonicalPath(path);
+      if (coveredPaths.has(pathKey)) continue;
       const specialist = inferSpecialist('', path);
+      if (trackedPathSpecialist.has(`${pathKey}::${specialist}`)) continue;
       const title = `Map and test ${path} (${specialist})`;
-      if (has(title, a.value)) continue;
+      const candidate = { title, target: a.value, specialist, direction: normalizeDirection(`endpoint ${path} ${specialist}`) };
+      if (existing.some((n) => this.nodesAreNearDuplicate(candidate, n).match)) continue;
       const node = this.deps.exploration.create({
         taskId: task.id, kind: 'asset_investigation', title, description: `High-value observed endpoint discovered at ${a.value}. Determine auth/role context, inputs and test plausible ${specialist} weaknesses with controls.`,
-        priority: /admin|tenant|billing|payment|invite|role|token|session|reset/.test(ep) ? 1 : 2, target: a.value, specialist, direction: normalizeDirection(`endpoint ${path} ${specialist}`),
+        priority: /admin|tenant|billing|payment|invite|role|token|session|reset/.test(ep) ? 1 : 2, target: a.value, specialist, direction: candidate.direction,
         skillNames: recommendSkills({ roleId: specialist, endpoints: [a.value], profile: task.profile, limit: 6 }),
         expectedEvidence: 'Traffic evidence of behavior/hypothesis outcome and coverage cell; candidate only with reproducible impact.', metadata: { assetId: a.id }, createdBy: 'planner', maxAttempts: 2,
       });
       existing.push(node); createdNodes.push(node); created++;
+      trackedPathSpecialist.add(`${pathKey}::${specialist}`);
     }
     const findings = this.deps.findings.list({ taskId: task.id, limit: 200 });
     if (findings.filter((f) => f.verificationStatus === 'confirmed').length >= 2) {
       const title = 'Analyze relationships among verified findings';
-      if (!has(title, task.id)) {
-        createdNodes.push(this.deps.exploration.create({ taskId: task.id, kind: 'chain_hypothesis', title, description: 'Multiple verified findings exist; inspect prerequisites/trust boundaries for possible real attack chain.', priority: 2, target: task.id, specialist: 'chain-analyst', skillNames: ['chain-analysis', 'verification', 'impact-escalation'], expectedEvidence: 'Chain verification with fresh evidence; reject unrelated combinations.', metadata: {}, createdBy: 'planner' }));
-        created++;
+      if (!existing.some((n) => n.title === title && n.target === task.id)) {
+        const node = this.deps.exploration.create({ taskId: task.id, kind: 'chain_hypothesis', title, description: 'Multiple verified findings exist; inspect prerequisites/trust boundaries for possible real attack chain.', priority: 2, target: task.id, specialist: 'chain-analyst', skillNames: ['chain-analysis', 'verification', 'impact-escalation'], expectedEvidence: 'Chain verification with fresh evidence; reject unrelated combinations.', metadata: {}, createdBy: 'planner' });
+        createdNodes.push(node); existing.push(node); created++;
       }
     }
-    // Infer hypotheses from high-value unresolved coverage/asset surfaces so the graph contains reasoning nodes, not only checklist nodes.
-    const openNodes = this.deps.exploration.list(task.id, { status: 'open,claimed,in_progress', limit: 200 });
-    if (openNodes.length && !openNodes.some((n) => n.kind === 'hypothesis') && !existing.some((n) => n.kind === 'hypothesis')) {
+    // Infer falsifiable hypotheses from high-value unresolved coverage/asset surfaces so the graph contains reasoning nodes, not only checklist nodes.
+    const openNodes = existing.filter((n) => ['open', 'claimed', 'in_progress'].includes(n.status));
+    if (openNodes.length && !existing.some((n) => n.kind === 'hypothesis')) {
       const top = this.scoreFrontier(task).slice(0, 3);
       for (const item of top) {
         const hypTitle = `Hypothesis: ${item.node.vulnClass || item.node.specialist || 'security'} weakness on ${item.node.target || item.node.title}`;
-        if (existing.some((n) => n.kind === 'hypothesis' && n.title === hypTitle)) continue;
+        const candidate = { title: hypTitle, target: item.node.target, vulnClass: item.node.vulnClass, specialist: item.node.specialist, direction: item.node.direction || normalizeDirection(hypTitle) };
+        if (existing.some((n) => this.nodesAreNearDuplicate(candidate, n).match)) continue;
         const hyp = this.deps.exploration.create({
           taskId: task.id, kind: 'hypothesis', title: hypTitle.slice(0, 280),
           description: `Falsifiable research hypothesis derived from ${item.node.kind} ${item.node.id}: ${item.node.description || item.node.title}. Predict observable behavior that would confirm or falsify the claim, with baseline/negative controls.`,
-          priority: item.node.priority, target: item.node.target, vulnClass: item.node.vulnClass, specialist: item.node.specialist, direction: item.node.direction || normalizeDirection(item.node.title),
+          priority: item.node.priority, target: item.node.target, vulnClass: item.node.vulnClass, specialist: item.node.specialist, direction: candidate.direction,
           skillNames: item.node.skillNames, expectedEvidence: item.node.expectedEvidence, metadata: { derivedFrom: item.node.id, scoringRationale: item.rationale }, createdBy: 'planner', maxAttempts: 2,
         });
         createdNodes.push(hyp); existing.push(hyp); created++;
@@ -210,44 +422,57 @@ export class PlannerService {
 
   createGoal(task: Task, input: { title: string; description?: string; priority?: number }): ExplorationNode {
     const title = input.title.trim().slice(0, 280);
+    if (title.length < 4) throw new Error('goal title must be at least 4 characters');
+    const pr = this.normalizePriority(input.priority, 1);
+    if (!pr.ok) throw new Error(pr.error);
     const existing = this.deps.exploration.list(task.id, { kind: 'goal', limit: 200 });
-    const dup = existing.find((g) => normalizeDirection(g.title) === normalizeDirection(title));
+    const dup = existing.find((g) => normalizeDirection(g.title) === normalizeDirection(title) || this.nodesAreNearDuplicate({ title, description: input.description, target: task.target }, g).match);
     if (dup) return dup;
-    return this.deps.exploration.create({ taskId: task.id, kind: 'goal', title, description: input.description ?? '', priority: input.priority ?? 1, target: task.target, expectedEvidence: 'Explicit deliverables/security outcomes satisfied with evidence or documented waiver.', metadata: { goal: true }, createdBy: 'operator', status: 'open' });
+    return this.deps.exploration.create({ taskId: task.id, kind: 'goal', title, description: input.description ?? '', priority: pr.value, target: task.target, expectedEvidence: 'Explicit deliverables/security outcomes satisfied with evidence or documented waiver.', metadata: { goal: true }, createdBy: 'operator', status: 'open' });
   }
 
-  upsertHypothesis(task: Task, input: { id?: string; hypothesis?: string; direction?: string; status?: string; closeReason?: string; newEvidence?: string; reopenReason?: string; priority?: number; specialist?: string; target?: string; vulnClass?: string }): { ok: boolean; node?: ExplorationNode; error?: string; reopened?: boolean; closed?: boolean } {
+  upsertHypothesis(task: Task, input: { id?: string; hypothesis?: string; direction?: string; status?: string; closeReason?: string; newEvidence?: string; reopenReason?: string; priority?: number; specialist?: string; target?: string; vulnClass?: string; metadata?: Record<string, unknown>; createdBy?: string; maxAttempts?: number }): { ok: boolean; node?: ExplorationNode; error?: string; reopened?: boolean; closed?: boolean } {
     const statusRaw = String(input.status ?? 'open').toLowerCase();
-    const status = statusRaw === 'closed' ? 'closed' : 'open';
-    if (status !== 'open' && status !== 'closed') return { ok: false, error: 'status must be open or closed' };
+    if (statusRaw !== 'open' && statusRaw !== 'closed') return { ok: false, error: 'status must be open or closed' };
+    const status = statusRaw;
+    const pr = this.normalizePriority(input.priority, 2);
+    if (!pr.ok) return { ok: false, error: pr.error };
+    const specCheck = this.validateSpecialist(input.specialist);
+    if (!specCheck.ok) return { ok: false, error: specCheck.error };
+    const ma = this.normalizeMaxAttempts(input.maxAttempts, 2);
+    if (!ma.ok) return { ok: false, error: ma.error };
     if (input.id) {
       const cur = this.deps.exploration.get(input.id);
       if (!cur || cur.taskId !== task.id) return { ok: false, error: `hypothesis ${input.id} not found` };
       const wasClosed = cur.kind === 'hypothesis' && (cur.status === 'closed' || Boolean(cur.closeReason) && cur.metadata?.closed === true);
       if (status === 'closed') {
         if (!input.closeReason?.trim()) return { ok: false, error: 'close_reason is required when closing a hypothesis' };
-        const updated = this.deps.exploration.update(task.id, cur.id, { status: 'closed', closeReason: input.closeReason.trim().slice(0, 1000), metadata: { ...cur.metadata, closed: true, closedAt: nowIso(), closedBy: 'planner' } });
+        const updated = this.deps.exploration.update(task.id, cur.id, { status: 'closed', closeReason: input.closeReason.trim().slice(0, 1000), metadata: { ...cur.metadata, ...(input.metadata ?? {}), closed: true, closedAt: nowIso(), closedBy: 'planner' } });
         return { ok: true, node: updated, closed: true };
       }
       if (wasClosed) {
         if (!input.newEvidence?.trim() || !input.reopenReason?.trim()) return { ok: false, error: 'reopening a closed hypothesis requires both new_evidence and reopen_reason' };
-        const updated = this.deps.exploration.update(task.id, cur.id, { status: 'open', reopenReason: input.reopenReason.trim().slice(0, 1000), metadata: { ...cur.metadata, closed: false, reopenedAt: nowIso(), newEvidence: input.newEvidence.trim().slice(0, 1000) } });
+        const updated = this.deps.exploration.update(task.id, cur.id, { status: 'open', attempts: 0, claimToken: null, leaseExpiresAt: null, claimedBy: '', reopenReason: input.reopenReason.trim().slice(0, 1000), metadata: { ...cur.metadata, ...(input.metadata ?? {}), closed: false, reopenedAt: nowIso(), newEvidence: input.newEvidence.trim().slice(0, 1000) } });
         return { ok: true, node: updated, reopened: true };
       }
-      const updated = this.deps.exploration.update(task.id, cur.id, { title: input.hypothesis?.trim() || cur.title, status: 'open', direction: input.direction ?? cur.direction, priority: input.priority ?? cur.priority, specialist: input.specialist ?? cur.specialist, target: input.target ?? cur.target, vulnClass: input.vulnClass ?? cur.vulnClass, metadata: { ...cur.metadata, closed: false } });
+      const updated = this.deps.exploration.update(task.id, cur.id, { title: input.hypothesis?.trim() || cur.title, status: 'open', direction: input.direction !== undefined ? normalizeDirection(input.direction) : cur.direction, priority: input.priority !== undefined ? pr.value : cur.priority, specialist: specCheck.id || cur.specialist, target: input.target ?? cur.target, vulnClass: input.vulnClass ?? cur.vulnClass, maxAttempts: input.maxAttempts !== undefined ? ma.value : cur.maxAttempts, metadata: { ...cur.metadata, ...(input.metadata ?? {}), closed: false } });
       return { ok: true, node: updated };
     }
     const hypText = String(input.hypothesis ?? '').trim();
     if (hypText.length < 8) return { ok: false, error: 'hypothesis must be at least 8 characters when creating' };
     if (status === 'closed') return { ok: false, error: 'cannot create a closed hypothesis without prior open hypothesis; create open first or supply id' };
-    const existing = this.deps.exploration.list(task.id, { kind: 'hypothesis', limit: 500 });
-    const dir = normalizeDirection(input.direction || hypText);
-    const dup = existing.find((n) => normalizeDirection(n.direction || n.title) === dir);
-    if (dup) return { ok: true, node: dup };
+    const target = String(input.target ?? task.target).trim();
+    const vulnClass = String(input.vulnClass ?? '').trim();
+    const specialist = specCheck.id || inferSpecialist(vulnClass, target);
+    const dir = normalizeDirection(input.direction || `${hypText} ${target}`);
+    const dup = this.findDuplicate(task, { title: hypText, target, vulnClass, specialist, direction: dir });
+    if (dup.active) return { ok: true, node: dup.active };
+    if (dup.closed) return { ok: false, error: `hypothesis duplicates closed hypothesis ${dup.closed.id} (${dup.closed.closeReason || 'closed'}); provide new evidence and reopen it before re-investigating` };
+    if (dup.terminal) return { ok: false, error: `hypothesis duplicates existing ${dup.terminal.status} node ${dup.terminal.id}; update/reopen the existing node instead of creating a near duplicate` };
     const node = this.deps.exploration.create({
       taskId: task.id, kind: 'hypothesis', title: hypText.slice(0, 300), description: `Falsifiable hypothesis (direction=${dir}). State prediction, controls and counterevidence.`,
-      direction: dir, priority: input.priority ?? 2, target: input.target ?? task.target, vulnClass: input.vulnClass ?? '', specialist: input.specialist ?? inferSpecialist(input.vulnClass ?? '', input.target ?? ''),
-      expectedEvidence: 'Fresh reproducible evidence with baseline/negative control supporting or refuting the hypothesis.', metadata: { closed: false }, createdBy: 'planner', maxAttempts: 2,
+      direction: dir, priority: pr.value, target, vulnClass, specialist,
+      expectedEvidence: 'Fresh reproducible evidence with baseline/negative control supporting or refuting the hypothesis.', metadata: { closed: false, ...(input.metadata ?? {}) }, createdBy: input.createdBy ?? 'planner', maxAttempts: ma.value,
     });
     return { ok: true, node };
   }
@@ -255,27 +480,31 @@ export class PlannerService {
   addIntent(task: Task, input: IntentInput): { ok: boolean; node?: ExplorationNode; existing?: ExplorationNode; error?: string; duplicate?: boolean } {
     const title = String(input.title ?? '').trim();
     if (title.length < 4) return { ok: false, error: 'intent title must be at least 4 characters' };
+    const kind = String(input.kind ?? 'intent');
+    const proposal = this.validateProposal(task, { kind, title, specialist: input.specialist, priority: input.priority, maxAttempts: input.maxAttempts });
+    if (!proposal.ok) return { ok: false, error: proposal.error };
     const target = String(input.target ?? '').trim();
+    const vulnClass = String(input.vulnClass ?? '').trim();
+    const specCheck = this.validateSpecialist(input.specialist);
+    if (!specCheck.ok) return { ok: false, error: specCheck.error };
+    const specialist = specCheck.id || inferSpecialist(vulnClass, target);
+    if (!VALID_SPECIALIST_IDS.has(specialist)) return { ok: false, error: `unknown specialist "${specialist}"` };
     const dir = normalizeDirection(input.direction || `${title} ${target}`);
-    if (dir) {
-      const existing = this.deps.exploration.list(task.id, { status: 'open,claimed,in_progress', limit: 1000 }).find((n) => (n.kind === 'intent' || n.kind === 'coverage_gap' || n.kind === 'asset_investigation' || n.kind === 'operator_focus') && normalizeDirection(n.direction || `${n.title} ${n.target}`) === dir);
-      if (existing) return { ok: true, node: existing, existing, duplicate: true };
-      const closedHyp = this.deps.exploration.list(task.id, { kind: 'hypothesis', status: 'closed', limit: 500 }).find((h) => normalizeDirection(h.direction || h.title) === dir || (input.hypothesisId && h.id === input.hypothesisId));
-      if (closedHyp && input.metadata?.reopenReason) {
-        // Explicit reopen requires new evidence; otherwise block duplicate of closed direction.
-      } else if (closedHyp) {
-        const hypMatches = normalizeDirection(closedHyp.direction || closedHyp.title) === dir || input.hypothesisId === closedHyp.id;
-        if (hypMatches) return { ok: false, error: `direction duplicates closed hypothesis ${closedHyp.id} (${closedHyp.closeReason || 'closed'}); provide new evidence and reopen the hypothesis before re-investigating` };
-      }
-    }
-    const specialist = input.specialist || inferSpecialist(input.vulnClass ?? '', target);
-    const bundle = recommendPlaybookBundles({ roleId: specialist, categories: input.vulnClass ? [input.vulnClass] : [], endpoints: target ? [target] : [], query: `${title} ${input.description ?? ''}`, limit: 1 })[0];
-    const skillNames = input.skillNames?.length ? input.skillNames : [...new Set([...(bundle?.skills ?? []), ...recommendSkills({ roleId: specialist, endpoints: target ? [target] : [], categories: input.vulnClass ? [input.vulnClass] : [], query: `${title} ${input.description ?? ''}`, profile: task.profile, limit: 5 })])].slice(0, 7);
+    const pr = this.normalizePriority(input.priority, 2);
+    if (!pr.ok) return { ok: false, error: pr.error };
+    const ma = this.normalizeMaxAttempts(input.maxAttempts, 2);
+    if (!ma.ok) return { ok: false, error: ma.error };
+    const dup = this.findDuplicate(task, { title, description: input.description, target, vulnClass, specialist, direction: dir, parentIds: input.parentIds, hypothesisId: input.hypothesisId });
+    if (dup.active) return { ok: true, node: dup.active, existing: dup.active, duplicate: true };
+    if (dup.closed) return { ok: false, error: `direction duplicates closed hypothesis ${dup.closed.id} (${dup.closed.closeReason || 'closed'}); provide new evidence and reopen the hypothesis before re-investigating` };
+    if (dup.terminal) return { ok: false, error: `direction duplicates existing ${dup.terminal.status} work item ${dup.terminal.id}; update/reopen that node instead of duplicating work` };
+    const bundle = recommendPlaybookBundles({ roleId: specialist, categories: vulnClass ? [vulnClass] : [], endpoints: target ? [target] : [], query: `${title} ${input.description ?? ''}`, limit: 1 })[0];
+    const skillNames = input.skillNames?.length ? input.skillNames : [...new Set([...(bundle?.skills ?? []), ...recommendSkills({ roleId: specialist, endpoints: target ? [target] : [], categories: vulnClass ? [vulnClass] : [], query: `${title} ${input.description ?? ''}`, profile: task.profile, limit: 5 })])].slice(0, 7);
     const node = this.deps.exploration.create({
-      taskId: task.id, kind: input.kind || 'intent', title: title.slice(0, 300), description: input.description ?? input.objective ?? title, priority: input.priority ?? 2,
-      target, vulnClass: input.vulnClass ?? '', specialist, direction: dir, skillNames, expectedEvidence: input.expectedEvidence ?? 'Fresh evidence with baseline/negative control supporting or refuting the hypothesis; record negative coverage otherwise.',
+      taskId: task.id, kind, title: title.slice(0, 300), description: input.description ?? input.objective ?? title, priority: pr.value,
+      target, vulnClass, specialist, direction: dir, skillNames, expectedEvidence: input.expectedEvidence ?? 'Fresh evidence with baseline/negative control supporting or refuting the hypothesis; record negative coverage otherwise.',
       metadata: { objective: input.objective ?? title, completionCondition: input.completionCondition ?? 'Hypothesis confirmed with impact evidence or falsified with negative coverage; update frontier/collab.', playbookBundle: bundle?.id ?? null, playbookRationale: bundle?.rationale ?? null, ...(input.metadata ?? {}) },
-      createdBy: input.createdBy ?? 'planner', parentIds: input.parentIds ?? [], maxAttempts: input.maxAttempts ?? 2,
+      createdBy: input.createdBy ?? 'planner', parentIds: input.parentIds ?? [], maxAttempts: ma.value,
     });
     for (const pid of input.parentIds ?? []) { try { this.deps.exploration.addEdge(task.id, pid, node.id, 'prerequisite'); } catch { /* ignore */ } }
     if (input.hypothesisId) { try { this.deps.exploration.addEdge(task.id, input.hypothesisId, node.id, 'derived_from'); } catch { /* ignore */ } }
@@ -286,11 +515,14 @@ export class PlannerService {
     const node = this.deps.exploration.get(nodeId);
     if (!node || node.taskId !== task.id) return { ok: false, error: 'intent not found' };
     if (!['open', 'failed'].includes(node.status)) return { ok: false, error: `intent ${node.id} is ${node.status}; cannot claim` };
+    const attempts = Number(node.attempts ?? 0);
+    const maxAttempts = Math.max(1, Number(node.maxAttempts ?? 2));
+    if (attempts >= maxAttempts) return { ok: false, error: `intent ${node.id} exhausted max attempts (${attempts}/${maxAttempts}); update/reopen or create a new hypothesis with new evidence` };
     const now = opts.now ?? new Date();
     const leaseMs = Math.max(5000, opts.leaseMs ?? 180000);
     const claimToken = randomToken(12);
     const updated = this.deps.exploration.update(task.id, node.id, {
-      status: 'claimed', claimedBy: worker, claimToken, claimedAt: now.toISOString(), lastHeartbeatAt: now.toISOString(), leaseExpiresAt: new Date(now.getTime() + leaseMs).toISOString(), attempts: Number(node.attempts ?? 0) + 1, assignedTo: worker,
+      status: 'claimed', claimedBy: worker, claimToken, claimedAt: now.toISOString(), lastHeartbeatAt: now.toISOString(), leaseExpiresAt: new Date(now.getTime() + leaseMs).toISOString(), attempts: attempts + 1, assignedTo: worker,
     });
     return { ok: true, node: updated };
   }
@@ -318,7 +550,7 @@ export class PlannerService {
     if (!node || node.taskId !== task.id) return { ok: false, error: 'intent not found' };
     if (opts.claimToken && node.claimToken && opts.claimToken !== node.claimToken) return { ok: false, error: 'claim token mismatch (lease lost)' };
     const attempts = Number(node.attempts ?? 0);
-    const maxAttempts = Number(node.maxAttempts ?? 2);
+    const maxAttempts = Math.max(1, Number(node.maxAttempts ?? 2));
     const retryable = attempts < maxAttempts;
     const updated = this.deps.exploration.update(task.id, nodeId, {
       status: retryable ? 'open' : 'failed', claimToken: null, leaseExpiresAt: null, claimedBy: '', assignedTo: '', result: `${opts.error ?? 'worker failed'}`.slice(0, 2000),
@@ -334,7 +566,7 @@ export class PlannerService {
     for (const node of this.deps.exploration.activeLeases(task.id)) {
       if (!node.leaseExpiresAt || node.leaseExpiresAt >= nowIsoStr) continue;
       const attempts = Number(node.attempts ?? 0);
-      const retryable = attempts < Number(node.maxAttempts ?? 2);
+      const retryable = attempts < Math.max(1, Number(node.maxAttempts ?? 2));
       const updated = this.deps.exploration.update(task.id, node.id, {
         status: retryable ? 'open' : 'failed', claimToken: null, leaseExpiresAt: null, claimedBy: '', result: retryable ? '' : 'lease expired after max attempts',
         metadata: { ...node.metadata, recoveredAt: nowIsoStr, lastError: 'worker lease expired (worker crashed/paused/timed out)' },
@@ -344,40 +576,82 @@ export class PlannerService {
     return recovered;
   }
 
-  /** Event-triggered graph updates for continuous replanning. */
+  /** Event-triggered graph updates for continuous replanning. All triggers are deduped through the same semantic guard. */
   applyTrigger(task: Task, trigger: string, detail: Record<string, unknown> = {}): ExplorationNode[] {
     const created: ExplorationNode[] = [];
     const trig = String(trigger || 'manual');
+    const endpoints = (() => {
+      const raw = detail.endpoints;
+      const list = Array.isArray(raw) ? raw.map(String) : [];
+      const one = String(detail.endpoint ?? detail.url ?? detail.target ?? '').trim();
+      if (one) list.unshift(one);
+      return [...new Set(list.map((s) => s.trim()).filter(Boolean))].slice(0, 10);
+    })();
     if (trig === 'new_endpoint' || trig === 'new_asset') {
-      const endpoint = String(detail.endpoint ?? detail.url ?? detail.target ?? '').trim();
-      if (endpoint && HIGH_VALUE_RE.test(endpoint)) {
-        const res = this.addIntent(task, { title: `Investigate discovered endpoint ${endpoint}`, target: endpoint, description: `New in-scope endpoint discovered during assessment (${String(detail.source ?? 'runtime')}). Determine auth/role/data behavior and test plausible weaknesses with controls.`, kind: 'asset_investigation', createdBy: 'planner_trigger', priority: 2, metadata: { trigger: trig } });
+      for (const endpoint of endpoints) {
+        if (!HIGH_VALUE_RE.test(endpoint)) continue;
+        const res = this.addIntent(task, { title: `Investigate discovered endpoint ${endpoint}`, target: endpoint, description: `New in-scope endpoint discovered during assessment (${String(detail.source ?? 'runtime')}). Determine auth/role/data behavior and test plausible weaknesses with controls.`, kind: 'asset_investigation', createdBy: 'planner_trigger', priority: 2, metadata: { trigger: trig, source: String(detail.source ?? 'runtime') } });
         if (res.node && !res.duplicate) created.push(res.node);
       }
-    } else if (trig === 'candidate_created' || trig === 'validator_triage' || trig === 'finding_verified' || trig === 'specialist_report' || trig === 'chain_discovered' || trig === 'hypothesis_falsified' || trig === 'coverage_gap') {
-      const findingId = String(detail.findingId ?? ''); const endpoint = String(detail.endpoint ?? ''); const category = String(detail.category ?? '');
-      if (trig === 'finding_verified' && endpoint) {
+    } else if (trig === 'coverage_gap') {
+      const endpoint = endpoints[0] ?? '';
+      if (endpoint) {
+        let missing = Array.isArray(detail.missingClasses) ? (detail.missingClasses as unknown[]).map(String) : [];
+        if (!missing.length) {
+          const gap = this.deps.coverage.intelligenceFrontier(task.id).find((g) => canonicalPath(g.endpoint) === canonicalPath(endpoint));
+          missing = gap?.missingClasses ?? [];
+        }
+        if (missing.length) {
+          const specialist = inferSpecialist('', endpoint);
+          const res = this.addIntent(task, { title: `Test ${missing.slice(0, 3).map(inferVulnClass).join(', ')} coverage gap on ${endpoint}`, target: endpoint, vulnClass: missing[0] ?? '', specialist, description: `Coverage trigger detected untested classes (${missing.join(', ')}). Test with baseline/negative controls before claiming coverage.`, kind: 'coverage_gap', createdBy: 'planner_trigger', priority: HIGH_VALUE_RE.test(endpoint) ? 1 : 2, metadata: { trigger: trig, missingClasses: missing, method: String(detail.method ?? 'GET') } });
+          if (res.node && !res.duplicate) created.push(res.node);
+        }
+      }
+    } else if (trig === 'finding_verified') {
+      const findingId = String(detail.findingId ?? ''); const endpoint = endpoints[0] ?? ''; const category = String(detail.category ?? '');
+      if (detail.verdict && String(detail.verdict) !== 'confirmed') return created;
+      if (endpoint) {
         const res = this.addIntent(task, { title: `Test related impact/escalation paths around ${category || 'verified'} finding on ${endpoint}`, target: endpoint, vulnClass: category, description: 'Verified finding may have adjacent authorization/impact paths on related objects or workflows. Check related endpoints/identities; avoid duplicating the already-verified issue.', kind: 'hypothesis', createdBy: 'planner_trigger', priority: 2, metadata: { trigger: trig, sourceFindingId: findingId } });
         if (res.node && !res.duplicate) created.push(res.node);
       }
-      if (trig === 'candidate_created' || trig === 'validator_triage') {
-        const decision = String(detail.decision ?? '');
-        if (decision === 'reject' || decision === 'needs_evidence') {
-          const hyp = this.upsertHypothesis(task, { hypothesis: `Closed candidate hypothesis for ${findingId || endpoint || category}`, direction: normalizeDirection(`${category} ${endpoint} ${findingId}`), status: 'closed', closeReason: `validator triage: ${decision} (${String(detail.reasoning ?? '').slice(0, 200)})` });
-          if (hyp.node) created.push(hyp.node);
+    } else if (trig === 'validator_triage') {
+      const decision = String(detail.decision ?? '');
+      if (decision === 'reject' || decision === 'needs_evidence') {
+        const findingId = String(detail.findingId ?? ''); const endpoint = endpoints[0] ?? ''; const category = String(detail.category ?? '');
+        const hypDir = normalizeDirection(`${category} ${endpoint} ${findingId}`);
+        const existing = this.deps.exploration.list(task.id, { status: 'open,claimed,in_progress', limit: 500 }).find((n) => {
+          if (n.kind !== 'hypothesis' && n.kind !== 'intent') return false;
+          const src = String(n.metadata?.sourceFindingId ?? '');
+          return (findingId && src === findingId) || (endpoint && category && canonicalPath(n.target) === canonicalPath(endpoint) && classFamily(n.vulnClass) === classFamily(category)) || normalizeDirection(n.direction || n.title) === hypDir;
+        });
+        if (existing) {
+          const hyp = this.upsertHypothesis(task, { id: existing.id, status: 'closed', closeReason: `validator triage: ${decision} (${String(detail.reasoning ?? '').slice(0, 200)})` });
+          if (hyp.ok && hyp.node) created.push(hyp.node);
         }
       }
-      if (trig === 'chain_discovered' && detail.chainId) {
+    } else if (trig === 'chain_discovered') {
+      if (detail.chainId) {
         const res = this.addIntent(task, { title: `Validate chain hypothesis ${String(detail.chainId)}`, target: String(detail.target ?? task.target), description: 'A chain hypothesis was proposed from promoted findings; independently test full sequence and combined impact.', specialist: 'chain-analyst', kind: 'chain_hypothesis', createdBy: 'planner_trigger', priority: 1, metadata: { trigger: trig, chainId: String(detail.chainId) } });
         if (res.node && !res.duplicate) created.push(res.node);
       }
+    } else if (trig === 'hypothesis_falsified') {
+      const hid = String(detail.hypothesisId ?? detail.nodeId ?? '');
+      if (hid) {
+        const cur = this.deps.exploration.get(hid);
+        if (cur && cur.taskId === task.id && cur.status !== 'closed') {
+          const hyp = this.upsertHypothesis(task, { id: hid, status: 'closed', closeReason: String(detail.reason ?? 'falsified by test result').slice(0, 900) });
+          if (hyp.ok && hyp.node) created.push(hyp.node);
+        }
+      }
     }
+    // candidate_created and specialist_report are recorded by gateway/orchestrator and consumed as replanning
+    // triggers; they do not blindly create extra work items (avoid self-reinforcing dispatch loops).
     return created;
   }
 
   // ------------------------------- Scoring / frontier / cycles -------------------------------
 
-  private scoreNode(task: Task, node: ExplorationNode, profile: ReturnType<PlannerService['targetProfile']>, opts: { now?: Date; findings?: Finding[]; collabMessages?: Array<{ refs?: Record<string, unknown> }> } = {}): PlannerFrontierItem {
+  private scoreNode(task: Task, node: ExplorationNode, profile: ReturnType<PlannerService['targetProfile']>, ctx: ScoringContext): PlannerFrontierItem {
     const tech = profile.technologies.join(' ').toLowerCase();
     const rationale: string[] = [];
     let score = (4 - node.priority) * 10;
@@ -392,53 +666,103 @@ export class PlannerService {
       if ((vuln === 'xss' && /react|vue|angular|spa/.test(tech)) || (vuln === 'sqli' && /sql|mysql|postgres|prisma|sequelize/.test(tech)) || (vuln === 'graphql_authz' && /graphql/.test(tech)) || (vuln === 'auth' && /oauth|oidc|jwt|session/.test(tech))) { score += 5; rationale.push(`matches observed technology for ${vuln} +5`); }
     }
     if (node.priority === 1) rationale.push('planner priority 1');
-    const collab = opts.collabMessages ?? [];
-    if (collab.some((m) => m.refs?.nodeId === node.id)) { score += 3; rationale.push('worker discussed in collab +3'); }
-    // Novelty / repeated failure penalty.
+    if (ctx.collabMessages.some((m) => m.refs?.nodeId === node.id)) { score += 3; rationale.push('worker discussed in collab +3'); }
     const attempts = Number(node.attempts ?? 0);
     if (attempts > 0) { score -= Math.min(8, attempts * 2); rationale.push(`attempt penalty -${Math.min(8, attempts * 2)} (attempts=${attempts})`); }
-    // Dependency readiness.
-    const parentIds = node.parentIds ?? [];
+    // Dependency readiness from the preloaded graph snapshot.
     const blockedBy: string[] = [];
-    if (parentIds.length) {
-      for (const pid of parentIds) {
-        const p = this.deps.exploration.get(pid);
-        if (p && !['done', 'closed'].includes(p.status)) blockedBy.push(pid);
-      }
-      if (blockedBy.length) { score -= 12; rationale.push(`blocked by prerequisite(s): ${blockedBy.join(', ')} -12`); }
-      else { rationale.push('prerequisites satisfied +0'); }
+    for (const pid of node.parentIds ?? []) {
+      const p = ctx.nodesById.get(pid);
+      if (p && !['done', 'closed'].includes(p.status)) blockedBy.push(pid);
     }
-    // Findings/coverage context.
-    const findings = opts.findings ?? [];
-    if (node.target && findings.some((f) => f.endpoint && node.target.includes(f.endpoint.replace(/^https?:\/\/[^/]+/, '')) && f.lifecycle !== 'promoted')) { score -= 4; rationale.push('near existing candidate (avoid duplicate) -4'); }
-    const cov = this.deps.coverage.list(task.id, { endpoint: node.target, limit: 20 });
+    if (blockedBy.length) { score -= 12; rationale.push(`blocked by prerequisite(s): ${blockedBy.join(', ')} -12`); }
+    else if ((node.parentIds ?? []).length) rationale.push('prerequisites satisfied +0');
+    // Findings and coverage context from preloaded snapshots (no per-node repository queries).
+    const nodePath = canonicalPath(node.target);
+    const matchingFindings = nodePath ? ctx.findings.filter((f) => {
+      if (!f.endpoint || canonicalPath(f.endpoint) !== nodePath) return false;
+      return !node.vulnClass || classFamily(f.category) === classFamily(node.vulnClass) || classFamily(f.category) === '';
+    }) : [];
+    const confirmedNearby = matchingFindings.filter((f) => f.verificationStatus === 'confirmed' || f.lifecycle === 'promoted').length;
+    if (matchingFindings.some((f) => f.lifecycle !== 'promoted')) { score -= 4; rationale.push('near existing candidate (avoid duplicate) -4'); }
+    if (confirmedNearby) { score += Math.min(6, confirmedNearby * 2); rationale.push(`related verified finding context +${Math.min(6, confirmedNearby * 2)}`); }
+    const cov = this.coverageForNode(node, ctx);
     const nodeClass = node.vulnClass ? inferVulnClass(node.vulnClass) : '';
-    if (nodeClass && cov.some((c) => c.vulnClass === nodeClass && ['tested', 'negative', 'falsified', 'verified'].includes(c.status))) { score -= 8; rationale.push(`class ${nodeClass} already recorded on endpoint -8`); }
-    // Budget awareness.
+    const classCov = nodeClass ? cov.filter((c) => classFamily(c.vulnClass) === classFamily(nodeClass)) : [];
+    const testedClass = classCov.length > 0;
+    if (nodeClass && classCov.some((c) => ['tested', 'negative', 'falsified', 'verified'].includes(c.status))) { score -= 8; rationale.push(`class ${nodeClass} already recorded on endpoint -8`); }
     if (task.maxTurns && task.turns >= Math.max(1, Math.floor(task.maxTurns * 0.9))) { score -= 15; rationale.push('task near turn budget -15'); }
-    let expectedImpact = 55;
-    if (HIGH_VALUE_RE.test(node.target.toLowerCase())) expectedImpact += 20;
-    if (/xss|sql|ssrf|command|ssti|authz|idor|bola|tenant|auth|jwt|oauth|business_logic|race|mass_assignment|file_upload|path_traversal/i.test(node.vulnClass)) expectedImpact += 10;
+
+    // Expected impact: context-aware (surface value, class risk, nearby verified findings, known identities/tenants).
+    let expectedImpact = 50;
+    if (HIGH_VALUE_RE.test(node.target.toLowerCase())) expectedImpact += 18;
+    if (/xss|sql|ssrf|command|ssti|authz|idor|bola|tenant|auth|jwt|oauth|business_logic|race|mass_assignment|file_upload|path_traversal/i.test(node.vulnClass)) expectedImpact += 12;
+    if (confirmedNearby) expectedImpact += Math.min(10, confirmedNearby * 3);
     if (node.kind === 'chain_hypothesis') expectedImpact += 15;
-    expectedImpact = Math.min(100, expectedImpact);
-    const novelty = Math.max(0, 100 - attempts * 25 - (nodeClass && cov.some((c) => c.vulnClass === nodeClass) ? 25 : 0));
-    const confidence = node.kind === 'hypothesis' ? 60 : node.kind === 'coverage_gap' ? 50 : node.kind === 'chain_hypothesis' ? 55 : 45;
-    const cost = MUTATING_METHOD_RE.test(String(node.metadata?.method ?? '')) ? 30 : 12;
+    if (node.kind === 'operator_focus') expectedImpact += 8;
+    if (/tenant|admin|role|billing|payment|account/i.test(node.target) && (profile.tenants.length > 0 || profile.roles.length > 0)) expectedImpact += 5;
+    expectedImpact = Math.min(100, Math.max(0, expectedImpact));
+
+    // Novelty: attempts, class coverage and semantic similarity to other open/known graph nodes/findings.
+    let novelty = 100 - Math.min(50, attempts * 25) - (testedClass ? 20 : 0);
+    const nodeText = `${node.title} ${node.description} ${node.vulnClass}`;
+    for (const other of ctx.allNodes) {
+      if (other.id === node.id) continue;
+      if (other.kind === 'goal') continue;
+      const otherText = `${other.title} ${other.description} ${other.vulnClass}`;
+      const sim = tokenSimilarity(nodeText, otherText);
+      const samePathClass = canonicalPath(other.target) === nodePath && nodePath && classFamily(other.vulnClass) === classFamily(node.vulnClass) && classFamily(node.vulnClass);
+      if (samePathClass) novelty -= 30;
+      else if (sim >= 0.6) novelty -= Math.min(20, Math.round(sim * 20));
+      if (novelty <= 0) break;
+    }
+    if (novelty > 0) {
+      for (const f of matchingFindings) {
+        const sim = tokenSimilarity(nodeText, `${f.title} ${f.category}`);
+        if (sim >= 0.55) novelty -= Math.min(15, Math.round(sim * 15));
+        if (novelty <= 0) break;
+      }
+    }
+    novelty = Math.min(100, Math.max(0, Math.round(novelty)));
+
+    // Confidence is derived from evidence/uncertainty signals rather than a static kind constant.
+    let confidence = node.kind === 'hypothesis' ? 55 : node.kind === 'coverage_gap' ? 50 : node.kind === 'chain_hypothesis' ? 55 : node.kind === 'operator_focus' ? 68 : node.kind === 'intent' ? 55 : 45;
+    if ((node.expectedEvidence ?? '').length > 20) confidence += 5;
+    const metaConf = node.metadata?.confidence;
+    if (typeof metaConf === 'number' && Number.isFinite(metaConf)) confidence = Math.round(metaConf <= 1 ? metaConf * 100 : metaConf);
+    else if (typeof metaConf === 'string') confidence += /^high$/i.test(metaConf) ? 10 : /^medium$/i.test(metaConf) ? 5 : /^low$/i.test(metaConf) ? -10 : 0;
+    if (testedClass) confidence += 4;
+    if (confirmedNearby) confidence += 8;
+    if ((node.parentIds ?? []).length && blockedBy.length === 0) confidence += 5;
+    if (attempts > 0) confidence -= Math.min(25, attempts * 10);
+    confidence = Math.min(95, Math.max(5, Math.round(confidence)));
+
+    // Cost estimate (effort units): specialist scope, mutating risk, multi-identity checks, declared request budget.
+    const specCost: Record<string, number> = { recon: 8, web: 10, api: 11, auth: 13, authz: 15, 'business-logic': 18, injection: 13, browser: 18, 'chain-analyst': 20, review: 8, reporter: 6, planner: 5, validator: 6 };
+    let cost = specCost[node.specialist] ?? 12;
+    if (MUTATING_METHOD_RE.test(String(node.metadata?.method ?? ''))) { cost += 12; rationale.push('mutating method risk cost +12'); }
+    if (/authz|idor|bola|tenant|business_logic|race/i.test(node.vulnClass)) cost += 6;
+    if (node.kind === 'chain_hypothesis') cost += 15;
+    const declaredReqs = Number(node.metadata?.estimatedRequests ?? node.metadata?.estimated_requests ?? NaN);
+    if (Number.isFinite(declaredReqs) && declaredReqs > 0) cost += Math.min(25, Math.round(declaredReqs / 2));
+    if (node.metadata?.requiresMultiIdentity === true) cost += 6;
+    cost = Math.min(100, Math.max(5, Math.round(cost)));
+    const costPenalty = Math.min(8, Math.floor(cost / 15));
+    if (costPenalty > 0) { score -= costPenalty; rationale.push(`effort/risk cost penalty -${costPenalty} (cost=${cost})`); }
+
     const dependenciesSatisfied = blockedBy.length === 0;
     if (dependenciesSatisfied && node.target) {
-      // Auth-aware boost when identities exist for auth-related targets.
       if (/login|session|oauth|token|admin|tenant|role|profile|user|order|account/i.test(node.target) && profile.identities.length > 0) { score += 3; rationale.push(`known test identities available (${profile.identities.length}) +3`); }
     }
     const assignment = `Investigate exploration node ${node.id}: ${node.title}. Target: ${node.target || 'see scope'}. Objective: ${String(node.metadata?.objective ?? node.description ?? node.title).slice(0, 400)}. Completion condition: ${String(node.metadata?.completionCondition ?? 'reproducible security impact with baseline/control or negative coverage')}. Load playbooks: ${node.skillNames.join(', ') || 'relevant'}. Expected evidence: ${node.expectedEvidence || 'reproducible impact with control'}.`;
     return { node, score, reason: rationale.join('; '), rationale, assignment, expectedImpact, novelty, confidence, cost, dependenciesSatisfied, blockedBy };
   }
 
-  scoreFrontier(task: Task, opts: { now?: Date } = {}): PlannerFrontierItem[] {
+  scoreFrontier(task: Task, opts: { now?: Date; ctx?: ScoringContext } = {}): PlannerFrontierItem[] {
     const nodes = this.deps.exploration.frontier(task.id, 60).filter((n) => ['open', 'claimed', 'in_progress'].includes(n.status));
     const profile = this.targetProfile(task);
-    const findings = this.deps.findings.list({ taskId: task.id, limit: 300 });
-    const collab = this.deps.collab.list(task.id, { limit: 100 });
-    return nodes.map((n) => this.scoreNode(task, n, profile, { now: opts.now, findings, collabMessages: collab })).sort((a, b) => b.score - a.score || a.node.priority - b.node.priority || b.node.updatedAt.localeCompare(a.node.updatedAt));
+    const ctx = opts.ctx ?? this.buildScoringContext(task, { now: opts.now });
+    return nodes.map((n) => this.scoreNode(task, n, profile, ctx)).sort((a, b) => b.score - a.score || a.node.priority - b.node.priority || b.node.updatedAt.localeCompare(a.node.updatedAt));
   }
 
   frontier(task: Task, opts: { seed?: boolean; now?: Date } = {}): PlannerFrontierItem[] {
@@ -457,19 +781,51 @@ export class PlannerService {
     const top = this.scoreFrontier(task).slice(0, 8);
     return [
       `Exploration graph: ${graph.nodes.length} nodes (${goals} goals, ${hypotheses.length} hypotheses [${hypotheses.filter((h) => h.status === 'closed').length} closed], ${open.length} open/active, ${done} done, ${dead} dead/blocked/closed), ${graph.edges.length} edges, ${activeLeases.length} active lease(s).`,
-      ...top.map((x) => `- [score ${x.score}] ${x.node.id} [P${x.node.priority}/${x.node.status}/${x.node.kind}] ${x.node.title}${x.node.target ? ` @ ${x.node.target}` : ''} → ${x.node.specialist || 'lead'} (impact ${x.expectedImpact}, novelty ${x.novelty}, cost ${x.cost}): ${x.reason}`),
+      ...top.map((x) => `- [score ${x.score}] ${x.node.id} [P${x.node.priority}/${x.node.status}/${x.node.kind}] ${x.node.title}${x.node.target ? ` @ ${x.node.target}` : ''} → ${x.node.specialist || 'lead'} (impact ${x.expectedImpact}, novelty ${x.novelty}, confidence ${x.confidence}, cost ${x.cost}): ${x.reason}`),
     ].join('\n');
   }
 
-  autoDispatchPlan(task: Task, max = 2, opts: { now?: Date } = {}): PlannerFrontierItem[] {
+  /** High-value actionable frontier + unprocessed coverage gaps used by the drift_finish gate. */
+  finishBlockers(task: Task, opts: { minScore?: number } = {}): { frontier: PlannerFrontierItem[]; coverageGaps: Array<{ endpoint: string; method: string; missingClasses: string[]; priority: number; reason: string }> } {
+    const minScore = opts.minScore ?? 16;
+    const scored = this.scoreFrontier(task);
+    const frontier = scored.filter((x) => ['open', 'failed'].includes(x.node.status) && Number(x.node.attempts ?? 0) < Math.max(1, Number(x.node.maxAttempts ?? 2)) && x.dependenciesSatisfied && x.score >= minScore && ['coverage_gap', 'asset_investigation', 'hypothesis', 'chain_hypothesis', 'intent', 'operator_focus'].includes(x.node.kind));
+    const allNodes = this.deps.exploration.list(task.id, { limit: 1000 });
+    const handled = (gap: { endpoint: string; missingClasses: string[] }) => {
+      const gp = canonicalPath(gap.endpoint);
+      if (!gp) return false;
+      const gapClasses = new Set(gap.missingClasses.map(classFamily));
+      for (const n of allNodes) {
+        if (canonicalPath(n.target) !== gp) continue;
+        const covers = gapClasses.has(classFamily(n.vulnClass)) || (Array.isArray(n.metadata?.missingClasses) && (n.metadata!.missingClasses as unknown[]).some((c) => gapClasses.has(classFamily(String(c)))));
+        if (!covers) continue;
+        if (['done', 'blocked', 'dead', 'closed', 'superseded'].includes(n.status)) return true;
+        if (frontier.some((f) => f.node.id === n.id)) return true;
+      }
+      return false;
+    };
+    const coverageGaps = this.deps.coverage.intelligenceFrontier(task.id).filter((g) => g.priority <= 2 && !handled(g));
+    return { frontier, coverageGaps };
+  }
+
+  autoDispatchPlan(task: Task, max = 2, opts: { now?: Date; preScored?: PlannerFrontierItem[]; seed?: boolean } = {}): PlannerFrontierItem[] {
     const cap = Math.min(Math.max(max, 1), 6);
-    return this.frontier(task, { seed: true, now: opts.now })
-      .filter((x) => ['open', 'failed'].includes(x.node.status))
-      .filter((x) => x.node.kind !== 'chain_hypothesis' && x.node.kind !== 'goal')
-      .filter((x) => Boolean(x.node.specialist) && x.node.specialist !== 'planner' && x.node.specialist !== 'validator' && x.node.specialist !== 'reporter')
-      .filter((x) => x.dependenciesSatisfied)
-      .filter((x) => x.score >= 12)
-      .slice(0, cap);
+    const items = opts.preScored ?? this.frontier(task, { seed: opts.seed !== false, now: opts.now });
+    const selected: PlannerFrontierItem[] = [];
+    const usedSpecialists = new Set<string>();
+    for (const x of items) {
+      if (selected.length >= cap) break;
+      if (!['open', 'failed'].includes(x.node.status)) continue;
+      if (Number(x.node.attempts ?? 0) >= Math.max(1, Number(x.node.maxAttempts ?? 2))) continue;
+      if (x.node.kind === 'chain_hypothesis' || x.node.kind === 'goal') continue;
+      const sp = x.node.specialist;
+      if (!sp || !VALID_SPECIALIST_IDS.has(sp) || ['planner', 'validator', 'reporter'].includes(sp)) continue;
+      if (usedSpecialists.has(sp)) continue; // maximize useful parallelism and avoid same-specialist contention
+      if (!x.dependenciesSatisfied || x.score < 12) continue;
+      selected.push(x);
+      usedSpecialists.add(sp);
+    }
+    return selected;
   }
 
   /** One deterministic planning round with trigger handling, recovery, graph seeding, scoring and cycle ledger. */
@@ -482,19 +838,21 @@ export class PlannerService {
     const decisions: Array<Record<string, unknown>> = [];
     for (const r of recovered) decisions.push({ action: 'recover_lease', nodeId: r.id, status: r.status, reason: r.metadata?.lastError ?? 'lease expired' });
     for (const g of generated) decisions.push({ action: 'create_node', nodeId: g.id, kind: g.kind, title: g.title, specialist: g.specialist, trigger });
-    // Optional trigger-specific hypothesis closure on falsified negative hard results.
     if (trigger === 'hypothesis_falsified' && opts.detail?.hypothesisId) {
-      const res = this.upsertHypothesis(task, { id: String(opts.detail.hypothesisId), status: 'closed', closeReason: String(opts.detail.reason ?? 'falsified by test result') });
-      if (res.ok && res.node) decisions.push({ action: 'close_hypothesis', nodeId: res.node.id, reason: res.node.closeReason });
+      const existing = this.deps.exploration.get(String(opts.detail.hypothesisId));
+      if (existing && existing.taskId === task.id && existing.status !== 'closed') {
+        const res = this.upsertHypothesis(task, { id: existing.id, status: 'closed', closeReason: String(opts.detail.reason ?? 'falsified by test result') });
+        if (res.ok && res.node) decisions.push({ action: 'close_hypothesis', nodeId: res.node.id, reason: res.node.closeReason });
+      }
     }
-    // Resolve expired/stale open goals? record goal coverage summary in decisions.
+    const cycleCount = this.deps.plannerCycles?.count(task.id) ?? 0;
     const allScored = this.scoreFrontier(task, { now: opts.now });
     const maxPriorCycles = opts.maxCycles ?? 0;
-    const cycleCount = this.deps.plannerCycles?.count(task.id) ?? 0;
     const budgetBlocked = maxPriorCycles > 0 && cycleCount >= maxPriorCycles;
-    const selected = budgetBlocked ? [] : this.autoDispatchPlan(task, opts.maxDispatch ?? 2, { now: opts.now });
+    // Reuse the already-scored frontier: avoids a second seed()/score pass and fixes the previous N+1 query loop.
+    const selected = budgetBlocked ? [] : this.autoDispatchPlan(task, opts.maxDispatch ?? 2, { now: opts.now, preScored: allScored });
     if (budgetBlocked) decisions.push({ action: 'cycle_budget_exhausted', maxCycles: maxPriorCycles });
-    const scores = allScored.slice(0, 25).map((x) => ({ nodeId: x.node.id, title: x.node.title, score: x.score, reason: x.reason, rationale: x.rationale, specialist: x.node.specialist, status: x.node.status, expectedImpact: x.expectedImpact, novelty: x.novelty, cost: x.cost, dependenciesSatisfied: x.dependenciesSatisfied, blockedBy: x.blockedBy }));
+    const scores = allScored.slice(0, 25).map((x) => ({ nodeId: x.node.id, title: x.node.title, score: x.score, reason: x.reason, rationale: x.rationale, specialist: x.node.specialist, status: x.node.status, expectedImpact: x.expectedImpact, novelty: x.novelty, confidence: x.confidence, cost: x.cost, dependenciesSatisfied: x.dependenciesSatisfied, blockedBy: x.blockedBy }));
     for (const s of selected) decisions.push({ action: 'select_dispatch', nodeId: s.node.id, specialist: s.node.specialist, score: s.score, rationale: s.rationale });
     const summary = `[${trigger}] round ${cycleCount + 1}: ${allScored.length} open candidate(s), ${recovered.length} lease(s) recovered, ${generated.length} node(s) generated, ${selected.length} selected for dispatch${budgetBlocked ? ' (cycle budget exhausted)' : ''}.` + (allScored[0] ? ` Top: ${allScored[0].node.title} (score ${allScored[0].score}).` : '');
     const mode = opts.mode ?? 'deterministic';

@@ -1,8 +1,20 @@
-# DRIFT Test Report — current pre-1.0 line (0.1.0 Milestone A) with historical v5.0.0 record
+# DRIFT Test Report — current pre-1.0 line (0.1.1 Milestone B) with historical records
 
 Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed.
 
-> **Versioning note:** product version transitions to **0.1.0** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema remains **5**. The v5.0.0 section below is retained as historical baseline test evidence; current 0.1.0 Milestone A results are recorded in the 0.1.0 section at the top of `docs/CHANGELOG.md` and updated below after the final run. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+> **Versioning note:** product version is **0.1.1** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema remains **5**. The v5.0.0 section below is retained as historical baseline test evidence; Milestone A (0.1.0) and Milestone B (0.1.1) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+
+## 0.1.1 Milestone B — continuous planner, event triggers, recovery & parallel specialists
+
+- Typecheck + build: PASS (`npm run typecheck`, `npm run build`).
+- Full Linux suite (`npm test`, final code): **102 tests · 100 passed · 0 failed · 2 skipped** (skips: env-gated Wine and key-gated TokenRouter live test; no assertions weakened/skipped to hide failures). Full run duration recorded in tool log; dashboard E2E (3 browser flows) passed.
+- New `tests/planner-0_1_1.test.ts` (3 tests):
+  1. Planner proposal validation (unknown specialist, out-of-scope URL target, malformed priority/max_attempts), canonical-path/class-family semantic near-duplicate prevention (IDOR/BOLA paraphrase, `action=add`, closed-hypothesis paraphrase), max-attempt claim/dispatch rejection, per-session model proposal budget, derived confidence/novelty/cost scoring, unique-specialist batch selection, unseeded coverage-gap finish gate.
+  2. Autonomous worker failure uses `failIntent` retry accounting: 2 attempts then terminal `failed`; events/status/retryable assertions; exhausted node not redispatched/claimable.
+  3. Real bounded parallel specialist Pi sessions overlap in time, same-specialist concurrent delegates serialize, `plannerMaxCycles=1` caps loop/ledger, post-finish specialists can call tools/save findings, automatic triggers (`new_endpoint`, `candidate_created`, `specialist_report`) recorded.
+- Updated existing tests to the new multi-cycle contract: autonomous dispatch test now asserts per-cycle bound, dispatch finalization, hybrid ledger `model`/`promptVersionId`/`tokensIn`/`tokensOut`, completion event; automatic chain test asserts automatic planner triggers; version assertions updated to 0.1.1.
+- `tests/evidence-hardening.test.ts` and all Milestone A tests remain green.
+- Windows/Wine re-run separately with real win32 Node v22.23.3 under Wine: **1 test passed, 0 failed, 0 skipped** (~74.3s). Hosted CI not rerun (token lacks workflow scope). Live TokenRouter tests not run (key-gated; no live metrics claimed for 0.1.1).
 
 ## 0.1.0 Milestone A — evidence/lifecycle hardening
 

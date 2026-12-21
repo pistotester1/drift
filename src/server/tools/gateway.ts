@@ -208,6 +208,30 @@ export class ToolGateway {
     for (const key of [...this.cookieJars.keys()]) if (key.startsWith(`${taskId}:`)) this.cookieJars.delete(key);
   }
 
+  /** Apply an automatic planner trigger, persist an audit event and publish it for autonomous replanning. */
+  private applyPlannerTrigger(task: Task, trigger: string, detail: Record<string, unknown>, source = 'planner'): ToolResponse[] {
+    const planner = this.deps.planner;
+    if (!planner) return [];
+    let created: ReturnType<PlannerService['applyTrigger']> = [];
+    try {
+      created = planner.applyTrigger(task, trigger, detail);
+    } catch { /* trigger processing must never break the calling tool */ }
+    const safeDetail = safeArgsForLog(detail);
+    try {
+      const ev = this.deps.tasks.addEvent(task.id, {
+        type: 'planner_trigger',
+        level: 'info',
+        source,
+        message: `Planner trigger "${trigger}": ${created.length ? `${created.length} node(s) added` : 'processed (no new node/duplicate)'}`,
+        data: { trigger, created: created.map((n) => ({ id: n.id, kind: n.kind, title: n.title, specialist: n.specialist })), detail: safeDetail },
+      });
+      this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+    } catch { /* best effort */ }
+    this.deps.bus.emit('planner.trigger', { taskId: task.id, trigger, detail: safeDetail, created: created.map((n) => n.id), source });
+    if (created.length) this.deps.bus.emit('exploration.updated', { taskId: task.id, nodeId: created[0]!.id });
+    return [];
+  }
+
   private async acquireLock(taskId: string, signal?: AbortSignal): Promise<() => void> {
     if (!this.lockBusy.get(taskId)) {
       this.lockBusy.set(taskId, true);
@@ -274,7 +298,9 @@ export class ToolGateway {
     if (task.status === 'stopping' && !PASSIVE_ON_STOP.has(toolName)) {
       return this.error(task, sourceLabel, toolName, 'Operator requested a graceful stop. Do not start new tests; record your summary and finish.');
     }
-    if (task.finishCalled && (actorRole === 'assessment' || actorRole === 'specialist') && toolName !== 'drift_finish') {
+    // The lead assessment agent cannot call more tools after drift_finish; independent/specialist workers may still
+    // execute their assigned work during post-finish autonomous planning or verification stages.
+    if (task.finishCalled && actorRole === 'assessment' && toolName !== 'drift_finish') {
       return this.error(task, sourceLabel, toolName, 'Assessment completion already recorded; no further tool calls are accepted.');
     }
     // Delegation runs a nested specialist Pi process that itself calls this gateway; holding the task lock here would deadlock.
@@ -626,9 +652,13 @@ export class ToolGateway {
       };
     }
     try {
-      this.deps.assets.ingestUrl(task.projectId, task.id, res.final_url ?? String(args.url ?? ''), `http:${role}`, { method: String(args.method ?? 'GET').toUpperCase(), status: res.status ?? null });
-      const u = new URL(res.final_url ?? String(args.url ?? ''));
+      const finalUrl = res.final_url ?? String(args.url ?? '');
+      const ingested = this.deps.assets.ingestUrl(task.projectId, task.id, finalUrl, `http:${role}`, { method: String(args.method ?? 'GET').toUpperCase(), status: res.status ?? null });
+      const u = new URL(finalUrl);
       this.deps.coverage?.upsert({ taskId: task.id, runId: session.runId ?? null, endpoint: u.pathname, method: String(args.method ?? 'GET').toUpperCase(), vulnClass: 'http', identity: session.name || role, status: 'tested', result: `http-${res.status ?? 'err'}`, notes: `HTTP capture ${res.traffic_id ?? ''}`, evidenceTrafficIds: res.traffic_id ? [res.traffic_id] : [] });
+      if (ingested.endpoint && ingested.endpoint.firstSeen === ingested.endpoint.lastSeen) {
+        this.applyPlannerTrigger(task, 'new_endpoint', { endpoint: finalUrl, source: `http:${role}` }, role === 'specialist' ? `specialist:${session.name || 'general'}` : role);
+      }
     } catch { /* asset/coverage ingestion is best effort */ }
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(res.headers ?? {})) headers[k] = v;
@@ -672,7 +702,10 @@ export class ToolGateway {
     }
     try {
       const visited = (result.data as Record<string, unknown> | undefined)?.url;
-      if (typeof visited === 'string' && visited.startsWith('http')) this.deps.assets.ingestUrl(task.projectId, task.id, visited, `browser:${sourceLabel}`);
+      if (typeof visited === 'string' && visited.startsWith('http')) {
+        const ingested = this.deps.assets.ingestUrl(task.projectId, task.id, visited, `browser:${sourceLabel}`);
+        if (ingested.endpoint && ingested.endpoint.firstSeen === ingested.endpoint.lastSeen) this.applyPlannerTrigger(task, 'new_asset', { endpoint: visited, source: `browser:${sourceLabel}` }, sourceLabel);
+      }
     } catch { /* ignore */ }
     if (result.artifact) {
       const ev = this.deps.tasks.addEvent(task.id, { type: 'artifact_created', level: 'info', source: sourceLabel, message: `Screenshot artifact ${result.artifact.id} (${result.artifact.size} bytes)`, data: { artifactId: result.artifact.id, role: sourceLabel } });
@@ -715,6 +748,14 @@ export class ToolGateway {
     }
     try {
       this.deps.assets.ingestRecon(task.projectId, task.id, action, args, result as Record<string, any>, `recon:${role}`);
+      const r = result as Record<string, any>;
+      const discovered: string[] = [];
+      for (const u of [r.url, r.endpoint, args.url]) if (typeof u === 'string' && /^https?:\/\//i.test(u)) discovered.push(u);
+      for (const ep of Array.isArray(r.endpoints) ? r.endpoints.slice(0, 8) : []) {
+        const e = typeof ep === 'string' ? ep : ep?.endpoint;
+        if (typeof e === 'string' && e) { try { discovered.push(new URL(e, r.url || args.url || task.target).toString()); } catch { /* ignore */ } }
+      }
+      if (discovered.length) this.applyPlannerTrigger(task, 'new_asset', { endpoint: discovered[0], endpoints: [...new Set(discovered)].slice(0, 8), source: `recon:${action}` }, role === 'specialist' ? `specialist:${session.name || 'general'}` : role);
     } catch { /* ignore */ }
     const text = `Recon action "${action}" completed.\n${clipJson(result, 50000)}`;
     return { ok: true, text, data: result };
@@ -956,6 +997,7 @@ export class ToolGateway {
       this.deps.bus.emit('finding.created', { findingId: finding.id, taskId: task.id, projectId: task.projectId, severity });
       const updated = this.deps.findings.get(finding.id)!;
       this.deps.bus.emit('finding.updated', { findingId: finding.id, taskId: task.id, projectId: task.projectId });
+      this.applyPlannerTrigger(task, 'candidate_created', { findingId: finding.id, endpoint, category, title, severity, duplicateOf }, eventSource);
       const text = [
         `Finding saved: ${finding.id}`,
         `Severity: ${severity} | Verification: pending independent verification | Evidence items: ${evidenceRows.length}`,
@@ -1065,13 +1107,17 @@ export class ToolGateway {
         return { ok: false, text: `ERROR: ${counts.pending + counts.inProgress} plan item(s) are still pending/in_progress. Update the plan statuses, or provide unresolved limitations explicitly acknowledging what remains untested before calling drift_finish.` };
       }
     }
-    // v5 continuous-research gate: do not allow premature finish while high-value actionable frontier remains, unless explicitly acknowledged as unresolved.
+    // Continuous-research gate: block premature finish while high-value actionable frontier OR unprocessed coverage gaps remain,
+    // unless unresolved limitations explicitly acknowledge what remains untested.
     if (this.deps.planner && this.deps.exploration && !unresolved.length) {
       try {
-        const frontier = this.deps.planner.frontier(task, { seed: false }).filter((x) => ['open', 'failed'].includes(x.node.status) && x.dependenciesSatisfied && x.score >= 16 && ['coverage_gap', 'asset_investigation', 'hypothesis', 'chain_hypothesis', 'intent', 'operator_focus'].includes(x.node.kind));
-        if (frontier.length) {
+        const blockers = this.deps.planner.finishBlockers(task);
+        const frontier = blockers.frontier;
+        const gaps = blockers.coverageGaps;
+        if (frontier.length || gaps.length) {
           const top = frontier.slice(0, 5).map((x) => `- [score ${x.score}] ${x.node.id} ${x.node.title} → ${x.node.specialist || 'lead'}: ${x.reason}`).join('\n');
-          return { ok: false, text: `ERROR: actionable high-value exploration frontier remains (${frontier.length} item(s)). Continue investigating high-value hypotheses or mark them done/closed/dead with a reason, or provide unresolved limitations explicitly acknowledging what remains untested before calling drift_finish.\n${top}` };
+          const gapLines = gaps.slice(0, 5).map((g) => `- [coverage gap P${g.priority}] ${g.method} ${g.endpoint}: untested ${g.missingClasses.join(', ')} (${g.reason})`).join('\n');
+          return { ok: false, text: `ERROR: actionable high-value exploration frontier remains (${frontier.length} item(s)) and/or unprocessed high-value coverage gaps remain (${gaps.length}). Continue investigating high-value hypotheses or mark them done/closed/dead with a reason, or provide unresolved limitations explicitly acknowledging what remains untested before calling drift_finish.\n${[top, gapLines].filter(Boolean).join('\n')}` };
         }
       } catch { /* best effort planner gate */ }
     }
@@ -1297,6 +1343,7 @@ export class ToolGateway {
         if (!t || t.taskId !== task.id) return { ok: false, text: `ERROR: evidence traffic ${id} does not belong to this task.` };
       }
       const entry = this.deps.coverage.upsert({ taskId: task.id, runId: session.runId ?? null, endpoint, method: args.method ? String(args.method).toUpperCase() : 'GET', vulnClass: args.vuln_class ? String(args.vuln_class) : args.vulnClass ? String(args.vulnClass) : 'general', identity: args.identity ? String(args.identity) : (session.name || role), status: status as Parameters<typeof this.deps.coverage.upsert>[0]['status'], result: args.result ? String(args.result) : 'agent-recorded', notes: args.notes ? String(args.notes).slice(0, 1000) : '', evidenceTrafficIds });
+      this.applyPlannerTrigger(task, 'coverage_gap', { endpoint: entry.endpoint, method: entry.method, vulnClass: entry.vulnClass, status: entry.status }, session.name || role);
       return { ok: true, text: `Coverage recorded: [${entry.status}] ${entry.method} ${entry.endpoint} — ${entry.vulnClass} (${entry.identity})`, data: { entry, summary: this.deps.coverage.summary(task.id) } };
     }
     if (action === 'list' || action === 'gaps') {
@@ -1330,16 +1377,38 @@ export class ToolGateway {
     return { ok: result.ok, text: result.text, data: result.data, error: result.error };
   }
 
-  private toolPlanner(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>): ToolResponse {
+  private async toolPlanner(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>): Promise<ToolResponse> {
     const planner = this.deps.planner;
     const exploration = this.deps.exploration;
     if (!planner || !exploration) return { ok: false, text: 'ERROR: planner/exploration service unavailable.' };
     const action = String(args.action ?? 'summary').toLowerCase();
     const writable = role === 'assessment' || role === 'specialist' || role === 'planner';
+    const isPlannerModel = role === 'planner';
     const emitPlanner = (message: string, data: Record<string, unknown>) => {
       const ev = this.deps.tasks.addEvent(task.id, { type: 'exploration_updated', level: 'info', source: role, message, data });
       this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
       this.deps.bus.emit('exploration.updated', { taskId: task.id, nodeId: String(data.nodeId ?? '') });
+    };
+    const proposalMeta = (extra?: Record<string, unknown>): Record<string, unknown> => ({ ...(extra ?? {}), proposedBySession: session.id, proposedByRole: role, proposedAt: nowIso() });
+    const validateProposalInput = async (input: { kind?: string; specialist?: string; priority?: unknown; maxAttempts?: unknown; target?: string }, opts: { creating?: boolean } = {}): Promise<string | null> => {
+      const check = planner.validateProposal(task, { kind: input.kind, title: String(args.title ?? ''), specialist: input.specialist, priority: input.priority, maxAttempts: input.maxAttempts });
+      if (!check.ok) return check.error ?? 'invalid planner proposal';
+      const target = String(input.target ?? '').trim();
+      if (target) {
+        if (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^https?:\/\//i.test(target)) return 'target must be an http(s) URL or an in-scope path';
+        if (/^https?:\/\//i.test(target)) {
+          const sc = await this.scopeFor(task).checkUrl(target);
+          if (!sc.allowed) return `target ${redactUrl(target)} is outside task scope: ${sc.reason}`;
+        }
+      }
+      if (isPlannerModel && opts.creating) {
+        const nodes = exploration.list(task.id, { limit: 1000 });
+        const activeModelNodes = nodes.filter((n) => ['open', 'claimed', 'in_progress'].includes(n.status) && n.metadata?.proposedByRole === 'planner');
+        if (activeModelNodes.length >= 25) return 'planner model proposal budget exhausted (25 active model-proposed nodes); resolve existing work before adding more';
+        const perSession = activeModelNodes.filter((n) => n.metadata?.proposedBySession === session.id).length;
+        if (perSession >= 8) return 'planner per-cycle proposal budget exhausted (8 new open nodes in this planner session)';
+      }
+      return null;
     };
     if (action === 'seed') {
       if (!writable) return { ok: false, text: 'ERROR: read-only role cannot seed exploration graph.' };
@@ -1350,14 +1419,24 @@ export class ToolGateway {
       if (!writable) return { ok: false, text: 'ERROR: read-only role cannot add goals.' };
       const title = String(args.title ?? '').trim();
       if (title.length < 4) return { ok: false, text: 'ERROR: goal title must be at least 4 characters.' };
-      const node = planner.createGoal(task, { title, description: args.description ? String(args.description) : '', priority: args.priority !== undefined ? Number(args.priority) : 1 });
-      emitPlanner(`Goal recorded: ${node.title}`, { nodeId: node.id, action: 'goal' });
-      return { ok: true, text: `Goal ${node.id} recorded: ${node.title}`, data: node };
+      const err = await validateProposalInput({ kind: 'goal', priority: args.priority }, { creating: true });
+      if (err) return { ok: false, text: `ERROR: ${err}` };
+      if (isPlannerModel && exploration.list(task.id, { kind: 'goal', limit: 50 }).length >= 10) return { ok: false, text: 'ERROR: planner goal budget exhausted (10 goals).' };
+      try {
+        const node = planner.createGoal(task, { title, description: args.description ? String(args.description) : '', priority: args.priority !== undefined ? Number(args.priority) : 1 });
+        emitPlanner(`Goal recorded: ${node.title}`, { nodeId: node.id, action: 'goal' });
+        return { ok: true, text: `Goal ${node.id} recorded: ${node.title}`, data: node };
+      } catch (e) { return { ok: false, text: `ERROR: ${(e as Error).message}` }; }
     }
     if (action === 'hypothesis') {
       if (!writable) return { ok: false, text: 'ERROR: read-only role cannot update hypotheses.' };
+      const id = args.id ? String(args.id) : args.node_id ? String(args.node_id) : undefined;
+      const creating = !id;
+      const inputTarget = args.target ? String(args.target) : undefined;
+      const err = await validateProposalInput({ kind: 'hypothesis', specialist: args.specialist ? String(args.specialist) : undefined, priority: args.priority, maxAttempts: args.max_attempts, target: inputTarget }, { creating });
+      if (err) return { ok: false, text: `ERROR: ${err}` };
       const res = planner.upsertHypothesis(task, {
-        id: args.id ? String(args.id) : args.node_id ? String(args.node_id) : undefined,
+        id,
         hypothesis: args.hypothesis ? String(args.hypothesis) : args.title ? String(args.title) : undefined,
         direction: args.direction ? String(args.direction) : undefined,
         status: args.status ? String(args.status) : 'open',
@@ -1366,26 +1445,34 @@ export class ToolGateway {
         reopenReason: args.reopen_reason ? String(args.reopen_reason) : args.reopenReason ? String(args.reopenReason) : undefined,
         priority: args.priority !== undefined ? Number(args.priority) : undefined,
         specialist: args.specialist ? String(args.specialist) : undefined,
-        target: args.target ? String(args.target) : undefined,
+        target: inputTarget,
         vulnClass: args.vuln_class ? String(args.vuln_class) : args.vulnClass ? String(args.vulnClass) : undefined,
+        maxAttempts: args.max_attempts !== undefined ? Number(args.max_attempts) : undefined,
+        metadata: proposalMeta(),
+        createdBy: `agent:${session.name || role}`,
       });
       if (!res.ok || !res.node) return { ok: false, text: `ERROR: ${res.error ?? 'hypothesis operation failed'}` };
       emitPlanner(`${res.reopened ? 'Hypothesis reopened' : res.closed ? 'Hypothesis closed' : 'Hypothesis recorded'}: ${res.node.id} — ${res.node.title}`, { nodeId: res.node.id, action: 'hypothesis', status: res.node.status });
+      if (res.closed) this.applyPlannerTrigger(task, 'hypothesis_falsified', { hypothesisId: res.node.id, reason: res.node.closeReason || 'hypothesis closed' }, session.name || role);
       return { ok: true, text: `Hypothesis ${res.node.id} [${res.node.status}${res.closed ? ' reason=' + res.node.closeReason : ''}${res.reopened ? ' reopened' : ''}]: ${res.node.title}`, data: res.node };
     }
     if (action === 'intent') {
       if (!writable) return { ok: false, text: 'ERROR: read-only role cannot add intents.' };
+      const kind = args.kind ? String(args.kind) : 'intent';
+      const inputTarget = args.target ? String(args.target) : undefined;
+      const err = await validateProposalInput({ kind, specialist: args.specialist ? String(args.specialist) : undefined, priority: args.priority, maxAttempts: args.max_attempts, target: inputTarget }, { creating: true });
+      if (err) return { ok: false, text: `ERROR: ${err}` };
       const res = planner.addIntent(task, {
         title: String(args.title ?? '').trim(), description: args.description ? String(args.description) : undefined,
-        target: args.target ? String(args.target) : undefined, vulnClass: args.vuln_class ? String(args.vuln_class) : args.vulnClass ? String(args.vulnClass) : undefined,
+        target: inputTarget, vulnClass: args.vuln_class ? String(args.vuln_class) : args.vulnClass ? String(args.vulnClass) : undefined,
         specialist: args.specialist ? String(args.specialist) : undefined, priority: args.priority !== undefined ? Number(args.priority) : undefined,
         expectedEvidence: args.expected_evidence ? String(args.expected_evidence) : args.expectedEvidence ? String(args.expectedEvidence) : undefined,
         objective: args.objective ? String(args.objective) : undefined, completionCondition: args.completion_condition ? String(args.completion_condition) : args.completionCondition ? String(args.completionCondition) : undefined,
         direction: args.direction ? String(args.direction) : undefined, parentIds: Array.isArray(args.parent_ids) ? (args.parent_ids as unknown[]).map(String) : Array.isArray(args.parentIds) ? (args.parentIds as unknown[]).map(String) : undefined,
         hypothesisId: args.hypothesis_id ? String(args.hypothesis_id) : args.hypothesisId ? String(args.hypothesisId) : undefined,
         skillNames: Array.isArray(args.skill_names) ? (args.skill_names as unknown[]).map(String) : undefined,
-        maxAttempts: args.max_attempts !== undefined ? Number(args.max_attempts) : undefined, kind: args.kind ? String(args.kind) : 'intent',
-        metadata: args.metadata && typeof args.metadata === 'object' ? args.metadata as Record<string, unknown> : undefined, createdBy: `agent:${session.name || role}`,
+        maxAttempts: args.max_attempts !== undefined ? Number(args.max_attempts) : undefined, kind,
+        metadata: proposalMeta(args.metadata && typeof args.metadata === 'object' ? args.metadata as Record<string, unknown> : undefined), createdBy: `agent:${session.name || role}`,
       });
       if (!res.ok || !res.node) return { ok: false, text: `ERROR: ${res.error ?? 'intent creation failed'}` };
       if (!res.duplicate) emitPlanner(`Intent/work item added: ${res.node.title}`, { nodeId: res.node.id, action: 'intent', specialist: res.node.specialist });
@@ -1413,9 +1500,11 @@ export class ToolGateway {
       if (action === 'complete') {
         const status = args.status ? String(args.status) : 'done';
         if (!['done', 'blocked', 'dead', 'closed'].includes(status)) return { ok: false, text: 'ERROR: complete status must be done|blocked|dead|closed.' };
+        if (status === 'closed' && node.kind === 'hypothesis' && !args.result && !args.notes) return { ok: false, text: 'ERROR: closing a hypothesis requires a result/notes reason.' };
         const res = planner.completeIntent(task, node.id, { claimToken: token || undefined, status: status as never, result: args.result ? String(args.result) : args.notes ? String(args.notes) : undefined });
         if (!res.ok || !res.node) return { ok: false, text: `ERROR: ${res.error}` };
         emitPlanner(`Work item ${res.node.id} → ${res.node.status}`, { nodeId: res.node.id, action: 'complete', status: res.node.status });
+        if (res.node.kind === 'hypothesis' && ['closed', 'dead', 'failed'].includes(res.node.status)) this.applyPlannerTrigger(task, 'hypothesis_falsified', { hypothesisId: res.node.id, reason: res.node.result || res.node.closeReason || 'hypothesis closed by worker' }, session.name || role);
         return { ok: true, text: `Completed ${res.node.id} → ${res.node.status}: ${res.node.title}`, data: res.node };
       }
       const res = planner.failIntent(task, node.id, { claimToken: token || undefined, error: args.error ? String(args.error) : 'worker failed' });
@@ -1435,21 +1524,28 @@ export class ToolGateway {
       if (!writable) return { ok: false, text: 'ERROR: read-only role cannot add exploration nodes.' };
       const title = String(args.title ?? '').trim();
       if (title.length < 4) return { ok: false, text: 'ERROR: title must be at least 4 characters.' };
-      const node = exploration.create({
-        taskId: task.id, kind: String(args.kind ?? 'hypothesis'), title, description: String(args.description ?? ''), priority: Number(args.priority ?? 2),
-        target: String(args.target ?? ''), vulnClass: String(args.vuln_class ?? args.vulnClass ?? ''), specialist: String(args.specialist ?? ''),
+      const kind = String(args.kind ?? 'hypothesis');
+      const inputTarget = args.target ? String(args.target) : undefined;
+      const err = await validateProposalInput({ kind, specialist: args.specialist ? String(args.specialist) : undefined, priority: args.priority, maxAttempts: args.max_attempts, target: inputTarget }, { creating: true });
+      if (err) return { ok: false, text: `ERROR: ${err}` };
+      const res = planner.addIntent(task, {
+        title, description: String(args.description ?? ''), priority: args.priority !== undefined ? Number(args.priority) : 2,
+        target: inputTarget ?? '', vulnClass: String(args.vuln_class ?? args.vulnClass ?? ''), specialist: args.specialist ? String(args.specialist) : '',
         skillNames: Array.isArray(args.skill_names) ? (args.skill_names as unknown[]).map(String) : Array.isArray(args.skills) ? (args.skills as unknown[]).map(String) : [],
-        expectedEvidence: String(args.expected_evidence ?? args.expectedEvidence ?? ''), parentId: args.parent_id ? String(args.parent_id) : null,
-        metadata: args.metadata && typeof args.metadata === 'object' ? args.metadata as Record<string, unknown> : {}, createdBy: `agent:${session.name || role}`, assignedTo: String(args.assigned_to ?? ''),
+        expectedEvidence: String(args.expected_evidence ?? args.expectedEvidence ?? ''), parentIds: args.parent_id ? [String(args.parent_id)] : undefined,
+        metadata: proposalMeta(args.metadata && typeof args.metadata === 'object' ? args.metadata as Record<string, unknown> : undefined),
+        createdBy: `agent:${session.name || role}`, kind, maxAttempts: args.max_attempts !== undefined ? Number(args.max_attempts) : 2,
       });
-      emitPlanner(`Exploration node added: ${node.title}`, { nodeId: node.id, action: 'add', priority: node.priority, specialist: node.specialist });
-      return { ok: true, text: `Exploration node ${node.id} added: [P${node.priority}/${node.status}] ${node.title}`, data: node };
+      if (!res.ok || !res.node) return { ok: false, text: `ERROR: ${res.error ?? 'exploration node creation failed'}` };
+      if (!res.duplicate) emitPlanner(`Exploration node added: ${res.node.title}`, { nodeId: res.node.id, action: 'add', priority: res.node.priority, specialist: res.node.specialist });
+      return { ok: true, text: res.duplicate ? `Duplicate exploration direction already tracked by ${res.node.id}; not creating another.` : `Exploration node ${res.node.id} added: [P${res.node.priority}/${res.node.status}] ${res.node.title}`, data: res.node };
     }
     if (action === 'update' || action === 'record') {
       if (!writable) return { ok: false, text: 'ERROR: read-only role cannot update exploration nodes.' };
       const id = String(args.id ?? args.node_id ?? '');
       const node = exploration.resolve(task.id, id);
       if (!node) return { ok: false, text: `ERROR: exploration node ${id} not found for this task.` };
+      if (args.priority !== undefined) { const pr = planner.validateProposal(task, { kind: node.kind, priority: args.priority }); if (!pr.ok) return { ok: false, text: `ERROR: ${pr.error}` }; }
       const status = args.status ? String(args.status) : (action === 'record' ? String(args.result ?? 'done') : undefined);
       if (status && !['open', 'in_progress', 'done', 'blocked', 'dead', 'superseded', 'closed', 'failed'].includes(status)) return { ok: false, text: 'ERROR: status must be open|in_progress|done|blocked|dead|superseded|closed|failed.' };
       if (status === 'closed' && !args.close_reason && !args.notes && !args.result) return { ok: false, text: 'ERROR: closing a hypothesis requires a reason (close_reason/notes).' };
@@ -1460,6 +1556,7 @@ export class ToolGateway {
         metadata: { ...(args.metadata && typeof args.metadata === 'object' ? args.metadata as Record<string, unknown> : {}), ...(args.notes ? { notes: String(args.notes).slice(0, 2000) } : {}), ...(args.result ? { result: String(args.result) } : {}) },
       });
       emitPlanner(`Exploration node ${node.id} → ${updated?.status}: ${updated?.title}`, { nodeId: node.id, action: 'update', status: updated?.status });
+      if (updated && updated.kind === 'hypothesis' && updated.status === 'closed') this.applyPlannerTrigger(task, 'hypothesis_falsified', { hypothesisId: updated.id, reason: updated.closeReason || updated.result || String(args.notes ?? 'hypothesis closed') }, session.name || role);
       return { ok: true, text: `Exploration node ${node.id} updated: [P${updated?.priority}/${updated?.status}] ${updated?.title}`, data: updated };
     }
     if (action === 'graph') {
@@ -1469,7 +1566,7 @@ export class ToolGateway {
     if (action === 'frontier' || action === 'next' || action === 'list') {
       const frontier = planner.frontier(task, { seed: action === 'next' || action === 'frontier' ? Boolean(args.seed) : false });
       const selected = args.limit ? frontier.slice(0, Number(args.limit)) : frontier;
-      return { ok: true, text: selected.length ? selected.map((x) => `- [score ${x.score}] ${x.node.id} [P${x.node.priority}/${x.node.status}] ${x.node.title}${x.node.target ? ` @ ${x.node.target}` : ''} → ${x.node.specialist || 'lead'}: ${x.reason}`).join('\n') : 'No open exploration nodes. Seed with action=seed or add hypotheses.', data: { frontier: selected, graphSummary: planner.graphSummary(task) } };
+      return { ok: true, text: selected.length ? selected.map((x) => `- [score ${x.score}] ${x.node.id} [P${x.node.priority}/${x.node.status}] ${x.node.title}${x.node.target ? ` @ ${x.node.target}` : ''} → ${x.node.specialist || 'lead'} (confidence ${x.confidence}, cost ${x.cost}): ${x.reason}`).join('\n') : 'No open exploration nodes. Seed with action=seed or add hypotheses.', data: { frontier: selected, graphSummary: planner.graphSummary(task) } };
     }
     if (action === 'cycles') {
       const cycles = this.deps.plannerCycles?.list(task.id, Number(args.limit ?? 20)) ?? [];
@@ -1491,6 +1588,7 @@ export class ToolGateway {
       const ev = this.deps.tasks.addEvent(task.id, { type: 'collab_message', level: 'info', source: role, message: `${session.name || role} → ${msg.toAgent} (${msg.kind}): ${truncate(msg.content, 220)}`, data: { messageId: msg.id, from: msg.fromAgent, to: msg.toAgent, kind: msg.kind, refs: msg.refs } });
       this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
       this.deps.bus.emit('collab.message', { taskId: task.id, message: msg });
+      if (kind === 'result' || kind === 'report' || kind === 'handoff') this.applyPlannerTrigger(task, 'specialist_report', { fromAgent: msg.fromAgent, toAgent: msg.toAgent, kind, content: content.slice(0, 400), refs: msg.refs }, session.name || role);
       return { ok: true, text: `Posted ${kind} message ${msg.id} to ${msg.toAgent}.`, data: msg };
     }
     const messages = collab.list(task.id, { to: args.to ? String(args.to) : undefined, kind: args.kind ? String(args.kind) : undefined, limit: Number(args.limit ?? 30) });
@@ -1503,6 +1601,10 @@ export class ToolGateway {
     if (action === 'propose' || action === 'analyze') {
       if (!this.deps.chainEngine || !['assessment', 'planner', 'chain_analyst'].includes(role)) return { ok: false, text: 'ERROR: only assessment/planner/chain analyst can propose chains.' };
       const created = this.deps.chainEngine.propose(task);
+      for (const c of created) {
+        const firstUrl = c.testSteps?.map((st) => st.url).find((u) => typeof u === 'string' && u) ?? task.target;
+        this.applyPlannerTrigger(task, 'chain_discovered', { chainId: c.id, target: firstUrl, title: c.title, severity: c.severity }, role);
+      }
       return { ok: true, text: created.length ? `Proposed ${created.length} chain(s) for independent verification.` : 'No new plausible chains from promoted findings; need at least two related verified findings.', data: { chains: created } };
     }
     if (action === 'graph') {
@@ -1656,6 +1758,7 @@ export class ToolGateway {
     const ev = this.deps.tasks.addEvent(task.id, { type: 'validator_triage', level: decision === 'reject' ? 'warn' : 'info', source: 'validator', message: `Validator triage for ${finding.id}: ${decision.toUpperCase()} — ${truncate(reasoning, 180)}`, data: { findingId: finding.id, decision, reasoning, validationPlan } });
     this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
     this.deps.bus.emit('candidate.updated', { findingId: finding.id, taskId: task.id, validationDecision: decision });
+    this.applyPlannerTrigger(task, 'validator_triage', { findingId: finding.id, endpoint: finding.endpoint, category: finding.category, decision, reasoning: reasoning.slice(0, 300) }, 'validator');
     return { ok: true, text: `Validation triage recorded for ${finding.id}: ${decision}. You do not confirm or falsify findings; the independent verifier runs next.`, data: { findingId: finding.id, decision, reasoning, validationPlan } };
   }
 
@@ -1717,6 +1820,7 @@ export class ToolGateway {
     this.deps.coverage?.upsert({ taskId: task.id, runId: session.runId ?? null, endpoint: finding.endpoint, method: finding.method, vulnClass: finding.category, identity: 'verifier', status: verdict === 'confirmed' ? 'verified' : verdict === 'falsified' ? 'falsified' : 'tested', result: verdict, notes: reasoning.slice(0, 500), evidenceTrafficIds: ev.trafficIds });
     this.deps.bus.emit('finding.updated', { findingId: finding.id, taskId: task.id, projectId: task.projectId });
     this.deps.bus.emit('finding.verified', { findingId: finding.id, verdict, taskId: task.id, projectId: task.projectId });
+    if (verdict === 'confirmed') this.applyPlannerTrigger(task, 'finding_verified', { findingId: finding.id, endpoint: finding.endpoint, category: finding.category, verdict }, 'verifier');
     this.deps.bus.emit('task.updated', { task: this.deps.tasks.get(task.id) });
     return {
       ok: true,

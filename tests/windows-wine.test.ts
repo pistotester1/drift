@@ -180,7 +180,7 @@ test('Windows (win32 Node under Wine): daemon, providers, project, Pi task, veri
     const adaptersWin = await json(['adapters', 'list']);
     assert.equal(adaptersWin.adapters.length, 9);
     const healthWin = await json(['system', 'health']);
-    assert.equal(healthWin.version, '0.1.0');
+    assert.equal(healthWin.version, '0.1.1');
     assert.ok(healthWin.governor && healthWin.governor.limits);
     assert.ok(Array.isArray(healthWin.adapters) && healthWin.adapters.length === 9);
     assert.ok(Number.isFinite(healthWin.counts.toolExecutions));

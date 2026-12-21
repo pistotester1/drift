@@ -16,8 +16,8 @@ DRIFT uses two independent version axes:
 
 | Version | Meaning |
 | --- | --- |
-| `0.1.0` | First controlled development milestone: audit, versioning transition, evidence/lifecycle hardening |
-| `0.1.1` | Patch/milestone: continuous planner validation, event-driven replanning, recovery, duplicate prevention |
+| `0.1.0` | Delivered: audit, versioning transition, evidence/lifecycle hardening |
+| `0.1.1` | Delivered: continuous multi-cycle planner, event-driven replanning, recovery/retries, duplicate prevention, bounded parallel specialist dispatch |
 | `0.1.2` | Patch/milestone: chain relationship accuracy, multi-step paths, impact evidence/ranking |
 | `0.2.0` | Meaningful feature milestone: hunting actions, prompts/playbooks, Chat intelligence, model routing/evaluation |
 | `0.2.x` | Reliability/performance/migration/Windows/Linux/CI fixes and expanded benchmarks |

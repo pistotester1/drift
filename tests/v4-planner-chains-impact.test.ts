@@ -130,8 +130,15 @@ test('v4 planner autonomous dispatch: autonomous task seeds frontier and dispatc
     assert.ok(cycle.data.items.length >= 1 && cycle.data.items.length <= 2, 'bounded to <=2 high-value nodes');
     assert.ok(cycle.data.items.every((i: any) => i.score >= 12 && i.specialist && i.nodeId));
     const dispatched = events.filter((e: any) => e.type === 'autonomous_plan_dispatched');
-    assert.ok(dispatched.length >= 1 && dispatched.length <= 2);
+    assert.ok(dispatched.length >= 1, 'at least one specialist dispatched');
+    const perCycle = new Map<string, number>();
+    for (const d of dispatched) perCycle.set(String(d.data.cycleId), (perCycle.get(String(d.data.cycleId)) ?? 0) + 1);
+    assert.ok([...perCycle.values()].every((n) => n >= 1 && n <= 2), 'each autonomous planning cycle dispatches at most maxParallelSpecialists nodes');
     assert.ok(dispatched.every((e: any) => e.data.ok === true && ['done', 'blocked'].includes(e.data.status)));
+    const cyclesApi = await t.api('GET', `/api/planner-cycles?task_id=${task.id}`);
+    assert.ok(cyclesApi.length >= 1);
+    assert.ok(cyclesApi.some((c: any) => c.mode === 'hybrid' && c.tokensIn > 0 && c.tokensOut > 0 && c.model && c.promptVersionId), 'planner cycle ledger records hybrid model/tokens/prompt metrics');
+    assert.ok(events.some((e: any) => e.type === 'autonomous_planner_completed'));
     const exp = await t.api('GET', `/api/tasks/${task.id}/exploration`);
     const nodeIds = new Set(cycle.data.items.map((i: any) => i.nodeId));
     for (const n of exp.nodes.filter((x: any) => nodeIds.has(x.id))) assert.ok(['done', 'blocked'].includes(n.status), `dispatched node ${n.id} finalized`);
@@ -307,6 +314,10 @@ test('v4 automatic pipeline: post-promotion chain stage launches fresh chain-ana
     const events = await t.api('GET', `/api/tasks/${task.id}/events?limit=500`);
     assert.ok(events.some((e: any) => e.type === 'chain_phase_started'));
     assert.ok(events.some((e: any) => e.type === 'chain_result' && /VERIFIED/.test(e.message)));
+    const autoTriggers = new Set(events.filter((e: any) => e.type === 'planner_trigger').map((e: any) => String(e.data?.trigger)));
+    for (const trig of ['new_endpoint', 'new_asset', 'candidate_created', 'validator_triage', 'finding_verified', 'chain_discovered']) {
+      assert.ok(autoTriggers.has(trig), `automatic planner trigger ${trig} recorded from normal pipeline paths`);
+    }
     const prompts = await t.api('GET', `/api/tasks/${task.id}/prompts?limit=200`);
     const chainPrompts = prompts.filter((p: any) => p.agentRole === 'chain_analyst');
     assert.ok(chainPrompts.length >= 1);

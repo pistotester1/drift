@@ -60,7 +60,7 @@ npm run test:wine
 
 Optional env: `DRIFT_WINE_BIN` (default `/usr/lib/wine/wine64`), `DRIFT_WIN_NODE_VERSION` (default `v22.23.3`), `DRIFT_WINE_KEEP=1` to preserve temp dirs for inspection.
 
-**Latest result (2026-12-20, v3):** **1 passed, 0 failed, 0 skipped** on win32 Node v22.23.3 / Wine 10.0, covering the full flow above including v2/v3 CLI parity, evidence manifests, coverage/runs/traffic ledgers, limits, adapters catalogue, health and SARIF. See [TEST_REPORT.md](TEST_REPORT.md).
+**Latest result (2026-12-21, product 0.1.1 / schema v5):** **1 passed, 0 failed, 0 skipped** on win32 Node v22.23.3 / Wine 10.0 (~74.3s), revalidating the full flow above including CLI parity, evidence manifests, coverage/runs/traffic ledgers, limits, adapters catalogue, health and SARIF. See [TEST_REPORT.md](TEST_REPORT.md). Historical v3 result (2026-12-20): same automated flow passed. See [TEST_REPORT.md](TEST_REPORT.md).
 
 ## Windows browser validation status
 

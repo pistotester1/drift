@@ -1,5 +1,26 @@
 # DRIFT Changelog
 
+## 0.1.1 — Milestone B: continuous multi-cycle planner, event-driven replanning, recovery & bounded parallel specialists
+
+### Planner / orchestration
+- Fixed P-01/P-02: `claimIntent()` and `autoDispatchPlan()` enforce `attempts < maxAttempts` for open/retryable work; exhausted failed work can no longer be claimed or dispatched. Autonomous worker failures/throws now go through `failIntent()` with retry accounting and only become terminal after max attempts instead of being marked `blocked`/`done`.
+- Fixed P-03: removed the task-wide delegation serialization. Different specialists now run in real bounded parallel Pi sessions bounded by a per-task semaphore (`maxParallelSpecialists`, 1–6), while concurrent invocations for the same specialist serialize on a per-task+specialist lock. Same-specialist browser profiles are cleaned up individually (`specialist:<id>`). Planner dispatch batches select at most one item per specialist.
+- Fixed P-04: `runAutonomousPlannerCycle()` is now a continuous loop bounded by `plannerMaxCycles` (or a safety cap when unlimited), task turn/time budget and actionable-work availability. Each cycle records planner-model reasoning metrics (`model`, `promptVersionId`, `tokensIn`, `tokensOut`, `cost`, `costBasis`, `runId`, `turns`) in the planner-cycle ledger instead of zeroed counters.
+- Fixed P-05: normal gateway/orchestrator paths automatically invoke and publish planner triggers for `new_endpoint`, `new_asset`, `candidate_created`, `validator_triage`, `finding_verified`, `specialist_report`, `chain_discovered`, `hypothesis_falsified` and `coverage_gap`. Triggers are applied idempotently, persisted as `planner_trigger` events and queued for the next autonomous planning cycle. Fixed post-finish autonomous specialist tool calls so dispatched specialists can save findings/evidence after the lead called `drift_finish`.
+- Fixed P-06: semantic dedupe now covers open/closed/terminal collisions and paraphrases using canonical endpoint paths (numeric/UUID id normalization), vulnerability-class families (IDOR/BOLA/BFLA/tenant/authz, SQL/NoSQL, business-logic/race, etc.) and token-overlap similarity. The gateway `drift_planner action=add/hypothesis/intent` paths share the same guard; explicit parent-child links remain allowed.
+- Fixed P-07/P-09: scoring/seed/planning preload coverage, findings, collab, graph nodes and assets into indexed context maps rather than per-node repository queries; `planCycle` reuses one scored frontier instead of re-seeding/scoring. Confidence, novelty and cost are derived from evidence/uncertainty, coverage, semantic similarity, mutating risk, specialist scope, multi-identity checks and declared request budgets with explicit rationale.
+- Fixed P-08: `PlannerService.finishBlockers()` and `drift_finish` now block premature completion when high-value coverage gaps remain even if `planner.seed()` has never run, unless explicitly acknowledged via unresolved limitations or marked handled/blocked/closed/done.
+- Planner model-proposal validation: unknown specialists, malformed priorities/max attempts, out-of-scope URL targets and exhausted proposal budgets (25 active model-proposed nodes/task, 8 active per planner session) are rejected; proposals are tagged with session provenance.
+
+### UI / docs / versioning
+- Settings page exposes hybrid planner-model reasoning toggle, max planner cycles and bounded parallel specialist limit with updated continuous-planner copy; CLI/API already supported these fields.
+- Product version `0.1.1`; database schema remains **5** (no migration/downgrade). Historical v5.0.0 artifacts remain untouched.
+
+### Verification
+- Added `tests/planner-0_1_1.test.ts` (3 tests): proposal validation/dedupe/max-attempts/context scoring/coverage-gap finish gate; worker failure `failIntent` retry/terminal accounting; real parallel specialist overlap, same-specialist serialization, cycle-cap enforcement, post-finish specialist tool use and automatic trigger recording.
+- Updated existing autonomous planner, lifecycle and version assertions honestly to the multi-cycle behavior; `npm run typecheck` PASS.
+- Full-suite result: **102 tests · 100 passed · 0 failed · 2 skipped** (`npm test` after final code changes; skips: env-gated `windows-wine` and key-gated `tokenrouter-live`). `npm run typecheck` PASS (server + web). Windows win32 Node v22.23.3 under Wine re-run separately: **1 passed, 0 failed** (~74.3s). See `docs/TEST_REPORT.md`.
+
 ## 0.1.0 — Milestone A: evidence/lifecycle hardening & pre-1.0 transition
 
 ### Versioning

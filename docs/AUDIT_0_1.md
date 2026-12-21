@@ -138,3 +138,23 @@ This audit was produced by reading and executing the actual implementation (not 
 - **0.3.0 — Benchmarks and comparison:** expanded classes/scenarios/blind/long-running/perf/recovery; real app ground truth; live model benchmark and prompt A/B executed with env key; competitor harness (honest unavailable if not executable); final audit/limitations.
 
 Each milestone will have independent tests, measured results, changelog, version bump, commit and remote push (excluding workflow file if GitHub scope still blocks it).
+
+
+## 6. Remediation status after controlled pre-1.0 milestones
+
+### 0.1.0 (Milestone A) — E-01..E-13, H-01..H-02, H-08..H-09, I-06, S-01/S-04/S-05 addressed
+- Deterministic class-specific evidence analyzers, real artifact byte integrity, session/run/freshness/non-reuse provenance, class-specific validator plans/single-shot triage, impact demonstrated-only validation/role restriction, hunting context/CSP/persisted read-back/paired controls, tool detection/catalog/UI benchmark fixes, versioning docs/audit. Verified by `tests/evidence-hardening.test.ts` and full suite.
+
+### 0.1.1 (Milestone B) — P-01..P-09 addressed
+- **P-01:** `claimIntent`/`autoDispatchPlan` reject exhausted attempts; tests cover claim rejection and exclusion.
+- **P-02:** autonomous worker failure uses `failIntent` retry/terminal accounting; test covers two attempts then terminal failed.
+- **P-03:** task-wide delegate lock replaced with per-task semaphore + per-task/specialist lock; real parallel overlap and same-specialist non-overlap tested; browser role cleanup fixed per specialist.
+- **P-04:** continuous multi-cycle loop bounded by `plannerMaxCycles`/turn budget with ledger `model`, `promptVersionId`, `tokensIn/Out`, `cost/costBasis`, `runId`, `turns`; tested hybrid ledger fields and cycle cap.
+- **P-05:** automatic gateway/orchestrator triggers with idempotent graph application, `planner_trigger` events and queued replan context; tested `new_endpoint`, `new_asset`, `candidate_created`, `validator_triage`, `finding_verified`, `specialist_report`, `chain_discovered`, `hypothesis_falsified`, `coverage_gap`.
+- **P-06:** canonical path + class-family + token-similarity dedupe across active/open/closed/terminal nodes; tested paraphrase/open/closed collisions and duplicate `action=add`.
+- **P-07:** preloaded indexed scoring/seed context, single scored frontier per cycle; no per-node repository coverage/parent queries in scoring.
+- **P-08:** `finishBlockers` includes unseeded high-value coverage gaps; tested no-seed gap blocking and explicit unresolved acknowledgement.
+- **P-09:** derived confidence/novelty/cost signals with rationale; tested differing confidence/cost for mutating multi-request multi-identity work.
+
+### Remaining for later milestones
+- C-01..C-07 (chains/impact) → 0.1.2; H-03..H-07/H-10, R-01..R-04, I-01..I-05 → 0.2.0; S-02/S-03 hardening → 0.2.1; expanded benchmarks/real-app/live-model/competitor harness → 0.3.0.

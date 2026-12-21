@@ -119,6 +119,8 @@ interface ActiveRun {
   specialistType?: string;
   runDbId: string;
   agentName: string;
+  model: string;
+  promptVersionId: string;
   modelPricing?: { input: number; output: number; cacheRead?: number; cacheWrite?: number } | null;
   modelFree: boolean;
   settleInfo?: SettleInfo;
@@ -171,14 +173,40 @@ function extractAssistantText(message: Record<string, unknown>): string {
     .trim();
 }
 
+interface DelegateSlotWaiter {
+  resolve: () => void;
+  reject: (err: Error) => void;
+  signal?: AbortSignal;
+  onAbort?: () => void;
+}
+
 export class Orchestrator {
   private readonly runs = new Map<string, ActiveRun>();
   private readonly subRuns = new Map<string, ActiveRun>();
   private readonly controlLocks = new Map<string, Promise<void>>();
   private readonly delegateLocks = new Map<string, Promise<void>>();
+  private readonly delegateSlots = new Map<string, { active: number; waiters: DelegateSlotWaiter[] }>();
+  private readonly pendingPlannerTriggers = new Map<string, Array<{ trigger: string; detail: Record<string, unknown>; ts: string }>>();
   private shuttingDown = false;
 
-  constructor(private readonly deps: OrchestratorDeps) {}
+  constructor(private readonly deps: OrchestratorDeps) {
+    // Event-driven replanning: gateway/orchestrator triggers are applied immediately and queued here so the
+    // continuous autonomous planner loop consumes them as trigger context in its next cycle.
+    this.deps.bus.subscribe((ev) => {
+      if (ev.type !== 'planner.trigger') return;
+      const taskId = String(ev.data.taskId ?? '');
+      if (!taskId) return;
+      const trigger = String(ev.data.trigger ?? 'event');
+      const activeTask = this.deps.tasks.get(taskId);
+      if (!activeTask || !['running', 'waiting_approval'].includes(activeTask.status)) return;
+      const rawDetail = ev.data.detail && typeof ev.data.detail === 'object' ? ev.data.detail as Record<string, unknown> : {};
+      const queue = this.pendingPlannerTriggers.get(taskId) ?? [];
+      queue.push({ trigger, detail: rawDetail, ts: ev.ts });
+      // Bound memory under very chatty tools; keep newest triggers.
+      while (queue.length > 40) queue.shift();
+      this.pendingPlannerTriggers.set(taskId, queue);
+    });
+  }
 
   // -------------------------------------------------------------------------
   // Helpers
@@ -214,8 +242,36 @@ export class Orchestrator {
 
   private emitTask(taskId: string): Task | undefined {
     const t = this.deps.tasks.get(taskId);
-    if (t) this.deps.bus.emit('task.updated', { task: t });
+    if (t) {
+      if (['completed', 'failed', 'canceled', 'stopped'].includes(t.status)) this.pendingPlannerTriggers.delete(taskId);
+      this.deps.bus.emit('task.updated', { task: t });
+    }
     return t;
+  }
+
+  private drainPendingPlannerTriggers(taskId: string, max = 12): Array<{ trigger: string; detail: Record<string, unknown>; ts: string }> {
+    const queue = this.pendingPlannerTriggers.get(taskId) ?? [];
+    const taken = queue.splice(0, max);
+    if (queue.length) this.pendingPlannerTriggers.set(taskId, queue);
+    else this.pendingPlannerTriggers.delete(taskId);
+    return taken;
+  }
+
+  /** Apply an orchestrator-origin planner trigger and publish it to the replanning queue. */
+  private recordPlannerTrigger(taskId: string, trigger: string, detail: Record<string, unknown>, source = 'orchestrator'): void {
+    const task = this.deps.tasks.get(taskId);
+    if (!task || !this.deps.planner) return;
+    let created: ReturnType<PlannerService['applyTrigger']> = [];
+    try { created = this.deps.planner.applyTrigger(task, trigger, detail); } catch { /* best effort */ }
+    this.addEvent(taskId, {
+      type: 'planner_trigger',
+      level: 'info',
+      source,
+      message: `Planner trigger "${trigger}": ${created.length ? `${created.length} node(s) added` : 'processed (no new node/duplicate)'}`,
+      data: { trigger, created: created.map((n) => ({ id: n.id, kind: n.kind, title: n.title })), detail: { ...detail, content: typeof detail.content === 'string' ? detail.content.slice(0, 400) : undefined } },
+    });
+    this.deps.bus.emit('planner.trigger', { taskId, trigger, detail: { ...detail, alreadyApplied: true }, created: created.map((n) => n.id), source });
+    if (created.length) this.deps.bus.emit('exploration.updated', { taskId, nodeId: created[0]!.id });
   }
 
   private syncRetestStatus(taskId: string, status: string, extra: { error?: string; startedAt?: string; endedAt?: string | null } = {}): Retest | undefined {
@@ -1274,6 +1330,8 @@ export class Orchestrator {
       specialistType: auxiliary?.name,
       runDbId: taskRun.id,
       agentName,
+      model: resolved.model,
+      promptVersionId: promptVersionRecord.id,
       modelPricing: resolved.modelInfo.pricing ?? null,
       modelFree: Boolean(resolved.modelInfo.free),
       runTokensIn: 0,
@@ -1689,18 +1747,19 @@ export class Orchestrator {
     await this.runVerificationLoop(taskId);
   }
 
-  private async runPlannerLlmReasoning(taskId: string): Promise<string> {
+  private async runPlannerLlmReasoning(taskId: string, cycleNumber = 1): Promise<{ text: string; model: string; promptVersionId: string; runId: string; tokensIn: number; tokensOut: number; cost: number; costBasis: string; turns: number }> {
+    const zero = { text: '', model: '', promptVersionId: '', runId: '', tokensIn: 0, tokensOut: 0, cost: 0, costBasis: 'unknown', turns: 0 };
     let task = this.deps.tasks.get(taskId);
-    if (!task || task.status !== 'running' || task.stopRequested) return '';
+    if (!task || task.status !== 'running' || task.stopRequested) return zero;
     const holder: { run: ActiveRun | null } = { run: null };
     await this.withControl(taskId, async () => {
       const t = this.deps.tasks.get(taskId);
       if (!t || t.status !== 'running') return;
-      this.deps.tasks.update(taskId, { phase: 'planning', progress: Math.max(t.progress, 30), progressNote: 'Hybrid planner model reviewing exploration graph, hypotheses and frontier', currentAgent: 'planner' });
+      this.deps.tasks.update(taskId, { phase: 'planning', progress: Math.max(t.progress, 30), progressNote: `Hybrid planner model cycle ${cycleNumber}: reviewing exploration graph, hypotheses and frontier`, currentAgent: 'planner' });
       this.emitTask(taskId);
     });
     const prompt = [
-      `Autonomous continuous planning cycle for task ${taskId} ("${task.title}").`,
+      `Autonomous continuous planning cycle ${cycleNumber} for task ${taskId} ("${task.title}").`,
       'You are the specialized planner model. Inspect scope, exploration graph, frontier, coverage gaps, assets, findings, worker collab reports and hypotheses. Use drift_planner actions to record goals/hypotheses/intents, close falsified directions with a reason (never duplicate closed directions), and produce a concise ranked rationale for the highest-value next work items.',
       `Current graph summary:\n${this.deps.planner.graphSummary(task)}`,
       `Coverage: ${JSON.stringify(this.deps.coverage.summary(taskId).byStatus)} gaps=${this.deps.coverage.summary(taskId).gaps.length}`,
@@ -1709,90 +1768,173 @@ export class Orchestrator {
     await this.withControl(taskId, async () => {
       const t = this.deps.tasks.get(taskId);
       if (!t || t.status !== 'running') return;
-      holder.run = await this.launchPiRun(taskId, 'planner', { promptRoleId: 'planner', purpose: 'planner_llm_cycle', userPromptOverride: prompt, stageMaxTurns: 5 });
+      holder.run = await this.launchPiRun(taskId, 'planner', { promptRoleId: 'planner', purpose: `planner_llm_cycle:${cycleNumber}`, userPromptOverride: prompt, stageMaxTurns: 5 });
     });
     const run = holder.run;
-    if (!run) return '';
+    if (!run) return zero;
     const info = await run.settle;
     run.settleInfo = info;
-    const text = run.lastAssistantText || '';
+    const metrics = {
+      text: run.lastAssistantText || '',
+      model: run.model,
+      promptVersionId: run.promptVersionId,
+      runId: run.runDbId,
+      tokensIn: run.runTokensIn,
+      tokensOut: run.runTokensOut,
+      cost: run.runCost,
+      costBasis: run.runCostBasis,
+      turns: run.turns,
+    };
     await this.cleanupRun(run);
     await this.deps.browser.closeRole(taskId, 'planner', { wipeProfile: true }).catch(() => undefined);
-    if (text) {
-      try { this.deps.collab.add(taskId, { fromAgent: 'agent:planner', toAgent: 'lead', kind: 'result', content: trunc(text, 1600), refs: { source: 'planner_llm_cycle' } }); } catch { /* ignore */ }
+    if (metrics.text) {
+      try { this.deps.collab.add(taskId, { fromAgent: 'agent:planner', toAgent: 'lead', kind: 'result', content: trunc(metrics.text, 1600), refs: { source: 'planner_llm_cycle', cycleNumber } }); } catch { /* ignore */ }
     }
-    return text;
+    return metrics;
   }
 
+  /**
+   * Continuous multi-cycle autonomous planner loop:
+   *  - one hybrid planner-model reasoning pass per cycle (when enabled) with token/cost/model metrics recorded in the cycle ledger
+   *  - event-triggered replanning from gateway/orchestrator trigger queue
+   *  - bounded parallel specialist dispatch (per-task semaphore + same-specialist lock)
+   *  - leases/heartbeats, retryable failure accounting via failIntent, cycle/turn budgets
+   */
   private async runAutonomousPlannerCycle(taskId: string): Promise<void> {
     if (!this.deps.planner) return;
     const settings = this.deps.settings.get();
     if (settings.autonomousPlanning === false) return;
     let task = this.deps.tasks.get(taskId);
     if (!task || task.status !== 'running' || task.stopRequested) return;
-    // Hybrid reasoning: optionally let the specialized planner model update goals/hypotheses/frontier first.
-    let plannerSummary = '';
-    if (settings.plannerUseLlm !== false) {
-      try { plannerSummary = await this.runPlannerLlmReasoning(taskId); } catch (err) { this.addEvent(taskId, { type: 'planner_llm_error', level: 'warn', source: 'planner', message: `Planner model reasoning failed; continuing with deterministic planner: ${trunc((err as Error).message, 200)}` }); }
-      task = this.deps.tasks.get(taskId);
-      if (!task || task.status !== 'running' || task.stopRequested) return;
-    }
-    const maxParallel = Math.min(4, Math.max(1, Number(settings.maxParallelSpecialists ?? 2)));
-    const cycle = this.deps.planner.planCycle(task, { trigger: 'autonomous_checkpoint', maxDispatch: Math.min(maxParallel, 2), maxCycles: Number(settings.plannerMaxCycles ?? 0) || 0, mode: plannerSummary ? 'hybrid' : 'deterministic' });
-    const plan = cycle.selected.filter((x) => {
-      if (!x.node.specialist || !SPECIALISTS.some((sp) => sp.id === x.node.specialist)) return false;
-      const cur = this.deps.exploration.get(x.node.id);
-      return Boolean(cur && ['open', 'failed', 'claimed', 'in_progress'].includes(cur.status));
-    });
-    if (!plan.length) {
-      if (cycle.recovered.length || cycle.generated.length) this.emitTask(taskId);
-      return;
-    }
-    this.addEvent(taskId, { type: 'autonomous_plan_cycle', level: 'info', source: 'planner', message: `Planner selected ${plan.length} high-value frontier item(s) for autonomous investigation${plannerSummary ? ' (hybrid LLM + deterministic)' : ''}`, data: { items: plan.map((x) => ({ nodeId: x.node.id, title: x.node.title, specialist: x.node.specialist, score: x.score, reason: x.reason })), cycleId: cycle.cycleId, mode: cycle.mode, plannerSummary: trunc(plannerSummary, 800) } });
-    this.deps.tasks.addCheckpoint(taskId, 'autonomous_plan', { at: nowIso(), items: plan.map((x) => x.node.id), cycleId: cycle.cycleId, trigger: cycle.trigger });
-    this.emitTask(taskId);
+    const maxParallel = Math.min(6, Math.max(1, Number(settings.maxParallelSpecialists ?? 2)));
+    const maxCyclesSetting = Math.max(0, Math.floor(Number(settings.plannerMaxCycles ?? 0) || 0));
+    const safetyCap = maxCyclesSetting > 0 ? maxCyclesSetting : 200;
+    let cyclesExecuted = 0;
+    let totalDispatched = 0;
+    let stopReason = 'no_actionable_work';
 
-    // Bounded parallel specialist dispatch with leases/heartbeats.
-    const queue = [...plan];
-    const worker = async (): Promise<void> => {
-      while (queue.length) {
-        const item = queue.shift()!;
-        const currentTask = this.deps.tasks.get(taskId);
-        if (!currentTask || currentTask.status !== 'running' || currentTask.stopRequested) return;
-        if (currentTask.turns >= Math.max(1, Math.floor(currentTask.maxTurns * 0.9))) return;
-        const workerId = `specialist:${item.node.specialist}`;
-        const claimed = this.deps.planner.claimIntent(currentTask, item.node.id, workerId, { leaseMs: 300000 });
-        if (!claimed.ok) continue;
-        const claimToken = claimed.node?.claimToken ?? undefined;
-        await this.withControl(taskId, async () => {
-          const t = this.deps.tasks.get(taskId);
-          if (!t || t.status !== 'running') return;
-          this.deps.exploration.update(taskId, item.node.id, { metadata: { dispatchedAt: nowIso(), plannerScore: item.score, plannerReason: item.reason, claimToken } });
-          this.deps.tasks.update(taskId, { phase: 'testing', progress: Math.min(85, Math.max(t.progress, 45)), progressNote: `Autonomous planner → ${item.node.specialist}: ${trunc(item.node.title, 120)}`, currentAgent: `planner → ${item.node.specialist}` });
-          this.emitTask(taskId);
-        });
-        const fresh = this.deps.tasks.get(taskId);
-        if (!fresh || fresh.status !== 'running' || fresh.stopRequested) {
-          this.deps.planner.failIntent(fresh ?? currentTask, item.node.id, { claimToken, error: 'task stopped before dispatch' });
-          return;
-        }
-        const hb = setInterval(() => { try { this.deps.planner.heartbeat(fresh, item.node.id, claimToken ?? '', { leaseMs: 300000 }); } catch { /* ignore */ } }, 15000);
-        hb.unref?.();
-        let result: Awaited<ReturnType<Orchestrator['delegate']>>;
-        try {
-          result = await this.delegate(fresh, { id: 'autoplanner', role: 'assessment', name: 'planner' }, { specialist: item.node.specialist, assignment: item.assignment, max_turns: Math.min(8, Math.max(3, fresh.maxTurns - fresh.turns)) }, undefined);
-        } catch (err) {
-          result = { ok: false, text: `Specialist dispatch failed: ${(err as Error).message}`, data: { partial: false } };
-        } finally { clearInterval(hb); }
-        const finalNode = result.ok ? (result.data?.partial ? 'blocked' : 'done') : 'blocked';
-        this.deps.planner.completeIntent(fresh, item.node.id, { claimToken, status: result.ok ? (result.data?.partial ? 'blocked' : 'done') : 'blocked', result: trunc(result.text, 1800) });
-        try { this.deps.collab.add(taskId, { fromAgent: 'agent:planner', toAgent: 'lead', kind: 'result', content: trunc(result.text, 1600), refs: { nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok } }); } catch { /* ignore */ }
-        this.addEvent(taskId, { type: 'autonomous_plan_dispatched', level: result.ok ? 'success' : 'warn', source: 'planner', message: `Autonomous planner dispatched ${item.node.specialist} for node ${item.node.id}: ${result.ok ? (result.data?.partial ? 'partial result' : 'completed') : 'failed'}`, data: { nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok, status: finalNode } });
-        this.deps.tasks.addCheckpoint(taskId, 'autonomous_plan_result', { at: nowIso(), nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok, status: finalNode });
-        this.deps.bus.emit('exploration.updated', { taskId, nodeId: item.node.id });
+    while (cyclesExecuted < safetyCap) {
+      task = this.deps.tasks.get(taskId);
+      if (!task || task.status !== 'running' || task.stopRequested) { stopReason = 'task_stopped'; break; }
+      const turnsCap = Math.max(1, Math.floor(task.maxTurns * 0.9));
+      if (task.turns >= turnsCap) { stopReason = 'turn_budget_exhausted'; break; }
+      if (maxCyclesSetting > 0 && this.deps.plannerCycles && this.deps.plannerCycles.count(taskId) >= maxCyclesSetting) {
+        stopReason = 'cycle_budget_exhausted';
+        this.addEvent(taskId, { type: 'autonomous_planner_budget', level: 'warn', source: 'planner', message: `Planner cycle budget exhausted (${maxCyclesSetting} cycles); continuing to verification with current findings` });
+        break;
       }
-    };
-    await Promise.all(Array.from({ length: Math.min(maxParallel, queue.length) }, () => worker()));
+
+      const cycleNumber = cyclesExecuted + 1;
+      let plannerMetrics: Awaited<ReturnType<Orchestrator['runPlannerLlmReasoning']>> | null = null;
+      if (settings.plannerUseLlm !== false) {
+        try {
+          plannerMetrics = await this.runPlannerLlmReasoning(taskId, cycleNumber);
+        } catch (err) {
+          this.addEvent(taskId, { type: 'planner_llm_error', level: 'warn', source: 'planner', message: `Planner model reasoning failed; continuing with deterministic planner: ${trunc((err as Error).message, 200)}` });
+        }
+        task = this.deps.tasks.get(taskId);
+        if (!task || task.status !== 'running' || task.stopRequested) { stopReason = 'task_stopped'; break; }
+      }
+
+      const drained = this.drainPendingPlannerTriggers(taskId, 12);
+      const firstTrigger = drained.shift();
+      const trigger = firstTrigger?.trigger ?? (cyclesExecuted === 0 ? 'autonomous_checkpoint' : 'autonomous_continuation');
+      const detail: Record<string, unknown> = { ...(firstTrigger?.detail ?? {}), relatedTriggers: drained.map((d) => d.trigger), cycleNumber };
+      const cycle = this.deps.planner.planCycle(task, {
+        trigger,
+        detail,
+        maxDispatch: maxParallel,
+        maxCycles: maxCyclesSetting,
+        mode: plannerMetrics ? 'hybrid' : 'deterministic',
+        model: plannerMetrics?.model,
+        promptVersionId: plannerMetrics?.promptVersionId,
+        tokensIn: plannerMetrics?.tokensIn ?? 0,
+        tokensOut: plannerMetrics?.tokensOut ?? 0,
+        cost: plannerMetrics?.cost ?? 0,
+      });
+      cyclesExecuted++;
+      const plan = cycle.selected.filter((x) => {
+        if (!x.node.specialist || !SPECIALISTS.some((sp) => sp.id === x.node.specialist)) return false;
+        const cur = this.deps.exploration.get(x.node.id);
+        if (!cur || !['open', 'failed', 'claimed', 'in_progress'].includes(cur.status)) return false;
+        return Number(cur.attempts ?? 0) < Math.max(1, Number(cur.maxAttempts ?? 2));
+      });
+      const ledgerMetrics = plannerMetrics ? { model: plannerMetrics.model, promptVersionId: plannerMetrics.promptVersionId, runId: plannerMetrics.runId, tokensIn: plannerMetrics.tokensIn, tokensOut: plannerMetrics.tokensOut, cost: plannerMetrics.cost, costBasis: plannerMetrics.costBasis, turns: plannerMetrics.turns } : null;
+      if (plan.length) {
+        this.addEvent(taskId, {
+          type: 'autonomous_plan_cycle',
+          level: 'info',
+          source: 'planner',
+          message: `Planner cycle ${cycle.round}: selected ${plan.length} high-value frontier item(s) for autonomous investigation (${cycle.mode}); trigger=${trigger}${drained.length ? `, +${drained.length} queued trigger(s)` : ''}`,
+          data: { items: plan.map((x) => ({ nodeId: x.node.id, title: x.node.title, specialist: x.node.specialist, score: x.score, reason: x.reason, confidence: x.confidence, cost: x.cost })), cycleId: cycle.cycleId, round: cycle.round, trigger: cycle.trigger, mode: cycle.mode, plannerSummary: trunc(plannerMetrics?.text ?? '', 800), triggerCount: drained.length, generated: cycle.generated.length, recovered: cycle.recovered.length, ledgerMetrics },
+        });
+        this.deps.tasks.addCheckpoint(taskId, 'autonomous_plan', { at: nowIso(), items: plan.map((x) => x.node.id), cycleId: cycle.cycleId, trigger: cycle.trigger, round: cycle.round, mode: cycle.mode, ledgerMetrics });
+        this.emitTask(taskId);
+      } else {
+        // Still surface an empty-cycle ledger entry to the dashboard/replanner, but keep autonomous_plan_cycle events dispatch-focused.
+        this.addEvent(taskId, { type: 'autonomous_plan_empty', level: 'info', source: 'planner', message: `Planner cycle ${cycle.round} found no actionable work (trigger=${trigger}); loop stopping`, data: { cycleId: cycle.cycleId, round: cycle.round, trigger: cycle.trigger, mode: cycle.mode, generated: cycle.generated.length, recovered: cycle.recovered.length, ledgerMetrics } });
+        stopReason = 'no_actionable_work';
+        break;
+      }
+
+      const queue = [...plan];
+      const worker = async (): Promise<void> => {
+        while (queue.length) {
+          const item = queue.shift()!;
+          const currentTask = this.deps.tasks.get(taskId);
+          if (!currentTask || currentTask.status !== 'running' || currentTask.stopRequested) return;
+          if (currentTask.turns >= Math.max(1, Math.floor(currentTask.maxTurns * 0.9))) return;
+          const workerId = `specialist:${item.node.specialist}`;
+          const claimed = this.deps.planner.claimIntent(currentTask, item.node.id, workerId, { leaseMs: 300000 });
+          if (!claimed.ok) continue;
+          const claimToken = claimed.node?.claimToken ?? undefined;
+          await this.withControl(taskId, async () => {
+            const t = this.deps.tasks.get(taskId);
+            if (!t || t.status !== 'running') return;
+            this.deps.exploration.update(taskId, item.node.id, { metadata: { dispatchedAt: nowIso(), plannerScore: item.score, plannerReason: item.reason, claimToken, cycleId: cycle.cycleId } });
+            this.deps.tasks.update(taskId, { phase: 'testing', progress: Math.min(85, Math.max(t.progress, 45)), progressNote: `Autonomous planner → ${item.node.specialist}: ${trunc(item.node.title, 120)}`, currentAgent: `planner → ${item.node.specialist}` });
+            this.emitTask(taskId);
+          });
+          const fresh = this.deps.tasks.get(taskId);
+          if (!fresh || fresh.status !== 'running' || fresh.stopRequested) {
+            this.deps.planner.failIntent(fresh ?? currentTask, item.node.id, { claimToken, error: 'task stopped before dispatch' });
+            return;
+          }
+          const hb = setInterval(() => { try { this.deps.planner.heartbeat(fresh, item.node.id, claimToken ?? '', { leaseMs: 300000 }); } catch { /* ignore */ } }, 15000);
+          hb.unref?.();
+          let result: Awaited<ReturnType<Orchestrator['delegate']>>;
+          try {
+            result = await this.delegate(fresh, { id: 'autoplanner', role: 'assessment', name: 'planner' }, { specialist: item.node.specialist, assignment: item.assignment, max_turns: Math.min(8, Math.max(3, fresh.maxTurns - fresh.turns)), planner_node_id: item.node.id }, undefined);
+          } catch (err) {
+            result = { ok: false, text: `Specialist dispatch failed: ${(err as Error).message}`, error: (err as Error).message, data: { partial: false } };
+          } finally { clearInterval(hb); }
+          const after = this.deps.tasks.get(taskId) ?? fresh;
+          let finalNode: string;
+          let retryable = false;
+          if (!result.ok) {
+            // Errors/thrown failures go through retry accounting instead of being marked blocked permanently.
+            const failed = this.deps.planner.failIntent(after, item.node.id, { claimToken, error: trunc(result.error || result.text, 1200) });
+            finalNode = failed.node?.status ?? 'open';
+            retryable = Boolean(failed.retryable);
+          } else if (result.data?.partial) {
+            const completed = this.deps.planner.completeIntent(after, item.node.id, { claimToken, status: 'blocked', result: trunc(result.text, 1800) });
+            finalNode = completed.node?.status ?? 'blocked';
+          } else {
+            const completed = this.deps.planner.completeIntent(after, item.node.id, { claimToken, status: 'done', result: trunc(result.text, 1800) });
+            finalNode = completed.node?.status ?? 'done';
+          }
+          try { this.deps.collab.add(taskId, { fromAgent: 'agent:planner', toAgent: 'lead', kind: 'result', content: trunc(result.text, 1600), refs: { nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok, status: finalNode } }); } catch { /* ignore */ }
+          this.addEvent(taskId, { type: 'autonomous_plan_dispatched', level: result.ok ? 'success' : 'warn', source: 'planner', message: `Autonomous planner dispatched ${item.node.specialist} for node ${item.node.id}: ${result.ok ? (result.data?.partial ? 'partial result' : 'completed') : `failed (${retryable ? 'reopened for retry' : 'max attempts reached'})`}`, data: { nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok, status: finalNode, retryable, cycleId: cycle.cycleId } });
+          this.deps.tasks.addCheckpoint(taskId, 'autonomous_plan_result', { at: nowIso(), nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok, status: finalNode, retryable, cycleId: cycle.cycleId });
+          this.deps.bus.emit('exploration.updated', { taskId, nodeId: item.node.id });
+          totalDispatched++;
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(maxParallel, queue.length) }, () => worker()));
+    }
+    if (cyclesExecuted > 0) {
+      this.addEvent(taskId, { type: 'autonomous_planner_completed', level: 'info', source: 'planner', message: `Autonomous planner loop finished: ${cyclesExecuted} cycle(s), ${totalDispatched} specialist dispatch(es); reason=${stopReason}`, data: { cycles: cyclesExecuted, dispatched: totalDispatched, stopReason } });
+    }
   }
 
   private async runValidatorTriageStage(taskId: string, finding: Finding): Promise<void> {
@@ -1935,6 +2077,10 @@ export class Orchestrator {
     if (!task || task.kind === 'retest' || task.status !== 'running') return;
     // ---- Chain analysis stage ----
     const chainProposals = this.deps.chainEngine.propose(task);
+    for (const c of chainProposals) {
+      const firstUrl = c.testSteps?.map((st) => st.url).find((u) => typeof u === 'string' && u) ?? task.target;
+      this.recordPlannerTrigger(taskId, 'chain_discovered', { chainId: c.id, target: firstUrl, title: c.title, severity: c.severity }, 'chain_engine');
+    }
     let proposedChains = this.deps.chains.list({ taskId, status: 'proposed', limit: 5 });
     if (proposedChains.length) {
       await this.withControl(taskId, async () => {
@@ -2188,28 +2334,74 @@ export class Orchestrator {
   // Finalization
   // -------------------------------------------------------------------------
 
-  private async withDelegateLock<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.delegateLocks.get(taskId) ?? Promise.resolve();
+  private async withDelegateLock<T>(lockKey: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.delegateLocks.get(lockKey) ?? Promise.resolve();
     let release!: () => void;
     const current = new Promise<void>((resolve) => { release = resolve; });
     const chained = prev.catch(() => undefined).then(() => current);
-    this.delegateLocks.set(taskId, chained);
+    this.delegateLocks.set(lockKey, chained);
     await prev.catch(() => undefined);
     try {
       return await fn();
     } finally {
       release();
-      void chained.finally(() => { if (this.delegateLocks.get(taskId) === chained) this.delegateLocks.delete(taskId); });
+      void chained.finally(() => { if (this.delegateLocks.get(lockKey) === chained) this.delegateLocks.delete(lockKey); });
     }
+  }
+
+  /** Per-task bounded specialist slot semaphore (respects maxParallelSpecialists at acquisition time). */
+  private async acquireDelegateSlot(taskId: string, signal?: AbortSignal): Promise<() => void> {
+    const limit = Math.min(6, Math.max(1, Number(this.deps.settings.get().maxParallelSpecialists ?? 2)));
+    let state = this.delegateSlots.get(taskId);
+    if (!state) { state = { active: 0, waiters: [] }; this.delegateSlots.set(taskId, state); }
+    const release = () => this.releaseDelegateSlot(taskId);
+    if (state.active < limit) { state.active++; return release; }
+    return new Promise<() => void>((resolve, reject) => {
+      const waiter: DelegateSlotWaiter = { resolve: () => resolve(release), reject, signal };
+      if (signal) {
+        waiter.onAbort = () => {
+          const idx = state!.waiters.indexOf(waiter);
+          if (idx >= 0) state!.waiters.splice(idx, 1);
+          reject(new Error('Delegation aborted while waiting for a specialist slot'));
+        };
+        if (signal.aborted) { reject(new Error('Delegation aborted while waiting for a specialist slot')); return; }
+        signal.addEventListener('abort', waiter.onAbort, { once: true });
+      }
+      state!.waiters.push(waiter);
+    });
+  }
+
+  private releaseDelegateSlot(taskId: string): void {
+    const state = this.delegateSlots.get(taskId);
+    if (!state) return;
+    state.active = Math.max(0, state.active - 1);
+    const limit = Math.min(6, Math.max(1, Number(this.deps.settings.get().maxParallelSpecialists ?? 2)));
+    while (state.active < limit && state.waiters.length) {
+      const next = state.waiters.shift()!;
+      if (next.signal && next.onAbort) next.signal.removeEventListener('abort', next.onAbort);
+      if (next.signal?.aborted) { next.reject(new Error('Delegation aborted while waiting for a specialist slot')); continue; }
+      state.active++;
+      next.resolve();
+    }
+    if (state.active === 0 && state.waiters.length === 0) this.delegateSlots.delete(taskId);
   }
 
   /** Run a focused specialist Pi subagent for the assessment lead. Gateway bypasses its task lock for drift_delegate to avoid deadlock. */
   async delegate(task: Task, session: AgentSessionInfo, args: Record<string, unknown>, signal?: AbortSignal): Promise<DelegateResult> {
-    return this.withDelegateLock(task.id, async () => {
-      const spec = SPECIALISTS.find((sp) => sp.id === String(args.specialist ?? '').trim().toLowerCase());
-      if (!spec) return { ok: false, text: `ERROR: unknown specialist "${String(args.specialist ?? '')}". Choose: ${SPECIALISTS.map((sp) => sp.id).join(', ')}.`, error: 'unknown specialist' };
-      const assignment = String(args.assignment ?? '').trim();
-      if (assignment.length < 12) return { ok: false, text: 'ERROR: assignment must be specific (at least 12 characters).', error: 'assignment too short' };
+    const spec = SPECIALISTS.find((sp) => sp.id === String(args.specialist ?? '').trim().toLowerCase());
+    if (!spec) return { ok: false, text: `ERROR: unknown specialist "${String(args.specialist ?? '')}". Choose: ${SPECIALISTS.map((sp) => sp.id).join(', ')}.`, error: 'unknown specialist' };
+    const assignment = String(args.assignment ?? '').trim();
+    if (assignment.length < 12) return { ok: false, text: 'ERROR: assignment must be specific (at least 12 characters).', error: 'assignment too short' };
+    const plannerNodeId = typeof args.planner_node_id === 'string' ? args.planner_node_id : undefined;
+    // Same-specialist calls serialize, different specialists may execute concurrently up to maxParallelSpecialists.
+    return this.withDelegateLock(`${task.id}:${spec.id}`, async () => {
+      let releaseSlot: () => void;
+      try {
+        releaseSlot = await this.acquireDelegateSlot(task.id, signal);
+      } catch (err) {
+        return { ok: false, text: `ERROR: ${(err as Error).message}`, error: (err as Error).message };
+      }
+      try {
       const maxTurns = Math.min(25, Math.max(3, Number.isFinite(Number(args.max_turns)) && Number(args.max_turns) > 0 ? Math.round(Number(args.max_turns)) : spec.defaultMaxTurns));
       const current = this.deps.tasks.get(task.id);
       if (!current || current.status !== 'running') return { ok: false, text: `ERROR: task is ${current?.status ?? 'missing'}; delegation requires a running task.`, error: 'task not running' };
@@ -2273,18 +2465,23 @@ export class Orchestrator {
         });
         this.deps.tasks.addCheckpoint(task.id, 'delegation', { at: nowIso(), specialist: spec.id, assignment: trunc(assignment, 1000), turns: run.turns, partial, findings: saved.map((f) => f.id), summary: trunc(summary, 1500) });
         this.emitTask(task.id);
-        return { ok: true, text, data: { specialist: spec.id, title: spec.title, turns: run.turns, partial, findings: saved.map((f) => ({ id: f.id, title: f.title, severity: f.severity, verificationStatus: f.verificationStatus })), summary: trunc(summary, 4000) } };
+        this.recordPlannerTrigger(task.id, 'specialist_report', { specialist: spec.id, nodeId: plannerNodeId, ok: true, partial, turns: run.turns, findings: saved.map((f) => ({ id: f.id, category: f.category, endpoint: f.endpoint, severity: f.severity })), summary: trunc(summary || text, 400) }, 'delegation');
+        return { ok: true, text, data: { specialist: spec.id, title: spec.title, turns: run.turns, partial, summary: trunc(summary, 4000), findings: saved.map((f) => ({ id: f.id, title: f.title, severity: f.severity, verificationStatus: f.verificationStatus })) } };
       } catch (err) {
         const msg = redactText((err as Error).message);
         this.addEvent(task.id, { type: 'delegation_failed', level: 'error', source: 'delegation', message: `Specialist "${spec.title}" failed to run: ${msg}`, data: { specialist: spec.id, error: msg } });
+        this.recordPlannerTrigger(task.id, 'specialist_report', { specialist: spec.id, nodeId: plannerNodeId, ok: false, error: msg }, 'delegation');
         return { ok: false, text: `ERROR: specialist "${spec.title}" failed: ${msg}`, error: msg };
       } finally {
         const run = holder.run;
         if (run) {
           if (!run.settled) await this.abortAndWait(run, 5000).catch(() => undefined);
           await this.cleanupRun(run);
-          await this.deps.browser.closeRole(task.id, 'specialist', { wipeProfile: false }).catch(() => undefined);
+          await this.deps.browser.closeRole(task.id, `specialist:${spec.id}`, { wipeProfile: false }).catch(() => undefined);
         }
+      }
+      } finally {
+        releaseSlot();
       }
     });
   }

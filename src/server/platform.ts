@@ -153,8 +153,8 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const planner = new PlannerService({ exploration, coverage, assets, findings, knowledge, collab, plannerCycles });
   const falsePositive = new FalsePositiveIntelligenceService({ findings, lifecycleEvents });
   const promptEval = new PromptEvaluationService({ prompts, findings });
-  const chainEngine = new ChainEngine({ chains, findings });
-  const impactEngine = new ImpactEngine({ impact, findings, traffic, tasks });
+  const chainEngine = new ChainEngine({ chains, findings, assets, coverage, knowledge });
+  const impactEngine = new ImpactEngine({ impact, findings, traffic, tasks, coverage, assets, knowledge, chains });
   const policyDiscovery = new PolicyDiscoveryService(policies);
   const providers = new ProviderService(db, masterKeyHex, bus, settings, tasks, audit);
   providers.seedDefaults();

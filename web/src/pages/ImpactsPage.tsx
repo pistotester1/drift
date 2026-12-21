@@ -55,7 +55,7 @@ export function ImpactsPage() {
       <div className="page-header">
         <div>
           <h1 className="page-title"><Icon name="impact" size={23} /> Impact &amp; escalation assessments</h1>
-          <p className="page-sub">After a finding is promoted, a dedicated impact-escalation specialist explores only controlled, authorized escalation paths (cross-user/tenant, privilege, sensitive resources, workflow impact). Severity is increased only when impact is demonstrated with fresh evidence; otherwise the assessment records not_demonstrated/inconclusive/blocked and limitations honestly. State-changing steps follow approval policy.</p>
+          <p className="page-sub">After a finding is promoted, ranked escalation hypotheses are proposed using available target context — coverage identities/roles/tenants, asset technologies, observed controls (HttpOnly/CSP/CSRF/rate limits), workflow/object/sensitivity hints and related verified findings/chains. A dedicated impact-escalation specialist explores only controlled, authorized escalation paths; severity is increased only when fresh relevant session-owned evidence demonstrates the applicable impact with a consistent higher advisory severity; otherwise the assessment records not_demonstrated/inconclusive/blocked and limitations honestly. State-changing steps follow approval policy.</p>
         </div>
         <div className="header-actions"><button className="btn btn-secondary" onClick={load}><Icon name="refresh" size={15} />Refresh</button></div>
       </div>

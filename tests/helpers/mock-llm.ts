@@ -175,18 +175,18 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
   if (role === 'chain_analyst') {
     if (toolResults.some((t) => /Chain verdict recorded/i.test(t))) return { text: 'Chain verdict submitted.' };
     const chainId = (lastUserText.match(/chn_[a-f0-9]{16}/) || [])[0] || '';
-    const urls = [...new Set([...lastUserText.matchAll(/GET (https?:\/\/[^\s—]+)/g)].map((m) => m[1]!))].slice(0, 3);
+    const steps = [...lastUserText.matchAll(/(GET|POST|PUT|PATCH|DELETE) (https?:\/\/[^\s—]+)/g)].map((m) => ({ method: m[1]!, url: m[2]!.replace(/&amp;/g, '&') })).slice(0, 4);
     const step = assistantToolTurns;
     if (step === 0) return { toolCall: { name: 'drift_chain', args: { action: 'get', id: chainId } } };
-    if (step >= 1 && step <= urls.length) {
-      const url = urls[step - 1];
-      if (url) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: url.replace(/&amp;/g, '&') } } };
+    if (step >= 1 && step <= steps.length) {
+      const target = steps[step - 1];
+      if (target) return { toolCall: { name: 'drift_http', args: { method: target.method, url: target.url } } };
     }
-    if (step === urls.length + 1 || (step >= 1 && urls.length === 0)) {
-      const tids = [...new Set(lastTrafficMatches)].slice(-Math.max(2, urls.length));
+    if (step === steps.length + 1 || (step >= 1 && steps.length === 0)) {
+      const tids = [...new Set(lastTrafficMatches)].slice(-Math.max(2, steps.length));
       const verdict = state.chainOutcome;
       return { toolCall: { name: 'drift_submit_chain', args: { chain_id: chainId, verdict, confidence: verdict === 'verified' ? 'high' : 'medium',
-        reasoning: verdict === 'verified' ? `Independently executed the full ${urls.length}-step sequence with fresh requests; combined impact confirmed beyond individual components with control comparisons.` : 'Independently evaluated the proposed chain; prerequisite relationship or combined impact was not demonstrated with fresh evidence, so the chain is rejected/inconclusive rather than asserted.',
+        reasoning: verdict === 'verified' ? `Independently executed the full ${steps.length}-step sequence with fresh requests in order; combined impact confirmed beyond individual components with control comparisons.` : 'Independently evaluated the proposed chain; prerequisite relationship or combined impact was not demonstrated with fresh evidence, so the chain is rejected/inconclusive rather than asserted.',
         combined_impact: verdict === 'verified' ? 'Chained execution demonstrates combined security impact beyond either individual finding in the authorized lab.' : undefined,
         prerequisites: ['Verified promoted component findings', 'Sequential execution with fresh evidence'],
         limitations: verdict === 'verified' ? 'Controlled authorized test data only.' : 'Combined sequence not demonstrated.', evidence: { notes: 'Fresh chain verification session traffic', traffic_ids: tids } } } };

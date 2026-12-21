@@ -1,8 +1,20 @@
-# DRIFT Test Report — current pre-1.0 line (0.1.1 Milestone B) with historical records
+# DRIFT Test Report — current pre-1.0 line (0.1.2 Milestone C) with historical records
 
 Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed.
 
-> **Versioning note:** product version is **0.1.1** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema remains **5**. The v5.0.0 section below is retained as historical baseline test evidence; Milestone A (0.1.0) and Milestone B (0.1.1) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+> **Versioning note:** product version is **0.1.2** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema remains **5**. The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1) and C (0.1.2) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+
+## 0.1.2 Milestone C — relationship-grounded chains, per-step proof, context-aware impact & upgrade validation
+
+- Typecheck + build: PASS (`npm run typecheck`, `npm run build`).
+- Full Linux suite (`npm test`, final code): **106 tests · 104 passed · 0 failed · 2 skipped** (skips: env-gated Wine and key-gated TokenRouter live test). No assertions weakened/skipped to hide failures.
+- New `tests/chains-impact-0_1_2.test.ts` (4 tests):
+  1. Relationship-grounded chain proposals: cross-host IdP/API grounded by shared registrable domain + credential context; cross-domain asset-graph edge (`trusts-issuer`) grounding; explicit cross-host URL reference grounding; shared object/workflow/role-tenant context grounding; rejection of category-compatible unrelated cross-host pairing; exact rejected-path pruning and counterevidence penalty on overlapping longer path.
+  2. Per-step fresh chain proof: partial coverage, duplicate same-step evidence (wrong second step), wrong method, reverse chronological order all rejected; valid GET→POST fresh chain-analyst traffic accepted and persisted with `step_coverage`/`step_traffic_ids`; verified artifact bytes matching method/URL also accepted by deterministic validator.
+  3. Context-aware impact ranking: coverage identities, asset/knowledge roles/tenants, HttpOnly/CSP control penalties, workflow/state approval constraints, sensitive-data context, related verified findings rationale and descending ranking/idempotency.
+  4. Demonstrated-only upgrade consistency: inapplicable escalation type, session mismatch, missing verification session, wrong evidence role, unrelated endpoint, weak status-only body, non-higher severity, hypothetical claim, short reasoning and pre-verification evidence rejected; fully consistent demonstrated assessment accepted and updates finding severity.
+- Updated existing fixtures honestly for stricter per-step chain method requirements (v4 chain test POST step; mock chain analyst executes prompt step methods/URLs in order). Existing Milestone A/B and benchmark suites remain green.
+- Windows/Wine re-run separately with real win32 Node v22.23.3 under Wine: **1 test passed, 0 failed, 0 skipped** (~73.9s). Hosted CI not rerun (token lacks workflow scope). Live TokenRouter tests not run (key-gated; no live metrics claimed for 0.1.2).
 
 ## 0.1.1 Milestone B — continuous planner, event triggers, recovery & parallel specialists
 

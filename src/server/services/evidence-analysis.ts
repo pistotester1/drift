@@ -782,6 +782,127 @@ export function analyzeVulnerabilityEvidence(input: { category: string; traffic:
   return { passed: false, detail: `no class-specific deterministic evidence analyzer for category "${cat || 'unknown'}"; refusing to confirm based on generic traffic/reasoning` };
 }
 
+function parseHttpUrl(raw: string): URL | null {
+  try { return new URL(String(raw ?? '').trim()); } catch { return null; }
+}
+function normalizedStepPath(raw: string): string {
+  try {
+    const u = new URL(raw, 'http://local.invalid');
+    return (u.pathname.replace(/\/+$/, '') || '/').toLowerCase();
+  } catch { return String(raw ?? '').split(/[?#]/)[0]!.toLowerCase(); }
+}
+function sameServiceHost(a: string, b: string): boolean {
+  const ua = parseHttpUrl(a); const ub = parseHttpUrl(b);
+  if (!ua || !ub) return false;
+  if (ua.origin.toLowerCase() === ub.origin.toLowerCase()) return true;
+  const ha = ua.hostname.toLowerCase(); const hb = ub.hostname.toLowerCase();
+  if (ha === hb) return true; // same hostname, different port/service
+  const h = (x: string) => x.replace(/^www\./, '');
+  const a2 = h(ha).split('.').slice(-2).join('.');
+  const b2 = h(hb).split('.').slice(-2).join('.');
+  return Boolean(a2 && b2 && a2 === b2 && !/^\d+\.\d+$/.test(a2));
+}
+function trafficCoversStep(t: HttpTraffic, step: { method?: string; url: string }): boolean {
+  const stepMethod = String(step.method || 'GET').toUpperCase();
+  if (String(t.method || 'GET').toUpperCase() !== stepMethod) return false;
+  const su = parseHttpUrl(step.url); const tu = parseHttpUrl(t.url);
+  if (!su) return false;
+  if (su.protocol === 'http:' || su.protocol === 'https:') {
+    if (!tu) return false;
+    if (tu.origin.toLowerCase() !== su.origin.toLowerCase()) return false;
+  } else if (tu) {
+    if (normalizedStepPath(tu.toString()) !== normalizedStepPath(su.toString())) return false;
+  }
+  if (normalizedStepPath(tu ? tu.toString() : t.url) !== normalizedStepPath(su.toString())) return false;
+  const sp = [...su.searchParams.entries()];
+  if (sp.length && tu) {
+    for (const [k, v] of sp) {
+      if (!tu.searchParams.has(k) || tu.searchParams.get(k) !== v) return false;
+    }
+  }
+  return true;
+}
+function artifactCoversStep(a: ArtifactInspection, step: { method?: string; url: string }): boolean {
+  if (!a || !a.hashOk || !a.hasContent) return false;
+  const text = a.text.toLowerCase();
+  const su = parseHttpUrl(step.url);
+  const path = normalizedStepPath(step.url);
+  const urlLower = String(step.url ?? '').toLowerCase();
+  const method = String(step.method || 'GET').toUpperCase();
+  const hasTarget = text.includes(urlLower) || (path !== '/' && text.includes(path)) || (su ? text.includes(su.host.toLowerCase()) && text.includes(path) : false);
+  if (!hasTarget) return false;
+  return new RegExp(`\\b${method}\\b`, 'i').test(a.text) || /traffic|http|request|response|capture|step/i.test(a.kind + ' ' + a.text.slice(0, 500));
+}
+
+/** Per-step deterministic proof for verified chains: every step must have fresh chain_analyst-owned evidence matching method/URL in sequence. */
+export function validateChainStepCoverage(params: {
+  chainId: string;
+  chainCreatedAt: string;
+  steps: Array<{ method?: string; url: string }>;
+  sessionId: string | null;
+  traffic: Array<HttpTraffic | undefined>;
+  artifacts?: Array<ArtifactInspection | undefined>;
+  evidence: Record<string, unknown>;
+}): { checks: EvidenceCheck[]; steps: Array<{ stepIndex: number; method: string; url: string; covered: boolean; evidenceId?: string; evidenceKind?: 'traffic' | 'artifact'; timestamp?: string; reason?: string }>; mappedTrafficIds: string[] } {
+  const checks: EvidenceCheck[] = [];
+  const add = (id: string, label: string, passed: boolean, detail: string, blocking = true) => checks.push({ id, label, passed, blocking, detail });
+  const freshTraffic = params.traffic.filter((t): t is HttpTraffic => Boolean(
+    t && t.role === 'chain_analyst' && params.sessionId && t.sessionId === params.sessionId && t.ts >= params.chainCreatedAt,
+  ));
+  const freshArtifacts = (params.artifacts ?? []).filter((a): a is ArtifactInspection => Boolean(
+    a && a.role === 'chain_analyst' && params.sessionId && a.sessionId === params.sessionId && a.createdAt >= params.chainCreatedAt && a.hashOk,
+  ));
+  const usedTraffic = new Set<string>();
+  const usedArtifacts = new Set<string>();
+  const steps = (params.steps ?? []).map((st, idx) => ({ stepIndex: idx, method: String(st.method || 'GET').toUpperCase(), url: String(st.url || ''), covered: false, reason: undefined as string | undefined, evidenceId: undefined as string | undefined, evidenceKind: undefined as 'traffic' | 'artifact' | undefined, timestamp: undefined as string | undefined }));
+  const mappedTrafficIds: string[] = [];
+  const ownershipProblems: string[] = [];
+  if (!params.sessionId) ownershipProblems.push('chain verification has no session id');
+  if (!steps.length) ownershipProblems.push('chain has no test steps to prove');
+  for (const t of params.traffic) {
+    if (!t) { ownershipProblems.push('referenced chain traffic missing'); continue; }
+    if (t.role !== 'chain_analyst') ownershipProblems.push(`traffic ${t.id} role ${t.role} is not chain_analyst`);
+    if (!params.sessionId || t.sessionId !== params.sessionId) ownershipProblems.push(`traffic ${t.id} is not owned by this chain-analyst session`);
+    if (t.ts < params.chainCreatedAt) ownershipProblems.push(`traffic ${t.id} predates chain proposal/attempt`);
+  }
+  for (const a of params.artifacts ?? []) {
+    if (!a) { ownershipProblems.push('referenced chain artifact missing'); continue; }
+    if (a.role !== 'chain_analyst') ownershipProblems.push(`artifact ${a.id} role ${a.role} is not chain_analyst`);
+    if (!params.sessionId || a.sessionId !== params.sessionId) ownershipProblems.push(`artifact ${a.id} is not owned by this chain-analyst session`);
+    if (a.createdAt < params.chainCreatedAt) ownershipProblems.push(`artifact ${a.id} predates chain proposal/attempt`);
+    if (!a.hashOk) ownershipProblems.push(`artifact ${a.id} byte integrity failed: ${a.detail}`);
+  }
+  add('chain_step_session_ownership', 'All chain proof evidence is fresh, chain_analyst-owned, postdates the chain, and artifact bytes verify', ownershipProblems.length === 0, ownershipProblems.length ? ownershipProblems.slice(0, 4).join('; ') : 'fresh chain_analyst session provenance verified');
+
+  for (const step of steps) {
+    if (!step.url) { step.reason = 'step has no URL; cannot prove'; continue; }
+    const match = freshTraffic.filter((t) => !usedTraffic.has(t.id) && trafficCoversStep(t, step)).sort((a, b) => a.ts.localeCompare(b.ts))[0];
+    if (match) {
+      usedTraffic.add(match.id); mappedTrafficIds.push(match.id);
+      step.covered = true; step.evidenceId = match.id; step.evidenceKind = 'traffic'; step.timestamp = match.ts;
+      continue;
+    }
+    const art = freshArtifacts.filter((a) => !usedArtifacts.has(a.id) && artifactCoversStep(a, step)).sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
+    if (art) {
+      usedArtifacts.add(art.id);
+      step.covered = true; step.evidenceId = art.id; step.evidenceKind = 'artifact'; step.timestamp = art.createdAt;
+      continue;
+    }
+    step.reason = `no fresh chain_analyst-owned ${step.method} request/artifact matches step URL ${step.url}`;
+  }
+  const coverageProblems = steps.filter((s) => !s.covered).map((s) => `step ${s.stepIndex + 1} (${s.method} ${s.url}): ${s.reason}`);
+  add('chain_step_coverage', 'Every chain test step is covered by matching method+URL fresh chain-analyst evidence', steps.length > 0 && coverageProblems.length === 0, coverageProblems.length ? coverageProblems.slice(0, 4).join('; ') : `all ${steps.length} step(s) matched to fresh evidence ${mappedTrafficIds.length ? `(traffic ${mappedTrafficIds.join(', ')})` : '(artifacts)'}`);
+  const sequenceProblems: string[] = [];
+  const covered = steps.filter((s) => s.covered && s.timestamp);
+  for (let i = 1; i < covered.length; i++) {
+    if (covered[i]!.timestamp! < covered[i - 1]!.timestamp!) {
+      sequenceProblems.push(`step ${covered[i]!.stepIndex + 1} evidence (${covered[i]!.timestamp}) predates step ${covered[i - 1]!.stepIndex + 1} evidence (${covered[i - 1]!.timestamp}); sequence order not demonstrated`);
+    }
+  }
+  add('chain_step_sequence', 'Fresh chain step evidence follows the proposed step sequence in chronological order', steps.length > 0 && coverageProblems.length === 0 && sequenceProblems.length === 0, sequenceProblems.length ? sequenceProblems.slice(0, 3).join('; ') : 'fresh evidence timestamps follow step order');
+  return { checks, steps, mappedTrafficIds };
+}
+
 export function validateImpactEvidenceDeterministically(params: {
   findingId: string;
   assessmentId: string;
@@ -790,6 +911,15 @@ export function validateImpactEvidenceDeterministically(params: {
   evidence: Record<string, unknown>;
   traffic: Array<HttpTraffic | undefined>;
   artifacts: Array<ArtifactInspection | undefined>;
+  findingCategory?: string;
+  findingEndpoint?: string;
+  findingVerifiedAt?: string | null;
+  escalationType?: string;
+  applicableEscalationTypes?: string[];
+  additionalSeverity?: string | null;
+  findingSeverity?: string;
+  assessmentSessionId?: string | null;
+  demonstratedImpact?: string;
 }): EvidenceCheck[] {
   const checks: EvidenceCheck[] = [];
   const add = (id: string, label: string, passed: boolean, detail: string, blocking = true) => checks.push({ id, label, passed, blocking, detail });
@@ -797,28 +927,73 @@ export function validateImpactEvidenceDeterministically(params: {
   const artifactIds = Array.isArray(params.evidence.artifact_ids) ? params.evidence.artifact_ids.map(String) : [];
   const problems: string[] = [];
   const freshTraffic: HttpTraffic[] = [];
+  const freshArtifacts: ArtifactInspection[] = [];
   let fresh = 0;
   if (!params.sessionId) problems.push('impact assessment has no verified session id');
   if (!trafficIds.length && !artifactIds.length) problems.push('impact assessment has no fresh evidence IDs');
+  const minimumTs = params.assessmentCreatedAt;
+  const combinedMin = params.findingVerifiedAt && params.findingVerifiedAt > minimumTs ? params.findingVerifiedAt : minimumTs;
   for (const t of params.traffic) {
     if (!t) { problems.push('referenced impact traffic missing'); continue; }
     if (t.role !== 'impact_escalation') problems.push(`traffic ${t.id} belongs to role ${t.role}, not impact_escalation`);
     if (!params.sessionId || t.sessionId !== params.sessionId) problems.push(`traffic ${t.id} session mismatch`);
-    if (t.ts < params.assessmentCreatedAt) problems.push(`traffic ${t.id} predates assessment attempt`);
-    if (t.role === 'impact_escalation' && t.sessionId === params.sessionId && t.ts >= params.assessmentCreatedAt) { fresh++; freshTraffic.push(t); }
+    if (t.ts < minimumTs) problems.push(`traffic ${t.id} predates assessment attempt`);
+    if (params.findingVerifiedAt && t.ts < params.findingVerifiedAt) problems.push(`traffic ${t.id} predates finding verification/promotion`);
+    if (t.role === 'impact_escalation' && t.sessionId === params.sessionId && t.ts >= combinedMin) { fresh++; freshTraffic.push(t); }
   }
   for (const a of params.artifacts) {
     if (!a) { problems.push('referenced impact artifact missing'); continue; }
     if (a.role !== 'impact_escalation') problems.push(`artifact ${a.id} role is ${a.role}, not impact_escalation`);
     if (!params.sessionId || a.sessionId !== params.sessionId) problems.push(`artifact ${a.id} session mismatch`);
-    if (a.createdAt < params.assessmentCreatedAt) problems.push(`artifact ${a.id} predates assessment attempt`);
+    if (a.createdAt < minimumTs) problems.push(`artifact ${a.id} predates assessment attempt`);
+    if (params.findingVerifiedAt && a.createdAt < params.findingVerifiedAt) problems.push(`artifact ${a.id} predates finding verification/promotion`);
     if (!a.hashOk) problems.push(`artifact ${a.id} integrity failed: ${a.detail}`);
-    if (a.role === 'impact_escalation' && a.sessionId === params.sessionId && a.createdAt >= params.assessmentCreatedAt && a.hashOk) fresh++;
+    if (a.role === 'impact_escalation' && a.sessionId === params.sessionId && a.createdAt >= combinedMin && a.hashOk) { fresh++; freshArtifacts.push(a); }
   }
   add('impact_evidence_provenance', 'Impact assessment evidence is fresh, owned by the impact session, postdates the attempt, and artifact bytes verify', problems.length === 0 && fresh > 0, problems.length ? problems.slice(0, 4).join('; ') : `${fresh} fresh impact-owned evidence item(s) verified`);
-  // Observable impact content: any 2xx response with sensitive data/state fields or verified artifact with content.
-  const observable = freshTraffic.some((t) => is2xx(t) && (sensitiveBodyInfo(bodyOf(t)).strong || Object.keys(findBusinessState(bodyOf(t))).length > 0 || sensitiveBodyInfo(bodyOf(t)).keys.length > 0)) || (params.artifacts.some((a) => a && a.hashOk && a.role === 'impact_escalation' && a.sessionId === params.sessionId && a.text.trim().length > 0));
+  if (params.assessmentSessionId !== undefined && params.assessmentSessionId !== null) {
+    const okSession = Boolean(params.sessionId && params.assessmentSessionId === params.sessionId);
+    add('impact_session_ownership', 'Impact evidence session matches the recorded verification session for the assessment', okSession, okSession ? 'assessment and evidence session IDs match' : `assessment verification session ${params.assessmentSessionId} != evidence session ${params.sessionId ?? 'missing'}`);
+  }
+  const meaningfulImpactBody = (t: HttpTraffic): boolean => {
+    if (!is2xx(t)) return false;
+    const body = bodyOf(t);
+    const info = sensitiveBodyInfo(body);
+    if (info.strong || info.hasAdmin) return true;
+    const state = findBusinessState(body);
+    const keys = Object.keys(state);
+    if (keys.some((k) => !/^status$/i.test(k.split('.').pop() ?? ''))) return true;
+    return /"(?:status|role|plan|tier)"\s*:\s*"(?:admin|approved|paid|completed|active|unlimited)"/i.test(body) || /"(?:charged|balance|discount|amount|total|credits?|approved|redeemed|refund|quantity|coupon|paid|success)"\s*:\s*(?:true|[1-9]|0\.)/i.test(body);
+  };
+  const observable = freshTraffic.some(meaningfulImpactBody) || (params.artifacts.some((a) => a && a.hashOk && a.role === 'impact_escalation' && a.sessionId === params.sessionId && a.text.trim().length > 0));
   add('impact_evidence_substance', 'Fresh impact evidence contains observable sensitive/state data or verified artifact content', observable, observable ? 'observable impact data/state verified in fresh evidence' : 'fresh impact evidence lacks observable sensitive/state data or artifact content');
+  if (params.findingEndpoint !== undefined) {
+    const endpoint = String(params.findingEndpoint || '');
+    const relevant = freshTraffic.some((t) => sameServiceHost(t.url, endpoint) || normalizedStepPath(t.url) === normalizedStepPath(endpoint) || normalizedStepPath(t.url).startsWith(normalizedStepPath(endpoint) + '/')) ||
+      freshArtifacts.some((a) => {
+        const text = a.text.toLowerCase();
+        const u = parseHttpUrl(endpoint);
+        const path = normalizedStepPath(endpoint);
+        return text.includes(endpoint.toLowerCase()) || (path !== '/' && text.includes(path)) || Boolean(u && text.includes(u.hostname.toLowerCase()));
+      });
+    add('impact_evidence_relevance', 'Fresh impact evidence targets the finding endpoint or the same service boundary', relevant, relevant ? 'evidence is related to the affected service/endpoint' : `fresh impact evidence does not reference the affected finding service/endpoint ${endpoint || '(missing)'}`);
+  }
+  if (params.escalationType !== undefined && params.applicableEscalationTypes !== undefined) {
+    const applicable = params.applicableEscalationTypes.includes(params.escalationType);
+    add('impact_escalation_applicability', 'Escalation hypothesis type is applicable to the finding category', applicable, applicable ? `escalation type ${params.escalationType} applies to ${params.findingCategory ?? 'finding'}` : `escalation type ${params.escalationType} is not applicable to finding category ${params.findingCategory ?? 'unknown'}`);
+  }
+  if (params.additionalSeverity !== undefined && params.findingSeverity !== undefined) {
+    const order = ['info', 'low', 'medium', 'high', 'critical'];
+    const addIdx = params.additionalSeverity ? order.indexOf(String(params.additionalSeverity)) : -1;
+    const curIdx = order.indexOf(String(params.findingSeverity));
+    const okSev = addIdx >= 0 && curIdx >= 0 && addIdx > curIdx;
+    add('impact_severity_consistency', 'Advisory additional severity is valid and strictly exceeds the current finding severity', okSev, okSev ? `${params.findingSeverity} -> ${params.additionalSeverity}` : `advisory severity ${params.additionalSeverity ?? 'missing'} does not exceed current severity ${params.findingSeverity}`);
+  }
+  if (params.demonstratedImpact !== undefined) {
+    const claim = String(params.demonstratedImpact ?? '').trim();
+    const concrete = claim.length >= 15 && /(?:demonstrat|confirm|observ|access|retriev|return|grant|persist|accept|execut|chang|creat|disclos|expos|bypass)/i.test(claim);
+    add('impact_claim_substance', 'Demonstrated impact narrative describes an observed concrete consequence (not a hypothetical claim)', concrete, concrete ? 'concrete demonstrated-impact claim recorded' : 'demonstrated impact claim is missing concrete observed-consequence language');
+  }
   return checks;
 }
 

@@ -29,7 +29,7 @@ import { BrowserManager } from './browser.js';
 import { executeHttpTool, isStateChangingHttp, type HttpToolContext } from './http.js';
 import { reconAction, runPlaybook, ScopeViolation } from './recon.js';
 import { runHuntingAction } from '../hunting/engine.js';
-import { validateValidationPlan } from '../services/evidence-analysis.js';
+import { validateValidationPlan, inspectArtifact, validateChainStepCoverage } from '../services/evidence-analysis.js';
 import type { ResourceGovernor } from '../services/governor.js';
 import type { CoverageRepo } from '../repositories/coverage.js';
 import { ResourceLimitError } from '../services/governor.js';
@@ -1644,17 +1644,29 @@ export class ToolGateway {
     }
     const ev = this.validateEvidence(task, role, session, args, verdict === 'verified');
     if (!ev.ok) return { ok: false, text: `ERROR: ${ev.error}` };
+    let stepEvidence: Record<string, unknown> = {};
     if (verdict === 'verified') {
       const requiredSteps = Math.max(1, Math.min(chain.componentFindingIds.length, chain.testSteps?.length || chain.componentFindingIds.length));
       const freshCount = ev.trafficIds.length + ev.artifactIds.length;
       if (freshCount < requiredSteps) return { ok: false, text: `ERROR: verified chain with ${chain.componentFindingIds.length} component(s) requires complete-sequence fresh proof from this session: at least ${requiredSteps} fresh evidence item(s) (traffic/artifacts) covering each step, got ${freshCount}.` };
+      const steps = chain.testSteps?.length
+        ? chain.testSteps
+        : chain.componentFindingIds.map((fid) => { const f = this.deps.findings.get(fid); return { method: f?.method ?? 'GET', url: f?.endpoint ?? '' }; }).filter((s) => s.url);
+      const trafficRows = ev.trafficIds.map((tid) => this.deps.traffic.get(tid));
+      const artifactInspections = ev.artifactIds.map((aid) => { const row = this.deps.tasks.getArtifactRow(aid); return row ? inspectArtifact(row) : undefined; });
+      const coverage = validateChainStepCoverage({ chainId: chain.id, chainCreatedAt: chain.createdAt, steps, sessionId: session.id, traffic: trafficRows, artifacts: artifactInspections, evidence: { traffic_ids: ev.trafficIds, artifact_ids: ev.artifactIds } });
+      const failed = coverage.checks.filter((c) => c.blocking && !c.passed);
+      if (failed.length) {
+        return { ok: false, text: `ERROR: verified chain requires complete-sequence per-step fresh proof covering every test step (method+URL) in order from this chain-analyst session: ${failed.map((c) => `${c.label}: ${c.detail}`).join('; ').slice(0, 900)}`, data: { stepCoverage: coverage.steps, checks: coverage.checks } };
+      }
+      stepEvidence = { step_coverage: coverage.steps, step_traffic_ids: coverage.mappedTrafficIds };
     }
     const severity = args.severity && SEVERITIES.includes(String(args.severity) as Severity) ? String(args.severity) as Severity : chain.severity;
     const prerequisites = Array.isArray(args.prerequisites) ? (args.prerequisites as unknown[]).map(String) : chain.prerequisites;
     const updated = this.deps.chains.update(chain.id, {
       status: verdict as Chain['status'], severity, confidence, combinedImpact: combinedImpact || chain.combinedImpact,
       reasoning, limitations: String(args.limitations ?? '').slice(0, 2000), prerequisites,
-      evidence: { notes: ev.notes, traffic_ids: ev.trafficIds, artifact_ids: ev.artifactIds, sessionId: session.id, submittedAt: nowIso() },
+      evidence: { notes: ev.notes, traffic_ids: ev.trafficIds, artifact_ids: ev.artifactIds, ...stepEvidence, sessionId: session.id, submittedAt: nowIso() },
       verificationSessionId: session.id, verifiedAt: verdict === 'verified' ? nowIso() : null,
     })!;
     // Preserve relationship between chain and component findings.

@@ -157,4 +157,12 @@ Each milestone will have independent tests, measured results, changelog, version
 - **P-09:** derived confidence/novelty/cost signals with rationale; tested differing confidence/cost for mutating multi-request multi-identity work.
 
 ### Remaining for later milestones
-- C-01..C-07 (chains/impact) → 0.1.2; H-03..H-07/H-10, R-01..R-04, I-01..I-05 → 0.2.0; S-02/S-03 hardening → 0.2.1; expanded benchmarks/real-app/live-model/competitor harness → 0.3.0.
+- C-01..C-07 → addressed in 0.1.2 (below). Remaining: H-03..H-07/H-10, R-01..R-04, I-01..I-05 → 0.2.0; S-02/S-03 hardening → 0.2.1; expanded benchmarks/real-app/live-model/competitor harness → 0.3.0.
+
+
+### 0.1.2 (Milestone C) — C-01..C-07 addressed
+- **C-01/C-02/C-05:** relationship index grounds each chain edge from asset-graph paths, shared origin/area/parameter, explicit cross-host references, shared registrable domain/trust boundary, same-hostname service boundary, shared object/workflow/role-tenant/credential context; cross-host proposals allowed only with required concrete ground; category-only compatible pairs rejected; tests cover cross-host domain, asset edge, explicit reference, context grounds and rejection of unrelated cross-host pair.
+- **C-03:** `validateChainStepCoverage()` requires fresh chain-analyst session-owned traffic/artifact bytes covering every step's method+URL in chronological order; gateway returns blocking details and persists `step_coverage`/`step_traffic_ids`; tests cover partial, wrong method/URL, reverse order, valid order and artifact-byte coverage.
+- **C-04:** scoring includes grounding weight/kinds, cross-service/trust/identity boundaries, evidence quality and prior rejected/inconclusive counterevidence penalty/rationale; exact rejected ordered paths pruned; tests cover rejected-path pruning and overlapping counterevidence.
+- **C-06:** context-aware impact ranking uses identities/roles/tenants, technologies, controls, workflow/object/sensitivity context, state-changing/approval constraints and related findings/verified chains, with context notes in hypotheses/steps; tests cover identities, tenants, HttpOnly/CSP controls, workflow/state approval constraints, sensitive data and related finding rationale.
+- **C-07:** demonstrated-only upgrade validates applicable escalation type, verification-session ownership/evidence match, freshness after assessment+verification, endpoint/service relevance, meaningful sensitive/state substance, concrete demonstrated-impact narrative and strictly higher advisory severity; tests reject type/session/role/relevance/substance/severity/claim/reasoning/pre-verification failures and accept a consistent demonstrated assessment.

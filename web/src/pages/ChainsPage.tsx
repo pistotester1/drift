@@ -58,7 +58,7 @@ export function ChainsPage() {
       <div className="page-header">
         <div>
           <h1 className="page-title"><Icon name="chain" size={23} /> Vulnerability chains</h1>
-          <p className="page-sub">Chains link independently verified, promoted findings only. Heuristic proposals are hypotheses, never findings: a fresh chain-analyst session must test the complete sequence with fresh evidence before a chain can become verified. Unrelated or unsupported proposals are rejected or inconclusive, and combined impact is never fabricated.</p>
+          <p className="page-sub">Chains link independently verified, promoted findings only. Proposals require concrete relationship grounding (shared origin/application area, attack-surface asset edge, explicit cross-reference, shared domain/trust boundary, or shared object/workflow/identity/role/tenant context) — category compatibility alone is never enough, including across hosts. Chains remain hypotheses, never findings: a fresh chain-analyst session must cover every test step (method+URL) in order with fresh session-owned traffic/artifact evidence before a chain can become verified. Unrelated or unsupported proposals are rejected or inconclusive, and combined impact is never fabricated.</p>
         </div>
         <div className="header-actions"><button className="btn btn-secondary" onClick={load}><Icon name="refresh" size={15} />Refresh</button></div>
       </div>
@@ -75,7 +75,7 @@ export function ChainsPage() {
       <div className="grid grid-2" style={{ alignItems: 'start' }}>
         <div className="stack">
           {!chains ? <LoadingBlock label="Loading chains…" /> : chains.length === 0 ? (
-            <div className="card"><EmptyState icon="chain" title="No chains proposed" description="Chains require at least two independently verified, promoted findings on the same engagement with a plausible prerequisite/impact relationship. Use drift chains propose <task> or the button above." /></div>
+            <div className="card"><EmptyState icon="chain" title="No chains proposed" description="Chains require at least two independently verified, promoted findings on the same engagement with a concrete grounded relationship (asset/domain/reference or shared application/object/workflow/identity context). Use drift chains propose <task> or the button above." /></div>
           ) : chains.map((c) => (
             <button key={c.id} className={`card card-pad chain-card ${selected?.chain?.id === c.id ? 'active' : ''}`} onClick={() => open(c.id)} style={{ textAlign: 'left', color: 'inherit', cursor: 'pointer' }}>
               <div className="between wrap" style={{ gap: 6 }}>
@@ -109,7 +109,7 @@ export function ChainsPage() {
                 <span className="tiny mono muted">{selected.chain.id}</span>
               </div>
               {selected.chain.rankScore !== undefined && <div className="small muted mt-8">Rank score <b>{selected.chain.rankScore}</b> — {truncate((selected.chain.rationale ?? []).join(' · '), 260)}</div>}
-              {(selected.chain.relations ?? []).length > 0 && <><div className="section-title mt-16"><Icon name="chain" size={14} /> Relationship path</div><div className="stack">{(selected.chain.relations ?? []).map((r: any, i: number) => <div key={i} className="small"><span className="badge badge-kind">{r.relation}</span> <span className="badge badge-outline">{r.relationClass}</span> <span className="tiny mono muted">{r.fromFindingId} → {r.toFindingId}</span><div className="tiny muted mt-4">{r.rationale}</div></div>)}</div></>}
+              {(selected.chain.relations ?? []).length > 0 && <><div className="section-title mt-16"><Icon name="chain" size={14} /> Relationship path</div><div className="stack">{(selected.chain.relations ?? []).map((r: any, i: number) => <div key={i} className="small"><span className="badge badge-kind">{r.relation}</span> <span className="badge badge-outline">{r.relationClass}</span> {r.crossService && <span className="badge badge-outline">cross-service</span>} <span className="tiny mono muted">{r.fromFindingId} → {r.toFindingId}</span><div className="tiny muted mt-4">{r.rationale}</div>{(r.grounds ?? []).length > 0 && <div className="row wrap mt-4">{(r.grounds ?? []).map((g: any, gi: number) => <span key={gi} className="badge badge-outline" title={g.detail}>{g.kind}</span>)}</div>}</div>)}</div></>}
               <div className="section-title mt-16"><Icon name="info" size={14} /> Hypothesis</div>
               <div className="small">{selected.chain.hypothesis}</div>
               <div className="section-title mt-16"><Icon name="target" size={14} /> Combined impact</div>
@@ -129,6 +129,7 @@ export function ChainsPage() {
               <div className="stack" style={{ gap: 5 }}>
                 {(selected.chain.testSteps ?? []).map((s: any, i: number) => <div key={i} className="small"><span className="badge badge-outline">{s.method || 'GET'} step {i + 1}</span> <span className="mono tiny break">{s.url}</span>{s.note ? <div className="tiny muted">{s.note}</div> : null}</div>)}
               </div>
+              {Array.isArray(selected.chain.evidence?.step_coverage) && selected.chain.evidence.step_coverage.length > 0 && <><div className="section-title mt-16"><Icon name="check" size={14} /> Per-step fresh proof</div><div className="stack">{(selected.chain.evidence.step_coverage as any[]).map((st: any) => <div key={st.stepIndex} className="small"><span className={`badge badge-${st.covered ? 'confirmed' : 'high'}`}>{st.covered ? 'covered' : 'missing'}</span> step {Number(st.stepIndex) + 1}: <span className="mono tiny">{st.method} {st.url}</span>{st.evidenceId ? <span className="tiny mono muted"> · {st.evidenceKind} {st.evidenceId}</span> : null}</div>)}</div></>}
               {selected.chain.reasoning && <><div className="section-title mt-16"><Icon name="check" size={14} /> Independent chain verification reasoning</div><div className="small pre">{selected.chain.reasoning}</div></>}
               {selected.chain.limitations && <><div className="section-title mt-16"><Icon name="alert" size={14} /> Limitations</div><div className="small muted">{selected.chain.limitations}</div></>}
               {Object.keys(selected.chain.evidence ?? {}).length > 0 && <><div className="section-title mt-16"><Icon name="file" size={14} /> Evidence IDs</div><pre className="http-pre">{JSON.stringify(selected.chain.evidence, null, 2)}</pre></>}

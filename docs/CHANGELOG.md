@@ -1,5 +1,24 @@
 # DRIFT Changelog
 
+## 0.1.2 — Milestone C: relationship-grounded chains, per-step fresh proof, context-aware impact & demonstrated-only upgrade validation
+
+### Chains
+- Fixed C-01/C-02/C-05: `ChainEngine` now builds a relationship index from promoted findings plus the project attack-surface asset graph, coverage identities/roles, knowledge roles/tenants and finding evidence text/request/response references. Grounds include shared origin/application area, shared parameter, attack-surface asset path (e.g. `trusts-issuer`, `links-to`, `form-submits-to`), explicit cross-host URL references, shared registrable-domain/trust boundary, same-hostname service/port boundary, shared object type, shared workflow, shared role/tenant token and credential/session context. Proposals require concrete grounds on every edge; category compatibility alone is rejected, including across hosts; valid cross-host/cross-service chains are no longer blocked by a same-host restriction.
+- Fixed C-04: path scoring now weights grounding strength/kinds, cross-service trust boundaries, identity/role/tenant/credential and object/workflow context, trust/identity relation classes, evidence quality (traffic/artifact weighted), related verified findings and prior rejected/inconclusive chains as explicit counterevidence with score penalty/rationale. Exact rejected ordered component paths are pruned; weak paths (<15 score) are dropped. Relations store `grounds`, `groundWeight`, `crossService` and rationale references grounding details.
+- Fixed C-03: added deterministic `validateChainStepCoverage()` and gateway enforcement. Verified chains now require fresh `chain_analyst`-owned, post-proposal evidence covering every test step's exact method+canonical URL/required query parameters in chronological order (fresh traffic or verified artifact bytes containing method/path). Evidence stores `step_coverage` and `step_traffic_ids`; failures return blocking per-step/sequence/session/provenance detail without finalizing the chain. Mock chain analyst updated to execute step methods/URLs in prompt order; existing fixture updated to perform the required POST step.
+
+### Impact
+- Fixed C-06: `ImpactEngine.propose()` builds per-finding context from coverage identities/roles, asset technologies and role/tenant metadata, knowledge roles/tenants, finding evidence/request/response text, observed controls (HttpOnly/SameSite/CSP/CSRF/origin/rate-limit/MFA/RBAC/signed/encryption), workflow/object/sensitivity hints, auth/state-changing constraints and related promoted findings/verified chains. Ranking rationale includes these factors; hypotheses/suggested steps include context notes and controlled prerequisites (e.g. need for dedicated second identities/tenants, approval-policy constraints, control limitations). Matched rules are sorted by context-updated score.
+- Fixed C-07: `applyDemonstratedUpgrade()` and `validateImpactEvidenceDeterministically()` now enforce recorded independent impact session (and evidence-session match), evidence postdating both assessment attempt and finding verification/promotion, endpoint/service relevance, escalation-type applicability to the finding category, stricter-higher valid advisory severity, observed-consequence claim language, and meaningful sensitive/state impact substance (rejecting benign status-only JSON). Tampered/missing/weak/unrelated evidence and inconsistent severity/type/session fail deterministically; no-hypothetical severity mutation remains enforced.
+
+### UI / docs / versioning
+- Chains page copy/detail reflects grounding badges, cross-service marker and per-step fresh proof status; Impacts page explains context-aware ranking and stricter demonstrated-only upgrade checks.
+- Added `tests/chains-impact-0_1_2.test.ts` (4 tests) covering cross-host domain/asset/reference grounding, category-only cross-host rejection, shared role/tenant/object/workflow context, rejected-path pruning/counterevidence, per-step method/URL/order/session/artifact proof, context-aware impact ranking/controls/constraints, and impact upgrade negative/positive consistency cases.
+- Product version `0.1.2`; database schema remains **5**. Historical artifacts untouched.
+
+### Verification
+- Full-suite result: **106 tests · 104 passed · 0 failed · 2 skipped** (`npm test` after final code changes; skips: env-gated `windows-wine` and key-gated `tokenrouter-live`). `npm run typecheck` PASS (server + web). Windows win32 Node v22.23.3 under Wine re-run separately: **1 passed, 0 failed** (~73.9s). See `docs/TEST_REPORT.md`.
+
 ## 0.1.1 — Milestone B: continuous multi-cycle planner, event-driven replanning, recovery & bounded parallel specialists
 
 ### Planner / orchestration

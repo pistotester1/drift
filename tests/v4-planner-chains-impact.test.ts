@@ -193,7 +193,7 @@ test('v4 chains & impact: engine proposals only from promoted related findings; 
     const wrongChain = await tool(t, task.id, 'chain_analyst', chainTok, 'drift_submit_chain', { chain_id: 'chn_0000000000000000', verdict: 'rejected', confidence: 'medium', reasoning: 'Session is bound to a specific chain and must not act on others.' });
     assert.equal(wrongChain.ok, false);
     const t1 = await tool(t, task.id, 'chain_analyst', chainTok, 'drift_http', { method: 'GET', url: `${lab.url}/search?q=%3Cscript%3Ealert(1)%3C%2Fscript%3E` });
-    const t2 = await tool(t, task.id, 'chain_analyst', chainTok, 'drift_http', { method: 'GET', url: `${lab.url}/api/notes` });
+    const t2 = await tool(t, task.id, 'chain_analyst', chainTok, 'drift_http', { method: 'POST', url: `${lab.url}/api/notes`, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ note: 'chain verification state transition' }) });
     assert.equal(t1.ok, true); assert.equal(t2.ok, true);
     // Verified without fresh evidence or combined impact is rejected by gateway.
     const noEv = await tool(t, task.id, 'chain_analyst', chainTok, 'drift_submit_chain', { chain_id: chain!.id, verdict: 'verified', confidence: 'high', reasoning: 'Trying to verify without fresh traffic evidence or combined impact.', combined_impact: 'Combined impact claim with enough length.' });

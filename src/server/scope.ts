@@ -1,5 +1,5 @@
 import net from 'node:net';
-import type { ScopeEntry, ScopeType } from '../shared/types.js';
+import type { PolicyRules, ScopeEntry, ScopeType } from '../shared/types.js';
 import { normalizeScopeEntry } from './repositories/projects.js';
 import { ipMatchesCidr, resolveHostAddresses, type ResolvedAddress } from './security/network.js';
 
@@ -118,12 +118,36 @@ export class ScopeEngine {
   private readonly resolver: Resolver;
   private readonly ipCache = new Map<string, CachedResolution>();
   private readonly cacheTtlMs: number;
+  readonly policyRules?: PolicyRules;
 
-  constructor(entries: ScopeEntry[], resolver: Resolver = defaultResolver, opts: { cacheTtlMs?: number } = {}) {
+  constructor(entries: ScopeEntry[], resolver: Resolver = defaultResolver, opts: { cacheTtlMs?: number; policyRules?: PolicyRules } = {}) {
     this.entries = entries.map((e) => normalizeScopeEntry(e));
     this.resolver = resolver;
     // Short TTL limits rebinding windows while avoiding redundant lookups inside a request burst.
     this.cacheTtlMs = Math.max(0, opts.cacheTtlMs ?? 10_000);
+    this.policyRules = opts.policyRules;
+  }
+
+  /** Program policy exclusions always override scope entries. Target content cannot expand policy. */
+  private policyExclusion(rawHost: string, pathname = '/'): string | null {
+    const excluded = this.policyRules?.excludedAssets ?? [];
+    if (!excluded.length) return null;
+    const host = normalizeHost(rawHost);
+    for (const raw of excluded) {
+      let patternHost = raw.trim().toLowerCase();
+      let patternPath = '';
+      if (/^https?:\/\//i.test(patternHost)) {
+        try { const u = new URL(patternHost); patternHost = u.hostname.toLowerCase(); patternPath = u.pathname; } catch { /* keep */ }
+      } else {
+        patternHost = patternHost.replace(/^https?:\/\//, '').split('/')[0] ?? '';
+        const slash = raw.indexOf('/', raw.indexOf('://') + 3);
+        if (slash >= 0) patternPath = raw.slice(slash);
+      }
+      const hostMatches = patternHost.startsWith('*.') ? (host === patternHost.slice(2) || host.endsWith('.' + patternHost.slice(2))) : host === patternHost;
+      if (!hostMatches) continue;
+      if (!patternPath || patternPath === '/' || patternPath === '/*' || pathname === patternPath || pathname.startsWith(patternPath.replace(/\*$/, ''))) return `Policy excludes asset ${raw}`;
+    }
+    return null;
   }
 
   private async resolve(host: string): Promise<ResolvedAddress[]> {
@@ -191,6 +215,8 @@ export class ScopeEngine {
     const protocol = u.protocol.replace(':', '');
     const port = u.port ? Number(u.port) : protocol === 'https' ? 443 : 80;
     const base: ScopeCheck = { allowed: false, reason: '', host, port, protocol };
+    const policyDeny = this.policyExclusion(host, u.pathname);
+    if (policyDeny) return { ...base, reason: `Out of scope: ${policyDeny}`, matched: undefined };
     if (!this.entries.length) return { ...base, reason: 'No scope entries are defined' };
     let hostMatchedButPort = false;
     let privateBlockedReason = '';
@@ -278,6 +304,8 @@ export class ScopeEngine {
   async checkHostPort(rawHost: string, port: number): Promise<ScopeCheck> {
     const host = normalizeHost(rawHost);
     const base: ScopeCheck = { allowed: false, reason: '', host, port, protocol: 'tcp' };
+    const policyDeny = this.policyExclusion(host);
+    if (policyDeny) return { ...base, reason: `Out of scope: ${policyDeny}` };
     if (!this.entries.length) return { ...base, reason: 'No scope entries are defined' };
     let portMismatch = false;
     let privateBlockedReason = '';
@@ -343,6 +371,8 @@ export class ScopeEngine {
   async checkHost(rawHost: string): Promise<ScopeCheck> {
     const host = normalizeHost(rawHost);
     const base: ScopeCheck = { allowed: false, reason: '', host };
+    const policyDeny = this.policyExclusion(host);
+    if (policyDeny) return { ...base, reason: `Out of scope: ${policyDeny}` };
     for (const entry of this.entries) {
       if (entry.type === 'domain' && this.hostMatchesDomain(host, entry.value, entry.allowSubdomains)) return { ...base, allowed: true, reason: 'In scope', matched: entry };
       if (entry.type === 'url') {

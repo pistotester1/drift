@@ -43,6 +43,13 @@ export interface FindingRow {
   fingerprint: string;
   duplicate_of: string | null;
   source: string;
+  lifecycle?: string;
+  cwe?: string;
+  quality_gate_json?: string | null;
+  policy_eligible?: number;
+  policy_reason?: string;
+  promoted_at?: string | null;
+  chain_ids_json?: string;
   created_at: string;
   updated_at: string;
   verified_at: string | null;
@@ -148,6 +155,13 @@ export interface FindingUpdate {
   duplicateOf?: string | null;
   verifiedAt?: string | null;
   source?: string;
+  lifecycle?: string;
+  cwe?: string;
+  qualityGate?: unknown;
+  policyEligible?: boolean;
+  policyReason?: string;
+  promotedAt?: string | null;
+  chainIds?: string[];
 }
 
 export interface FindingListFilter {
@@ -158,6 +172,9 @@ export interface FindingListFilter {
   severity?: string;
   category?: string;
   retestState?: string;
+  lifecycle?: string;
+  promotedOnly?: boolean;
+  includeCandidates?: boolean;
   search?: string;
   limit?: number;
   offset?: number;
@@ -176,7 +193,7 @@ export interface EvidenceInput {
   provenance?: Record<string, unknown>;
 }
 
-const FINDING_UPDATE_COLUMNS: Record<string, { col: string; kind: 'plain' | 'json' }> = {
+const FINDING_UPDATE_COLUMNS: Record<string, { col: string; kind: 'plain' | 'json' | 'bool' }> = {
   title: { col: 'title', kind: 'plain' },
   category: { col: 'category', kind: 'plain' },
   severity: { col: 'severity', kind: 'plain' },
@@ -200,6 +217,13 @@ const FINDING_UPDATE_COLUMNS: Record<string, { col: string; kind: 'plain' | 'jso
   duplicateOf: { col: 'duplicate_of', kind: 'plain' },
   verifiedAt: { col: 'verified_at', kind: 'plain' },
   source: { col: 'source', kind: 'plain' },
+  lifecycle: { col: 'lifecycle', kind: 'plain' },
+  cwe: { col: 'cwe', kind: 'plain' },
+  qualityGate: { col: 'quality_gate_json', kind: 'json' },
+  policyEligible: { col: 'policy_eligible', kind: 'bool' },
+  policyReason: { col: 'policy_reason', kind: 'plain' },
+  promotedAt: { col: 'promoted_at', kind: 'plain' },
+  chainIds: { col: 'chain_ids_json', kind: 'json' },
 };
 
 export class FindingRepo {
@@ -279,6 +303,13 @@ export class FindingRepo {
       fingerprint: r.fingerprint,
       duplicateOf: r.duplicate_of,
       source: r.source,
+      lifecycle: (r.lifecycle as Finding['lifecycle']) ?? (r.verification_status === 'pending' ? 'candidate' : r.verification_status === 'confirmed' ? 'verified' : r.verification_status),
+      cwe: r.cwe ?? '',
+      policyEligible: r.policy_eligible === undefined ? true : Boolean(r.policy_eligible),
+      policyReason: r.policy_reason ?? '',
+      qualityGate: safeParse<Finding['qualityGate']>(r.quality_gate_json, null),
+      promotedAt: r.promoted_at ?? null,
+      chainIds: safeParse<string[]>(r.chain_ids_json ?? '[]', []),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       verifiedAt: r.verified_at,
@@ -325,6 +356,11 @@ export class FindingRepo {
       where.push('f.task_id = ?');
       params.push(filter.taskId);
     }
+    if (filter.promotedOnly) where.push("f.lifecycle = 'promoted'");
+    if (filter.lifecycle) {
+      const values = String(filter.lifecycle).split(',').map((v) => v.trim()).filter(Boolean);
+      if (values.length) { where.push(`f.lifecycle IN (${values.map(() => '?').join(',')})`); params.push(...values); }
+    }
     for (const [key, col] of [
       ['verificationStatus', 'f.verification_status'],
       ['status', 'f.status'],
@@ -361,6 +397,7 @@ export class FindingRepo {
       if (!def || val === undefined) continue;
       sets.push(`${def.col} = ?`);
       if (def.kind === 'json') vals.push(val === null ? null : JSON.stringify(val));
+      else if (def.kind === 'bool') vals.push(val ? 1 : 0);
       else vals.push(val as string | number | null);
     }
     sets.push('updated_at = ?');

@@ -363,25 +363,44 @@ export class ProviderService {
   }
 
   /** Resolve provider, model, API key and thinking level atomically for a role (provider/model pairs never mix). */
-  resolveForRole(role: 'assessment' | 'verifier' | 'retest', task: { providerId: string | null; model: string; verifierProviderId: string | null; verifierModel: string; thinking: string }): ResolvedModel {
+  resolveForRole(role: 'assessment' | 'verifier' | 'retest' | 'planner' | 'validator' | 'chain_analyst' | 'impact_escalation' | 'reporter', task: { providerId: string | null; model: string; verifierProviderId: string | null; verifierModel: string; thinking: string }): ResolvedModel {
     const settings = this.settings.get();
-    const roleCfg = settings.agentRoles[role];
-    const fallbackCfg = role === 'retest' ? settings.agentRoles.assessment : role === 'verifier' ? settings.agentRoles.assessment : null;
-    const explicitProvider = (role === 'verifier' ? task.verifierProviderId : task.providerId) || '';
-    const explicitModel = (role === 'verifier' ? task.verifierModel : task.model) || '';
+    const roles = settings.agentRoles as Record<string, { providerId?: string; model?: string; thinking?: string }>;
+    const roleCfg = roles[role] ?? { providerId: '', model: '', thinking: '' };
+    const assessmentCfg = roles.assessment ?? { providerId: '', model: '', thinking: 'medium' };
+    const verifierCfg = roles.verifier ?? { providerId: '', model: '', thinking: 'medium' };
+    const highStakes = role === 'verifier' || role === 'validator' || role === 'chain_analyst' || role === 'impact_escalation';
+    const fallbackCfg = highStakes ? (verifierCfg.providerId || verifierCfg.model ? verifierCfg : assessmentCfg) : assessmentCfg;
     let providerId = '';
     let modelId = '';
-    let configThinking: string | undefined;
-    if (explicitProvider || explicitModel) {
-      providerId = explicitProvider;
-      modelId = explicitModel;
+    let configThinking: string | undefined = roleCfg.thinking;
+    if (role === 'assessment' || role === 'verifier') {
+      const explicitProvider = (role === 'verifier' ? task.verifierProviderId : task.providerId) || '';
+      const explicitModel = (role === 'verifier' ? task.verifierModel : task.model) || '';
+      if (explicitProvider || explicitModel) {
+        providerId = explicitProvider;
+        modelId = explicitModel;
+        configThinking = undefined;
+      } else if (roleCfg.providerId || roleCfg.model) {
+        providerId = roleCfg.providerId ?? '';
+        modelId = roleCfg.model ?? '';
+      } else if (fallbackCfg.providerId || fallbackCfg.model) {
+        providerId = fallbackCfg.providerId ?? '';
+        modelId = fallbackCfg.model ?? '';
+      }
+    } else if (role === 'retest') {
+      if (roleCfg.providerId || roleCfg.model) { providerId = roleCfg.providerId ?? ''; modelId = roleCfg.model ?? ''; }
+      else if (fallbackCfg.providerId || fallbackCfg.model) { providerId = fallbackCfg.providerId ?? ''; modelId = fallbackCfg.model ?? ''; }
+      else { providerId = task.providerId ?? ''; modelId = task.model ?? ''; }
     } else if (roleCfg.providerId || roleCfg.model) {
-      providerId = roleCfg.providerId;
-      modelId = roleCfg.model;
-      configThinking = roleCfg.thinking;
-    } else if (fallbackCfg && (fallbackCfg.providerId || fallbackCfg.model)) {
-      providerId = fallbackCfg.providerId;
-      modelId = fallbackCfg.model;
+      providerId = roleCfg.providerId ?? '';
+      modelId = roleCfg.model ?? '';
+    } else if (fallbackCfg.providerId || fallbackCfg.model) {
+      providerId = fallbackCfg.providerId ?? '';
+      modelId = fallbackCfg.model ?? '';
+    } else if (task.providerId || task.model) {
+      providerId = task.providerId ?? '';
+      modelId = task.model ?? '';
     }
     let row: ProviderRow | undefined;
     if (providerId) {
@@ -397,9 +416,9 @@ export class ProviderService {
     if (!apiKey) throw new HttpError(400, `Provider ${row.name} has no API key configured. Add a key under Providers.`);
     const models = safeParse<ModelInfo[]>(row.models_json, []);
     const modelInfo = models.find((m) => m.id === modelId) ?? { id: modelId, contextWindow: 128000, maxTokens: 16384, reasoning: false, input: ['text'] as ('text' | 'image')[], source: 'fallback' };
-    const roleThinking = role === 'verifier' ? (settings.agentRoles.verifier.thinking || 'medium') : role === 'retest' ? (settings.agentRoles.retest.thinking || settings.agentRoles.assessment.thinking || 'medium') : (task.thinking || settings.agentRoles.assessment.thinking || 'medium');
+    const roleThinking = roleCfg.thinking || (highStakes ? (verifierCfg.thinking || assessmentCfg.thinking) : role === 'assessment' ? (task.thinking || assessmentCfg.thinking || 'medium') : (assessmentCfg.thinking || 'medium')) || 'medium';
     const thinking = configThinking || roleThinking;
-    return { provider: row, model: modelId, modelInfo, apiKey, thinking, piProvider: piProviderId(row.id), role };
+    return { provider: row, model: modelId, modelInfo, apiKey, thinking, piProvider: piProviderId(row.id), role: role as ResolvedModel['role'] };
   }
 
   private async modelProbeRequest(input: { baseUrl: string; apiKey: string; model: string; body: Record<string, unknown>; timeoutMs?: number; attempts?: number }): Promise<{ ok: boolean; status: number | null; content: string; toolCalls: Array<{ name: string; arguments: string }>; usage: Record<string, unknown> | null; chunks: number; finishReason: string | null; latencyMs: number; attempts: number; error?: string; retryAfterMs?: number }> {

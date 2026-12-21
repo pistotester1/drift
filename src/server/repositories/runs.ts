@@ -24,6 +24,8 @@ interface RunRow {
   cost_basis: TaskRun['costBasis'];
   error: string;
   metadata_json: string;
+  agent_role?: string;
+  prompt_version?: string;
 }
 
 function map(r: RunRow): TaskRun {
@@ -54,12 +56,12 @@ function map(r: RunRow): TaskRun {
 export class RunRepo {
   constructor(private readonly db: Database) {}
 
-  create(input: { id?: string; taskId: string; role: RunKind; agentName?: string; specialistType?: string; findingId?: string | null; providerId?: string | null; model?: string; metadata?: Record<string, unknown> }): TaskRun {
+  create(input: { id?: string; taskId: string; role: RunKind; agentName?: string; specialistType?: string; findingId?: string | null; providerId?: string | null; model?: string; metadata?: Record<string, unknown>; agentRole?: string; promptVersion?: string }): TaskRun {
     const id = input.id ?? newId('run');
     const ts = nowIso();
     this.db.run(
-      `INSERT INTO task_runs(id, task_id, role, agent_name, specialist_type, finding_id, provider_id, model, status, started_at, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
-      id, input.taskId, input.role, input.agentName ?? input.role, input.specialistType ?? '', input.findingId ?? null, input.providerId ?? null, input.model ?? '', ts, JSON.stringify(input.metadata ?? {}),
+      `INSERT INTO task_runs(id, task_id, role, agent_name, specialist_type, finding_id, provider_id, model, status, started_at, metadata_json, agent_role, prompt_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`,
+      id, input.taskId, input.role, input.agentName ?? input.role, input.specialistType ?? '', input.findingId ?? null, input.providerId ?? null, input.model ?? '', ts, JSON.stringify(input.metadata ?? {}), input.agentRole ?? '', input.promptVersion ?? '',
     );
     return this.get(id)!;
   }

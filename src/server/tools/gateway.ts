@@ -9,11 +9,22 @@ import { TrafficRepo } from '../repositories/traffic.js';
 import { AssetRepo } from '../repositories/assets.js';
 import { KnowledgeRepo } from '../repositories/knowledge.js';
 import { PlanRepo } from '../repositories/plans.js';
-import { getSkill, listSkills, resolveSkillNames, SPECIALISTS } from '../catalog.js';
+import { getSkill, listSkills, recommendSkills, resolveSkillNames, SPECIALISTS } from '../catalog.js';
 import { ScopeEngine } from '../scope.js';
-import type { Confidence, Finding, FindingEvidence, RetestVerdict, Severity, Task, TaskPhase } from '../../shared/types.js';
+import type { Finding } from '../../shared/types.js';
 import type { PromptRole } from '../agent/prompts.js';
 import { CONFIDENCES, FINDING_CATEGORIES, RETEST_VERDICTS, SEVERITIES, TASK_PHASES, VERDICTS } from '../../shared/types.js';
+import type { ExplorationRepo } from '../repositories/exploration.js';
+import type { CollabRepo } from '../repositories/collab.js';
+import type { ChainRepo } from '../repositories/chains.js';
+import type { ImpactRepo } from '../repositories/impact.js';
+import type { PromotionRetestRepo, LifecycleEventRepo } from '../repositories/promotion.js';
+import type { PolicyRepo } from '../repositories/policies.js';
+import type { LifecycleService } from '../services/lifecycle.js';
+import type { PlannerService } from '../services/planner.js';
+import type { ChainEngine } from '../services/chains.js';
+import type { ImpactEngine } from '../services/impact.js';
+import type { Chain, Confidence, FindingEvidence, RetestVerdict, Severity, Task, TaskPhase } from '../../shared/types.js';
 import { BrowserManager } from './browser.js';
 import { executeHttpTool, isStateChangingHttp, type HttpToolContext } from './http.js';
 import { reconAction, runPlaybook, ScopeViolation } from './recon.js';
@@ -22,7 +33,7 @@ import type { ResourceGovernor } from '../services/governor.js';
 import type { CoverageRepo } from '../repositories/coverage.js';
 import { ResourceLimitError } from '../services/governor.js';
 
-export type AgentRole = 'assessment' | 'verifier' | 'retest' | 'specialist';
+export type AgentRole = 'assessment' | 'verifier' | 'retest' | 'specialist' | 'planner' | 'validator' | 'chain_analyst' | 'impact_escalation' | 'reporter';
 
 export interface AgentSessionInfo {
   id: string;
@@ -30,6 +41,8 @@ export interface AgentSessionInfo {
   name: string;
   runId?: string | null;
   findingId?: string | null;
+  purpose?: string;
+  promptVersion?: string;
 }
 
 export interface DelegateResult {
@@ -49,20 +62,27 @@ export interface ToolResponse {
   error?: string;
 }
 
+const READ_REPORT_TOOLS = ['drift_scope', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_coverage', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact'];
 const ROLE_TOOLS: Record<AgentRole, Set<string>> = {
   assessment: new Set([
     'drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding',
-    'drift_save_finding', 'drift_update_finding', 'drift_note', 'drift_finish', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_delegate',
+    'drift_save_finding', 'drift_update_finding', 'drift_note', 'drift_finish', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_delegate', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact',
   ]),
   specialist: new Set([
     'drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding',
-    'drift_save_finding', 'drift_update_finding', 'drift_note', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool',
+    'drift_save_finding', 'drift_update_finding', 'drift_note', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact', 'drift_validate',
   ]),
-  verifier: new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_submit_verdict', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool']),
-  retest: new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_submit_retest_verdict', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool']),
+  verifier: new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_submit_verdict', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_collab']),
+  retest: new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_submit_retest_verdict', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_collab']),
+  planner: new Set([...READ_REPORT_TOOLS, 'drift_recon']),
+  validator: new Set([...READ_REPORT_TOOLS, 'drift_validate']),
+  chain_analyst: new Set([...READ_REPORT_TOOLS, 'drift_http', 'drift_browser', 'drift_recon', 'drift_test', 'drift_tool', 'drift_submit_chain']),
+  impact_escalation: new Set([...READ_REPORT_TOOLS, 'drift_http', 'drift_browser', 'drift_recon', 'drift_test', 'drift_tool', 'drift_submit_impact']),
+  reporter: new Set(READ_REPORT_TOOLS),
 };
 
-const PASSIVE_ON_STOP = new Set(['drift_finish', 'drift_note', 'drift_submit_verdict', 'drift_submit_retest_verdict', 'drift_get_finding', 'drift_list_findings', 'drift_scope', 'drift_memory', 'drift_assets', 'drift_skill', 'drift_plan', 'drift_coverage', 'drift_traffic']);
+const AGENT_ROLE_IDS = new Set(['assessment','verifier','retest','specialist','planner','validator','chain_analyst','impact_escalation','reporter','lead','web','api','auth','authz','business_logic','injection','browser','reviewer','reporter','validator']);
+const PASSIVE_ON_STOP = new Set(['drift_finish', 'drift_note', 'drift_submit_verdict', 'drift_submit_retest_verdict', 'drift_get_finding', 'drift_list_findings', 'drift_scope', 'drift_memory', 'drift_assets', 'drift_skill', 'drift_plan', 'drift_coverage', 'drift_traffic', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact']);
 
 function truncate(s: string, max: number): string {
   return s.length > max ? s.slice(0, max) + `\n…[truncated ${s.length - max} chars]` : s;
@@ -132,6 +152,18 @@ export interface ToolGatewayDeps {
   plans: PlanRepo;
   governor?: ResourceGovernor;
   coverage?: CoverageRepo;
+  exploration?: ExplorationRepo;
+  collab?: CollabRepo;
+  chains?: ChainRepo;
+  impact?: ImpactRepo;
+  promotionRetests?: PromotionRetestRepo;
+  lifecycleEvents?: LifecycleEventRepo;
+  policies?: PolicyRepo;
+  lifecycle?: LifecycleService;
+  planner?: PlannerService;
+  chainEngine?: ChainEngine;
+  impactEngine?: ImpactEngine;
+  promptRepo?: import('../repositories/prompts.js').PromptRepo;
 }
 
 export class ToolGateway {
@@ -153,16 +185,18 @@ export class ToolGateway {
   }
 
   private scopeFor(task: Task): ScopeEngine {
-    let scope = this.scopeCache.get(task.id);
+    const key = `${task.id}:${task.policyId ?? ''}`;
+    let scope = this.scopeCache.get(key);
     if (!scope) {
-      scope = new ScopeEngine(task.scope);
-      this.scopeCache.set(task.id, scope);
+      const policy = task.policyId ? this.deps.policies?.get(task.policyId) : undefined;
+      scope = new ScopeEngine(task.scope, undefined, { policyRules: policy?.rules });
+      this.scopeCache.set(key, scope);
     }
     return scope;
   }
 
   clearTaskState(taskId: string): void {
-    this.scopeCache.delete(taskId);
+    for (const k of [...this.scopeCache.keys()]) if (k === taskId || k.startsWith(`${taskId}:`)) this.scopeCache.delete(k);
     for (const key of [...this.cookieJars.keys()]) if (key.startsWith(`${taskId}:`)) this.cookieJars.delete(key);
   }
 
@@ -211,7 +245,7 @@ export class ToolGateway {
     const sessionRow = this.deps.tasks.getAgentSessionByHash(taskId, hashToken(token));
     if (!sessionRow) throw new HttpError(401, 'Invalid or expired agent token');
     if (sessionRow.role !== role) throw new HttpError(403, `Agent role mismatch (expected ${sessionRow.role})`);
-    return { task, session: { id: sessionRow.id, role: sessionRow.role as AgentRole, name: sessionRow.name || sessionRow.role, runId: sessionRow.runId ?? null, findingId: sessionRow.findingId ?? null } };
+    return { task, session: { id: sessionRow.id, role: sessionRow.role as AgentRole, name: sessionRow.name || sessionRow.role, runId: sessionRow.runId ?? null, findingId: sessionRow.findingId ?? null, purpose: sessionRow.purpose, promptVersion: sessionRow.promptVersion } };
   }
 
   /** Main entrypoint used by the internal tool API. */
@@ -462,7 +496,7 @@ export class ToolGateway {
       case 'drift_assets':
         return this.toolAssets(task, args);
       case 'drift_skill':
-        return this.toolSkill(args);
+        return this.toolSkill(task, role, session, args);
       case 'drift_test':
         return this.toolTest(task, role, session, args, signal);
       case 'drift_coverage':
@@ -471,6 +505,20 @@ export class ToolGateway {
         return this.toolAdapter(task, role, session, args, signal);
       case 'drift_delegate':
         return this.toolDelegate(task, role, session, args, signal);
+      case 'drift_planner':
+        return this.toolPlanner(task, role, session, args);
+      case 'drift_collab':
+        return this.toolCollab(task, role, session, args);
+      case 'drift_chain':
+        return this.toolChain(task, role, args);
+      case 'drift_submit_chain':
+        return this.toolSubmitChain(task, role, session, args);
+      case 'drift_impact':
+        return this.toolImpact(task, role, args, session);
+      case 'drift_submit_impact':
+        return this.toolSubmitImpact(task, role, session, args);
+      case 'drift_validate':
+        return this.toolValidate(task, role, session, args);
       default:
         return { ok: false, text: `ERROR: Unknown tool ${toolName}` };
     }
@@ -488,7 +536,7 @@ export class ToolGateway {
       status: task.status,
       phase: task.phase,
       scope: task.scope,
-      scopeLines: new ScopeEngine(task.scope).describe(),
+      scopeLines: this.scopeFor(task).describe(),
       authorized: task.authorized,
       authorizationNote: task.authorizationNote,
       stateChangingPolicy: policy,
@@ -496,6 +544,9 @@ export class ToolGateway {
       limits: { maxTurns: task.maxTurns, timeoutSeconds: task.timeoutSeconds },
       resource: this.deps.governor?.stats(task.id) ?? null,
       coverage: this.deps.coverage?.summary(task.id) ?? null,
+      policy: task.policyId ? (() => { const p = this.deps.policies?.get(task.policyId!); return p ? { id: p.id, status: p.status, sourceType: p.sourceType, sourceUrl: p.sourceUrl, rules: p.rules, retrievedAt: p.retrievedAt, version: p.version } : null; })() : null,
+      exploration: this.deps.exploration ? { summary: this.deps.exploration.summary(task.id), open: this.deps.exploration.frontier(task.id).length } : null,
+      lifecycle: 'Candidates are internal until independent verification + automatic retest + quality gate promotion.',
     };
     return {
       ok: true,
@@ -509,6 +560,9 @@ export class ToolGateway {
         `Budget: max ${task.maxTurns} turns, ${task.timeoutSeconds}s.`,
         ...(this.deps.governor ? (() => { const st = this.deps.governor.stats(task.id); return [`Resource usage: requests ${st.requests}/${st.limits.maxRequestsPerTask}, tool calls ${st.toolCalls}/${st.limits.maxToolCalls}, external tools ${st.externalToolRuns}/${st.limits.maxExternalToolRuns}.`]; })() : []),
         ...(this.deps.coverage ? (() => { const cov = this.deps.coverage.summary(task.id); return [`Coverage so far: ${cov.total} cell(s) across ${cov.byEndpoint.length} endpoint(s); ${cov.gaps.length} endpoint(s) still have gaps. Use drift_test/drift_coverage to record tests and check gaps before drift_finish.`]; })() : []),
+        ...(data.policy ? [`Policy ${data.policy.id} status=${data.policy.status} source=${data.policy.sourceType}${data.policy.sourceUrl ? ` (${data.policy.sourceUrl})` : ''}. Policy exclusions override scope and are enforced server-side.`] : ['No verified program policy attached; task scope entries are authoritative and permission must not be inferred from DNS/public accessibility.']),
+        ...(data.exploration ? [`Exploration frontier: ${data.exploration.open} open node(s). Use drift_planner to inspect/update hypotheses and avoid duplicate work.`] : []),
+        `Finding lifecycle: ${data.lifecycle} Main reportable findings require verification + automatic retest + quality gate.`,
       ].join('\n'),
       data,
     };
@@ -1064,7 +1118,7 @@ export class ToolGateway {
     const category = String(args.category ?? '').toLowerCase().slice(0, 40);
     const allowedCategories = ['finding', 'target', 'technology', 'endpoint', 'behavior', 'dead_end', 'note', 'credential_hint', 'auth', 'role'];
     if (action === 'remember' || action === 'add') {
-      if (role !== 'assessment' && role !== 'specialist') return { ok: false, text: 'ERROR: only assessment or specialist agents can write project memory. You may search/list it.' };
+      if (role === 'verifier' || role === 'retest' || role === 'reporter') return { ok: false, text: 'ERROR: only assessment or specialist agents can write project memory. You may search/list it.' };
       const title = String(args.title ?? '').trim();
       const content = String(args.content ?? '').trim();
       if (title.length < 3) return { ok: false, text: 'ERROR: title must be at least 3 characters.' };
@@ -1089,7 +1143,7 @@ export class ToolGateway {
   private toolPlan(task: Task, role: AgentRole, args: Record<string, unknown>): ToolResponse {
     const action = String(args.action ?? 'list').toLowerCase();
     if (action === 'add') {
-      if (role !== 'assessment' && role !== 'specialist') return { ok: false, text: 'ERROR: only assessment or specialist agents can modify the plan.' };
+      if (!['assessment', 'specialist', 'planner'].includes(role)) return { ok: false, text: 'ERROR: only assessment, specialist or planner agents can modify the plan.' };
       const title = String(args.title ?? '').trim();
       if (title.length < 3) return { ok: false, text: 'ERROR: title must be at least 3 characters.' };
       const item = this.deps.plans.add(task.id, { title, phase: args.phase ? String(args.phase) : 'testing', priority: args.priority !== undefined ? Number(args.priority) : 2, notes: args.notes ? String(args.notes) : '' });
@@ -1099,7 +1153,7 @@ export class ToolGateway {
       return { ok: true, text: `Plan item ${item.id} added: [${item.status}] ${item.title}`, data: { item, summary: this.deps.plans.summary(task.id), counts: this.deps.plans.counts(task.id) } };
     }
     if (action === 'update') {
-      if (role !== 'assessment' && role !== 'specialist') return { ok: false, text: 'ERROR: only assessment or specialist agents can modify the plan.' };
+      if (!['assessment', 'specialist', 'planner'].includes(role)) return { ok: false, text: 'ERROR: only assessment, specialist or planner agents can modify the plan.' };
       const id = String(args.id ?? args.item_id ?? '');
       if (!id) return { ok: false, text: 'ERROR: id is required for plan update.' };
       let item;
@@ -1128,17 +1182,30 @@ export class ToolGateway {
 ` + (compact.length ? clipJson(compact, 30000) : 'No assets match.'), data: { summary, assets: compact } };
   }
 
-  private toolSkill(args: Record<string, unknown>): ToolResponse {
+  private toolSkill(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>): ToolResponse {
     const action = String(args.action ?? 'list').toLowerCase();
+    const all = listSkills();
     if (action === 'get' || action === 'load') {
-      const name = String(args.name ?? '').trim();
-      if (!name) return { ok: false, text: 'ERROR: name is required. Use action="list" to see playbooks.' };
-      const skill = getSkill(name);
-      if (!skill) return { ok: false, text: `ERROR: skill "${name}" not found. Available: ${listSkills().map((s) => s.name).join(', ')}` };
-      return { ok: true, text: `# Playbook: ${skill.title} (${skill.name})\n\n${truncate(skill.content, 14000)}`, data: { name: skill.name, title: skill.title, tags: skill.tags } };
+      const names = [...new Set([...(Array.isArray(args.names) ? (args.names as unknown[]).map(String) : []), ...(args.name ? [String(args.name)] : [])].map((x) => x.trim()).filter(Boolean))].slice(0, 6);
+      if (!names.length) return { ok: false, text: 'ERROR: name (or names array) is required. Use action="list" or action="recommend" to select playbooks.' };
+      const loaded = names.map((n) => getSkill(n)).filter((x): x is NonNullable<typeof x> => Boolean(x));
+      if (!loaded.length) return { ok: false, text: `ERROR: skill not found. Available: ${all.map((s) => s.name).join(', ')}` };
+      const text = loaded.map((sk) => `# Playbook: ${sk.title} (${sk.name})\nTags: ${sk.tags.join(', ')}\n\n${truncate(sk.content, 12000)}`).join('\n\n---\n\n');
+      return { ok: true, text, data: { loaded: loaded.map((sk) => ({ name: sk.name, title: sk.title, tags: sk.tags })) } };
     }
-    const skills = listSkills().map((s) => ({ name: s.name, title: s.title, description: s.description, tags: s.tags, roles: s.roles }));
-    return { ok: true, text: clipJson(skills, 10000), data: skills };
+    if (action === 'recommend') {
+      const profile = this.deps.planner?.targetProfile(task);
+      const existingFindings = this.deps.findings.list({ taskId: task.id, limit: 50 });
+      const recommended = recommendSkills({
+        roleId: session.name && AGENT_ROLE_IDS.has(session.name) ? session.name : role === 'assessment' ? 'lead' : role,
+        profile: task.profile, technologies: profile?.technologies, authTypes: profile?.authTypes, endpoints: profile?.endpoints,
+        categories: [...new Set(existingFindings.map((f) => f.category))], keywords: [String(args.query ?? ''), String(args.focus ?? ''), String(session.name ?? '')], limit: Number(args.limit ?? 6),
+      });
+      const skills = all.filter((s) => recommended.includes(s.name)).map((s) => ({ name: s.name, title: s.title, description: s.description, tags: s.tags, recommendedOrder: recommended.indexOf(s.name) + 1 }));
+      return { ok: true, text: `Recommended playbooks for this role/target (load multiple with action=load, names:[...]):\n${skills.map((s) => `- ${s.name}: ${s.title} — ${s.description}`).join('\n')}`, data: { recommended, skills } };
+    }
+    const skills = all.map((s) => ({ name: s.name, title: s.title, description: s.description, tags: s.tags, roles: s.roles }));
+    return { ok: true, text: clipJson(skills, 14000), data: skills };
   }
 
   private async toolTest(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResponse> {
@@ -1189,7 +1256,7 @@ export class ToolGateway {
     if (!this.deps.coverage) return { ok: false, text: 'ERROR: coverage service unavailable.' };
     const action = String(args.action ?? 'summary').toLowerCase();
     if (action === 'record') {
-      if (role !== 'assessment' && role !== 'specialist') return { ok: false, text: 'ERROR: only assessment or specialist agents can record coverage.' };
+      if (!['assessment', 'specialist', 'verifier', 'retest', 'chain_analyst', 'impact_escalation'].includes(role)) return { ok: false, text: 'ERROR: this role cannot record coverage.' };
       const endpoint = String(args.endpoint ?? '').trim();
       if (!endpoint) return { ok: false, text: 'ERROR: endpoint is required (use a path such as /api/users/1).' };
       const statuses = ['planned', 'testing', 'tested', 'negative', 'candidate', 'verified', 'falsified', 'blocked', 'skipped'];
@@ -1234,6 +1301,217 @@ export class ToolGateway {
     return { ok: result.ok, text: result.text, data: result.data, error: result.error };
   }
 
+  private toolPlanner(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>): ToolResponse {
+    const planner = this.deps.planner;
+    const exploration = this.deps.exploration;
+    if (!planner || !exploration) return { ok: false, text: 'ERROR: planner/exploration service unavailable.' };
+    const action = String(args.action ?? 'summary').toLowerCase();
+    const writable = role === 'assessment' || role === 'specialist' || role === 'planner';
+    if (action === 'seed') {
+      if (!writable) return { ok: false, text: 'ERROR: read-only role cannot seed exploration graph.' };
+      const created = planner.seed(task);
+      return { ok: true, text: `Seeded ${created.length} exploration node(s).\n${planner.graphSummary(task)}`, data: { created, graph: exploration.graph(task.id) } };
+    }
+    if (action === 'add' || action === 'create') {
+      if (!writable) return { ok: false, text: 'ERROR: read-only role cannot add exploration nodes.' };
+      const title = String(args.title ?? '').trim();
+      if (title.length < 4) return { ok: false, text: 'ERROR: title must be at least 4 characters.' };
+      const node = exploration.create({
+        taskId: task.id, kind: String(args.kind ?? 'hypothesis'), title, description: String(args.description ?? ''), priority: Number(args.priority ?? 2),
+        target: String(args.target ?? ''), vulnClass: String(args.vuln_class ?? args.vulnClass ?? ''), specialist: String(args.specialist ?? ''),
+        skillNames: Array.isArray(args.skill_names) ? (args.skill_names as unknown[]).map(String) : Array.isArray(args.skills) ? (args.skills as unknown[]).map(String) : [],
+        expectedEvidence: String(args.expected_evidence ?? args.expectedEvidence ?? ''), parentId: args.parent_id ? String(args.parent_id) : null,
+        metadata: args.metadata && typeof args.metadata === 'object' ? args.metadata as Record<string, unknown> : {}, createdBy: `agent:${session.name || role}`, assignedTo: String(args.assigned_to ?? ''),
+      });
+      const ev = this.deps.tasks.addEvent(task.id, { type: 'exploration_updated', level: 'info', source: role, message: `Exploration node added: ${node.title}`, data: { nodeId: node.id, action: 'add', priority: node.priority, specialist: node.specialist } });
+      this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+      this.deps.bus.emit('exploration.updated', { taskId: task.id, nodeId: node.id });
+      return { ok: true, text: `Exploration node ${node.id} added: [P${node.priority}/${node.status}] ${node.title}`, data: node };
+    }
+    if (action === 'update' || action === 'record') {
+      if (!writable) return { ok: false, text: 'ERROR: read-only role cannot update exploration nodes.' };
+      const id = String(args.id ?? args.node_id ?? '');
+      const node = exploration.resolve(task.id, id);
+      if (!node) return { ok: false, text: `ERROR: exploration node ${id} not found for this task.` };
+      const status = args.status ? String(args.status) : (action === 'record' ? String(args.result ?? 'done') : undefined);
+      if (status && !['open', 'in_progress', 'done', 'blocked', 'dead', 'superseded'].includes(status)) return { ok: false, text: 'ERROR: status must be open|in_progress|done|blocked|dead|superseded.' };
+      const updated = exploration.update(task.id, node.id, {
+        status: status as never, title: args.title ? String(args.title) : undefined, description: args.description ? String(args.description) : undefined,
+        priority: args.priority !== undefined ? Number(args.priority) : undefined, assignedTo: args.assigned_to !== undefined ? String(args.assigned_to) : undefined,
+        metadata: { ...(args.metadata && typeof args.metadata === 'object' ? args.metadata as Record<string, unknown> : {}), ...(args.notes ? { notes: String(args.notes).slice(0, 2000) } : {}), ...(args.result ? { result: String(args.result) } : {}) },
+      });
+      const ev = this.deps.tasks.addEvent(task.id, { type: 'exploration_updated', level: 'info', source: role, message: `Exploration node ${node.id} → ${updated?.status}: ${updated?.title}`, data: { nodeId: node.id, action: 'update', status: updated?.status } });
+      this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+      this.deps.bus.emit('exploration.updated', { taskId: task.id, nodeId: node.id });
+      return { ok: true, text: `Exploration node ${node.id} updated: [P${updated?.priority}/${updated?.status}] ${updated?.title}`, data: updated };
+    }
+    if (action === 'graph') {
+      const graph = exploration.graph(task.id);
+      return { ok: true, text: clipJson(graph, 30000), data: graph };
+    }
+    if (action === 'frontier' || action === 'next' || action === 'list') {
+      const frontier = planner.frontier(task, { seed: action === 'next' || action === 'frontier' ? Boolean(args.seed) : false });
+      const selected = args.limit ? frontier.slice(0, Number(args.limit)) : frontier;
+      return { ok: true, text: selected.length ? selected.map((x) => `- [score ${x.score}] ${x.node.id} [P${x.node.priority}/${x.node.status}] ${x.node.title}${x.node.target ? ` @ ${x.node.target}` : ''} → ${x.node.specialist || 'lead'}: ${x.reason}`).join('\n') : 'No open exploration nodes. Seed with action=seed or add hypotheses.', data: { frontier: selected, graphSummary: planner.graphSummary(task) } };
+    }
+    const summary = planner.graphSummary(task);
+    return { ok: true, text: summary, data: { nodes: exploration.list(task.id, { limit: 200 }), frontier: planner.frontier(task).slice(0, 10), summary } };
+  }
+
+  private toolCollab(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>): ToolResponse {
+    const collab = this.deps.collab;
+    if (!collab) return { ok: false, text: 'ERROR: collaboration service unavailable.' };
+    const action = String(args.action ?? 'list').toLowerCase();
+    if (action === 'post' || action === 'send' || action === 'report') {
+      const content = String(args.content ?? args.message ?? '').trim();
+      if (content.length < 3) return { ok: false, text: 'ERROR: content must be at least 3 characters.' };
+      const kind = ['observation', 'request', 'handoff', 'result', 'warning', 'validation_plan', 'validation_decision'].includes(String(args.kind)) ? String(args.kind) : 'observation';
+      const msg = collab.add(task.id, { fromAgent: `agent:${session.name || role}`, toAgent: String(args.to ?? args.to_agent ?? 'all'), kind, content, refs: args.refs && typeof args.refs === 'object' ? args.refs as Record<string, unknown> : {} });
+      const ev = this.deps.tasks.addEvent(task.id, { type: 'collab_message', level: 'info', source: role, message: `${session.name || role} → ${msg.toAgent} (${msg.kind}): ${truncate(msg.content, 220)}`, data: { messageId: msg.id, from: msg.fromAgent, to: msg.toAgent, kind: msg.kind, refs: msg.refs } });
+      this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+      this.deps.bus.emit('collab.message', { taskId: task.id, message: msg });
+      return { ok: true, text: `Posted ${kind} message ${msg.id} to ${msg.toAgent}.`, data: msg };
+    }
+    const messages = collab.list(task.id, { to: args.to ? String(args.to) : undefined, kind: args.kind ? String(args.kind) : undefined, limit: Number(args.limit ?? 30) });
+    return { ok: true, text: messages.length ? clipJson(messages, 25000) : 'No collaboration messages.', data: messages };
+  }
+
+  private toolChain(task: Task, role: AgentRole, args: Record<string, unknown>): ToolResponse {
+    if (!this.deps.chains) return { ok: false, text: 'ERROR: chain engine unavailable.' };
+    const action = String(args.action ?? 'list').toLowerCase();
+    if (action === 'propose' || action === 'analyze') {
+      if (!this.deps.chainEngine || !['assessment', 'planner', 'chain_analyst'].includes(role)) return { ok: false, text: 'ERROR: only assessment/planner/chain analyst can propose chains.' };
+      const created = this.deps.chainEngine.propose(task);
+      return { ok: true, text: created.length ? `Proposed ${created.length} chain(s) for independent verification.` : 'No new plausible chains from promoted findings; need at least two related verified findings.', data: { chains: created } };
+    }
+    if (action === 'graph') {
+      const graph = this.deps.chainEngine?.graph(task.id) ?? { nodes: [], edges: [], chains: this.deps.chains.list({ taskId: task.id }) };
+      return { ok: true, text: clipJson(graph, 30000), data: graph };
+    }
+    if (action === 'get') {
+      const id = String(args.id ?? args.chain_id ?? '');
+      const chain = this.deps.chains.resolve(task.id, id);
+      if (!chain) return { ok: false, text: `ERROR: chain ${id} not found for this task.` };
+      const comps = chain.componentFindingIds.map((fid) => this.deps.findings.get(fid)).filter(Boolean);
+      return { ok: true, text: clipJson({ chain, components: comps.map((f) => ({ id: f!.id, title: f!.title, category: f!.category, severity: f!.severity, endpoint: f!.endpoint, verificationStatus: f!.verificationStatus, lifecycle: f!.lifecycle })) }, 40000), data: { chain, components: comps } };
+    }
+    const chains = this.deps.chains.list({ taskId: task.id, limit: Number(args.limit ?? 100) });
+    const filtered = args.status ? chains.filter((c) => c.status === String(args.status)) : chains;
+    return { ok: true, text: filtered.length ? clipJson(filtered.map((c) => ({ id: c.id, title: c.title, status: c.status, severity: c.severity, components: c.componentFindingIds, hypothesis: c.hypothesis })), 25000) : 'No chains proposed yet.', data: filtered };
+  }
+
+  private toolSubmitChain(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>): ToolResponse {
+    if (role !== 'chain_analyst') return { ok: false, text: 'ERROR: only the chain_analyst agent can submit chain verdicts.' };
+    if (!this.deps.chains) return { ok: false, text: 'ERROR: chain engine unavailable.' };
+    const id = String(args.chain_id ?? args.chainId ?? args.id ?? '');
+    const chain = this.deps.chains.resolve(task.id, id);
+    if (!chain || chain.taskId !== task.id) return { ok: false, text: `ERROR: chain ${id} not found for this task.` };
+    if (session.purpose?.startsWith('chain:') && session.purpose.slice('chain:'.length) !== chain.id) return { ok: false, text: `ERROR: this chain analyst session is assigned to ${session.purpose.slice('chain:'.length)}, not ${chain.id}.` };
+    if (chain.status === 'verified' || chain.status === 'rejected') return { ok: false, text: `ERROR: chain ${chain.id} already has final status "${chain.status}"; verdicts are single-shot.` };
+    const verdict = String(args.verdict ?? '').toLowerCase();
+    if (!['verified', 'rejected', 'inconclusive'].includes(verdict)) return { ok: false, text: 'ERROR: verdict must be verified, rejected or inconclusive.' };
+    const reasoning = String(args.reasoning ?? '').trim();
+    if (reasoning.length < 20) return { ok: false, text: 'ERROR: reasoning must explain the sequence, prerequisites and observed outcome (>=20 chars).' };
+    const confidence = String(args.confidence ?? 'medium').toLowerCase() as Confidence;
+    if (!CONFIDENCES.includes(confidence)) return { ok: false, text: 'ERROR: confidence must be high, medium or low.' };
+    const combinedImpact = String(args.combined_impact ?? args.combinedImpact ?? '').trim();
+    if (verdict === 'verified') {
+      if (combinedImpact.length < 15) return { ok: false, text: 'ERROR: verified chains require combined_impact (>=15 chars) describing the demonstrated combined consequence.' };
+      if (confidence === 'low') return { ok: false, text: 'ERROR: verified chain requires medium or high confidence.' };
+    }
+    const ev = this.validateEvidence(task, role, session, args, verdict === 'verified');
+    if (!ev.ok) return { ok: false, text: `ERROR: ${ev.error}` };
+    const severity = args.severity && SEVERITIES.includes(String(args.severity) as Severity) ? String(args.severity) as Severity : chain.severity;
+    const prerequisites = Array.isArray(args.prerequisites) ? (args.prerequisites as unknown[]).map(String) : chain.prerequisites;
+    const updated = this.deps.chains.update(chain.id, {
+      status: verdict as Chain['status'], severity, confidence, combinedImpact: combinedImpact || chain.combinedImpact,
+      reasoning, limitations: String(args.limitations ?? '').slice(0, 2000), prerequisites,
+      evidence: { notes: ev.notes, traffic_ids: ev.trafficIds, artifact_ids: ev.artifactIds, sessionId: session.id, submittedAt: nowIso() },
+      verificationSessionId: session.id, verifiedAt: verdict === 'verified' ? nowIso() : null,
+    })!;
+    // Preserve relationship between chain and component findings.
+    if (verdict === 'verified') {
+      for (const fid of chain.componentFindingIds) {
+        const f = this.deps.findings.get(fid);
+        if (f) this.deps.findings.update(fid, { chainIds: [...new Set([...(f.chainIds ?? []), chain.id])] });
+      }
+    }
+    this.deps.lifecycleEvents?.add({ findingId: chain.componentFindingIds[0] ?? '', taskId: task.id, stage: 'chain_analysis', decision: verdict, details: { chainId: chain.id, reasoning: reasoning.slice(0, 500), confidence, combinedImpact }, actor: 'chain_analyst' });
+    const event = this.deps.tasks.addEvent(task.id, { type: 'chain_result', level: verdict === 'verified' ? 'success' : 'info', source: 'chain_analyst', message: `Chain ${chain.id} ${verdict.toUpperCase()}: ${chain.title}${verdict === 'verified' ? ` — ${truncate(combinedImpact, 160)}` : ''}`, data: { chainId: chain.id, verdict, severity, confidence, combinedImpact, reasoning, evidence: updated.evidence } });
+    this.deps.bus.emit('task.event', { taskId: task.id, event });
+    this.deps.bus.emit('chain.updated', { chainId: chain.id, taskId: task.id, status: verdict });
+    return { ok: true, text: `Chain verdict recorded for ${chain.id}: ${verdict.toUpperCase()} (${confidence} confidence). Do not call more tools for this chain; reply briefly.`, data: updated };
+  }
+
+  private toolImpact(task: Task, role: AgentRole, args: Record<string, unknown>, session: AgentSessionInfo): ToolResponse {
+    if (!this.deps.impact) return { ok: false, text: 'ERROR: impact engine unavailable.' };
+    const action = String(args.action ?? 'list').toLowerCase();
+    if (action === 'propose') {
+      if (!this.deps.impactEngine || !['assessment', 'planner', 'impact_escalation'].includes(role)) return { ok: false, text: 'ERROR: role cannot propose impact assessments.' };
+      const created = this.deps.impactEngine.propose(task);
+      return { ok: true, text: created.length ? `Proposed ${created.length} impact assessment(s).` : 'No new impact assessment proposals for promoted findings.', data: { assessments: created } };
+    }
+    if (action === 'get') {
+      const id = String(args.id ?? args.assessment_id ?? '');
+      const item = this.deps.impact.resolve(task.id, id);
+      if (!item) return { ok: false, text: `ERROR: impact assessment ${id} not found for this task.` };
+      const finding = this.deps.findings.get(item.findingId);
+      return { ok: true, text: clipJson({ assessment: item, finding: finding ? { id: finding.id, title: finding.title, category: finding.category, severity: finding.severity, endpoint: finding.endpoint, impact: finding.impact } : null }, 30000), data: { assessment: item, finding } };
+    }
+    const list = this.deps.impact.list({ taskId: task.id, limit: Number(args.limit ?? 100) });
+    const filtered = args.status ? list.filter((x) => x.status === String(args.status)) : list;
+    return { ok: true, text: filtered.length ? clipJson(filtered, 30000) : 'No impact assessments proposed yet.', data: filtered };
+  }
+
+  private toolSubmitImpact(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>): ToolResponse {
+    if (role !== 'impact_escalation') return { ok: false, text: 'ERROR: only the impact_escalation agent can submit impact assessments.' };
+    if (!this.deps.impact) return { ok: false, text: 'ERROR: impact engine unavailable.' };
+    const id = String(args.assessment_id ?? args.id ?? '');
+    const item = this.deps.impact.resolve(task.id, id);
+    if (!item) return { ok: false, text: `ERROR: impact assessment ${id} not found for this task.` };
+    if (session.purpose?.startsWith('impact:') && session.purpose.slice('impact:'.length) !== item.id) return { ok: false, text: `ERROR: this impact session is assigned to ${session.purpose.slice('impact:'.length)}, not ${item.id}.` };
+    if (!['proposed', 'testing', 'inconclusive'].includes(item.status)) return { ok: false, text: `ERROR: impact assessment ${item.id} already has final status "${item.status}".` };
+    const status = String(args.status ?? '').toLowerCase();
+    if (!['demonstrated', 'not_demonstrated', 'inconclusive', 'blocked'].includes(status)) return { ok: false, text: 'ERROR: status must be demonstrated, not_demonstrated, inconclusive or blocked.' };
+    const reasoning = String(args.reasoning ?? '').trim();
+    if (reasoning.length < 20) return { ok: false, text: 'ERROR: reasoning must explain what you tested and observed (>=20 chars).' };
+    const demonstratedImpact = String(args.demonstrated_impact ?? args.demonstratedImpact ?? '').trim();
+    if (status === 'demonstrated' && demonstratedImpact.length < 15) return { ok: false, text: 'ERROR: demonstrated impact requires demonstrated_impact (>=15 chars).' };
+    const ev = this.validateEvidence(task, role, session, args, status === 'demonstrated');
+    if (!ev.ok) return { ok: false, text: `ERROR: ${ev.error}` };
+    const additionalSeverity = args.additional_severity && SEVERITIES.includes(String(args.additional_severity) as Severity) ? String(args.additional_severity) as Severity : null;
+    const testedPath = args.tested_path && typeof args.tested_path === 'object' ? args.tested_path as Record<string, unknown> : { summary: String(args.tested_path ?? '').slice(0, 2000) };
+    const updated = this.deps.impact.update(item.id, {
+      status: status as never, testedPath, demonstratedImpact: demonstratedImpact || (status === 'not_demonstrated' ? 'No additional escalation impact demonstrated beyond the original verified finding.' : ''),
+      additionalSeverity: status === 'demonstrated' ? additionalSeverity : null, reasoning, limitations: String(args.limitations ?? '').slice(0, 2000),
+      evidence: { notes: ev.notes, traffic_ids: ev.trafficIds, artifact_ids: ev.artifactIds, sessionId: session.id }, verificationSessionId: session.id,
+    })!;
+    this.deps.lifecycleEvents?.add({ findingId: item.findingId, taskId: task.id, stage: 'impact_escalation', decision: status, details: { assessmentId: item.id, escalationType: item.escalationType, demonstratedImpact, additionalSeverity, reasoning: reasoning.slice(0, 500) }, actor: 'impact_escalation' });
+    const event = this.deps.tasks.addEvent(task.id, { type: 'impact_result', level: status === 'demonstrated' ? 'success' : 'info', source: 'impact_escalation', message: `Impact assessment ${item.id} for ${item.findingId}: ${status.toUpperCase()}${status === 'demonstrated' ? ` — ${truncate(demonstratedImpact, 160)}` : ''}`, data: { assessmentId: item.id, findingId: item.findingId, status, escalationType: item.escalationType, demonstratedImpact, additionalSeverity, reasoning, evidence: updated.evidence } });
+    this.deps.bus.emit('task.event', { taskId: task.id, event });
+    this.deps.bus.emit('impact.updated', { assessmentId: item.id, findingId: item.findingId, taskId: task.id, status });
+    return { ok: true, text: `Impact assessment recorded for ${item.findingId}: ${status}${additionalSeverity ? ` (additional severity: ${additionalSeverity})` : ''}. Do not call more tools for this assessment; reply briefly.`, data: updated };
+  }
+
+  private toolValidate(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>): ToolResponse {
+    if (role !== 'validator') return { ok: false, text: 'ERROR: only the validator agent can submit validation triage decisions.' };
+    const id = String(args.finding_id ?? args.findingId ?? args.id ?? '');
+    const finding = this.resolveTaskFinding(task, id);
+    if (!finding) return { ok: false, text: `ERROR: finding ${id} not found for this task.` };
+    const decision = String(args.decision ?? '').toLowerCase();
+    if (!['proceed', 'reject', 'needs_evidence'].includes(decision)) return { ok: false, text: 'ERROR: decision must be proceed, reject or needs_evidence.' };
+    const reasoning = String(args.reasoning ?? '').trim();
+    if (reasoning.length < 15) return { ok: false, text: 'ERROR: reasoning must explain the triage decision (>=15 chars).' };
+    const validationPlan = String(args.validation_plan ?? args.validationPlan ?? '').trim();
+    if (decision === 'proceed' && validationPlan.length < 15) return { ok: false, text: 'ERROR: proceed requires a concrete validation_plan for the independent verifier (>=15 chars).' };
+    this.deps.lifecycleEvents?.add({ findingId: finding.id, taskId: task.id, stage: 'validator_triage', decision, details: { reasoning: reasoning.slice(0, 1000), validationPlan: validationPlan.slice(0, 2000), checks: args.checks ?? [] }, actor: 'validator' });
+    this.deps.collab?.add(task.id, { fromAgent: 'agent:validator', toAgent: 'verifier', kind: 'validation_decision', content: `Validator triage ${finding.id}: ${decision}. Reasoning: ${reasoning}. Validation plan: ${validationPlan || '(none)'}`, refs: { findingId: finding.id, decision } });
+    const ev = this.deps.tasks.addEvent(task.id, { type: 'validator_triage', level: decision === 'reject' ? 'warn' : 'info', source: 'validator', message: `Validator triage for ${finding.id}: ${decision.toUpperCase()} — ${truncate(reasoning, 180)}`, data: { findingId: finding.id, decision, reasoning, validationPlan } });
+    this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+    this.deps.bus.emit('candidate.updated', { findingId: finding.id, taskId: task.id, validationDecision: decision });
+    return { ok: true, text: `Validation triage recorded for ${finding.id}: ${decision}. You do not confirm or falsify findings; the independent verifier runs next.`, data: { findingId: finding.id, decision, reasoning, validationPlan } };
+  }
+
   private toolSubmitVerdict(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>): ToolResponse {
     if (role !== 'verifier') return { ok: false, text: 'ERROR: only the verifier agent can submit verification verdicts.' };
     const verdict = String(args.verdict ?? '').toLowerCase();
@@ -1271,7 +1549,9 @@ export class ToolGateway {
     const verification = { verdict, confidence, reasoning, evidence, verifiedByTaskId: task.id, role, sessionId: session.id, submittedAt: ts };
     const round = this.deps.findings.nextVerificationRound(finding.id, 'initial');
     this.deps.findings.addVerification({ findingId: finding.id, taskId: task.id, round, kind: 'initial', verdict, confidence, reasoning, evidence, trafficIds: ev.trafficIds });
-    this.deps.findings.update(finding.id, { verificationStatus: verdict as Finding['verificationStatus'], confidence, verification, verifiedAt: ts });
+    const updatedFinding = this.deps.findings.update(finding.id, { verificationStatus: verdict as Finding['verificationStatus'], confidence, verification, verifiedAt: ts })!;
+    this.deps.lifecycle?.recordVerification(task, updatedFinding, verdict, { confidence, reasoning: reasoning.slice(0, 500), sessionId: session.id, negativeControl, impactAssessment });
+    this.deps.lifecycleEvents?.add({ findingId: finding.id, taskId: task.id, stage: 'independent_verification', decision: verdict, details: { confidence, reasoning: reasoning.slice(0, 500), sessionId: session.id, evidence }, actor: 'verifier' });
     this.deps.tasks.addCheckpoint(task.id, 'verification_verdict', { findingId: finding.id, verdict, confidence, reasoning, evidence, at: ts });
     const evt = this.deps.tasks.addEvent(task.id, {
       type: 'verification_result',
@@ -1299,7 +1579,41 @@ export class ToolGateway {
 
   private toolSubmitRetestVerdict(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>): ToolResponse {
     if (role !== 'retest') return { ok: false, text: 'ERROR: only the retest agent can submit retest verdicts.' };
-    if (task.kind !== 'retest' || !task.findingId) return { ok: false, text: 'ERROR: this task is not a retest task.' };
+    if (task.kind !== 'retest') {
+      // v4 automatic promotion retest inside an assessment task: fresh retest-role session bound to candidate finding.
+      if (task.kind !== 'assessment' || !session.findingId) return { ok: false, text: 'ERROR: automatic promotion retest requires a finding-bound retest session.' };
+      const finding = this.deps.findings.get(session.findingId);
+      if (!finding) return { ok: false, text: 'ERROR: candidate finding no longer exists.' };
+      const promo = this.deps.promotionRetests?.getByTask(task.id);
+      if (!promo || promo.findingId !== finding.id) return { ok: false, text: 'ERROR: promotion retest record not found for this finding.' };
+      if (promo.verdict || promo.status !== 'running') return { ok: false, text: `ERROR: promotion retest already completed with verdict "${promo.verdict ?? promo.status}"; verdicts are single-shot.` };
+      const verdict2 = String(args.verdict ?? '').toLowerCase();
+      if (!RETEST_VERDICTS.includes(verdict2 as (typeof RETEST_VERDICTS)[number])) return { ok: false, text: `ERROR: verdict must be one of ${RETEST_VERDICTS.join(', ')}.` };
+      const summary2 = String(args.summary ?? '').trim();
+      const reasoning2 = String(args.reasoning ?? '').trim();
+      if (summary2.length < 10) return { ok: false, text: 'ERROR: summary must describe the retest outcome (at least 10 characters).' };
+      if (reasoning2.length < 20) return { ok: false, text: 'ERROR: reasoning must explain what you executed and observed (at least 20 characters).' };
+      const requested = String(args.finding_id ?? finding.id);
+      if (requested && requested !== finding.id) return { ok: false, text: `ERROR: this promotion retest is bound to finding ${finding.id}, not ${requested}.` };
+      const comparisonText = String(args.comparison ?? args.comparison_notes ?? args.negative_control ?? '').trim();
+      if (verdict2 !== 'inconclusive' && comparisonText.length < 10) return { ok: false, text: 'ERROR: non-inconclusive retest verdicts require comparison notes (>=10 chars) describing original behaviour vs fresh response/control.' };
+      const ev2 = this.validateEvidence(task, role, session, args, verdict2 !== 'inconclusive');
+      if (!ev2.ok) return { ok: false, text: `ERROR: ${ev2.error}` };
+      const evidence2 = { notes: ev2.notes, traffic_ids: ev2.trafficIds, artifact_ids: ev2.artifactIds, comparison_notes: comparisonText || undefined, sessionId: session.id };
+      const comparison2 = {
+        original: { verificationStatus: finding.verificationStatus, confidence: finding.confidence, severity: finding.severity, description: finding.description, verifiedAt: finding.verifiedAt, originalTaskId: finding.taskId, evidenceSummary: finding.evidence.map((e) => ({ kind: e.kind, title: e.title, trafficId: e.trafficId, artifactId: e.artifactId })) },
+        retest: { verdict: verdict2, summary: summary2, reasoning: reasoning2, evidence: evidence2, testedAt: nowIso(), promotionRetestId: promo.id, attempt: promo.attempt },
+      };
+      this.deps.lifecycle?.completePromotionRetest(task, finding.id, promo, verdict2 as RetestVerdict, summary2, reasoning2, evidence2, comparison2);
+      this.deps.tasks.addCheckpoint(task.id, 'promotion_retest_verdict', { findingId: finding.id, promotionRetestId: promo.id, verdict: verdict2, summary: summary2, reasoning: reasoning2, evidence: evidence2, at: nowIso() });
+      const evt2 = this.deps.tasks.addEvent(task.id, { type: 'promotion_retest_result', level: verdict2 === 'still_present' ? 'success' : verdict2 === 'inconclusive' ? 'warn' : 'error', source: 'retest', message: `Automatic promotion retest for ${finding.id}: ${verdict2.toUpperCase()} — ${truncate(summary2, 200)}`, data: { findingId: finding.id, promotionRetestId: promo.id, verdict: verdict2, summary: summary2, reasoning: reasoning2, evidence: evidence2 } });
+      this.deps.bus.emit('task.event', { taskId: task.id, event: evt2 });
+      this.deps.bus.emit('promotion_retest.completed', { taskId: task.id, findingId: finding.id, promotionRetestId: promo.id, verdict: verdict2 });
+      this.deps.bus.emit('finding.updated', { findingId: finding.id, taskId: task.id, projectId: finding.projectId, lifecycle: this.deps.findings.get(finding.id)?.lifecycle });
+      this.deps.bus.emit('task.updated', { task: this.deps.tasks.get(task.id) });
+      return { ok: true, text: `Automatic retest verdict recorded for ${finding.id}: ${verdict2.toUpperCase()}. Do not call more tools. Reply briefly.`, data: { findingId: finding.id, promotionRetestId: promo.id, verdict: verdict2, summary: summary2, evidence: evidence2 } };
+    }
+    if (!task.findingId) return { ok: false, text: 'ERROR: this task is not bound to a finding.' };
     const verdict = String(args.verdict ?? '').toLowerCase();
     if (!RETEST_VERDICTS.includes(verdict as (typeof RETEST_VERDICTS)[number])) return { ok: false, text: `ERROR: verdict must be one of ${RETEST_VERDICTS.join(', ')}.` };
     const summary = String(args.summary ?? '').trim();

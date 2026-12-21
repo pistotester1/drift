@@ -466,13 +466,19 @@ export class Database {
         method TEXT NOT NULL DEFAULT 'GET',
         vuln_class TEXT NOT NULL DEFAULT 'general',
         identity TEXT NOT NULL DEFAULT 'default',
+        asset TEXT NOT NULL DEFAULT '',
+        parameter TEXT NOT NULL DEFAULT '',
+        auth_state TEXT NOT NULL DEFAULT 'anonymous',
+        role TEXT NOT NULL DEFAULT '',
+        methodology TEXT NOT NULL DEFAULT '',
+        verification_state TEXT NOT NULL DEFAULT 'unverified',
         status TEXT NOT NULL DEFAULT 'tested',
         result TEXT NOT NULL DEFAULT 'observed',
         notes TEXT NOT NULL DEFAULT '',
         evidence_traffic_ids_json TEXT NOT NULL DEFAULT '[]',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        UNIQUE(task_id, endpoint, method, vuln_class, identity)
+        UNIQUE(task_id, endpoint, method, vuln_class, identity, parameter, auth_state, role, methodology)
       );
       CREATE INDEX IF NOT EXISTS idx_coverage_task ON test_coverage(task_id, updated_at);
 
@@ -511,6 +517,193 @@ export class Database {
         UNIQUE(task_id, seq)
       );
       CREATE INDEX IF NOT EXISTS idx_manifests_task ON evidence_manifests(task_id, seq);
+
+      -- v4: prompt traceability, exploration graph, worker collaboration, promotion, chains, impact, chat, policies
+      CREATE TABLE IF NOT EXISTS prompt_versions (
+        id TEXT PRIMARY KEY,
+        task_id TEXT,
+        run_id TEXT,
+        agent_role TEXT NOT NULL,
+        version TEXT NOT NULL,
+        hash TEXT NOT NULL,
+        system_prompt TEXT NOT NULL,
+        user_prompt TEXT NOT NULL DEFAULT '',
+        context_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_prompt_versions_task ON prompt_versions(task_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_prompt_versions_role ON prompt_versions(agent_role, created_at);
+
+      CREATE TABLE IF NOT EXISTS exploration_nodes (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL DEFAULT 'hypothesis',
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'open',
+        priority INTEGER NOT NULL DEFAULT 2,
+        parent_id TEXT,
+        target TEXT NOT NULL DEFAULT '',
+        vuln_class TEXT NOT NULL DEFAULT '',
+        specialist TEXT NOT NULL DEFAULT '',
+        skill_names_json TEXT NOT NULL DEFAULT '[]',
+        expected_evidence TEXT NOT NULL DEFAULT '',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_by TEXT NOT NULL DEFAULT 'planner',
+        assigned_to TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_exploration_task ON exploration_nodes(task_id, status, priority);
+
+      CREATE TABLE IF NOT EXISTS exploration_edges (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        from_node_id TEXT NOT NULL,
+        to_node_id TEXT NOT NULL,
+        relation TEXT NOT NULL DEFAULT 'depends_on',
+        created_at TEXT NOT NULL,
+        UNIQUE(task_id, from_node_id, to_node_id, relation)
+      );
+
+      CREATE TABLE IF NOT EXISTS collab_messages (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        from_agent TEXT NOT NULL,
+        to_agent TEXT NOT NULL DEFAULT 'all',
+        kind TEXT NOT NULL DEFAULT 'observation',
+        content TEXT NOT NULL,
+        refs_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_collab_task ON collab_messages(task_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS promotion_retests (
+        id TEXT PRIMARY KEY,
+        finding_id TEXT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        attempt INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'running',
+        verdict TEXT,
+        summary TEXT NOT NULL DEFAULT '',
+        reasoning TEXT NOT NULL DEFAULT '',
+        evidence_json TEXT NOT NULL DEFAULT '{}',
+        comparison_json TEXT,
+        session_id TEXT,
+        error TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        completed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_promo_retest_finding ON promotion_retests(finding_id, attempt);
+
+      CREATE TABLE IF NOT EXISTS finding_lifecycle_events (
+        id TEXT PRIMARY KEY,
+        finding_id TEXT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+        task_id TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        decision TEXT NOT NULL,
+        details_json TEXT NOT NULL DEFAULT '{}',
+        actor TEXT NOT NULL DEFAULT 'system',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_lifecycle_finding ON finding_lifecycle_events(finding_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS chains (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        hypothesis TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'proposed',
+        severity TEXT NOT NULL DEFAULT 'high',
+        confidence TEXT NOT NULL DEFAULT 'medium',
+        combined_impact TEXT NOT NULL DEFAULT '',
+        prerequisites_json TEXT NOT NULL DEFAULT '[]',
+        sequence_json TEXT NOT NULL DEFAULT '[]',
+        test_steps_json TEXT NOT NULL DEFAULT '[]',
+        evidence_json TEXT NOT NULL DEFAULT '{}',
+        verification_session_id TEXT,
+        reasoning TEXT NOT NULL DEFAULT '',
+        limitations TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        verified_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_chains_task ON chains(task_id, status);
+
+      CREATE TABLE IF NOT EXISTS chain_components (
+        chain_id TEXT NOT NULL REFERENCES chains(id) ON DELETE CASCADE,
+        finding_id TEXT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+        role_in_chain TEXT NOT NULL DEFAULT 'component',
+        sequence_order INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (chain_id, finding_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS impact_assessments (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL,
+        finding_id TEXT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+        chain_id TEXT,
+        escalation_type TEXT NOT NULL DEFAULT 'generic',
+        hypothesis TEXT NOT NULL DEFAULT '',
+        suggested_steps_json TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT 'proposed',
+        tested_path_json TEXT,
+        demonstrated_impact TEXT NOT NULL DEFAULT '',
+        additional_severity TEXT,
+        reasoning TEXT NOT NULL DEFAULT '',
+        limitations TEXT NOT NULL DEFAULT '',
+        evidence_json TEXT NOT NULL DEFAULT '{}',
+        verification_session_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_impact_finding ON impact_assessments(finding_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS conversations (
+        id TEXT PRIMARY KEY,
+        project_id TEXT,
+        title TEXT NOT NULL DEFAULT 'New conversation',
+        task_id TEXT,
+        policy_id TEXT,
+        status TEXT NOT NULL DEFAULT 'idle',
+        context_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_message_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at);
+
+      CREATE TABLE IF NOT EXISTS conversation_messages (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        data_json TEXT,
+        task_id TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_conv_messages ON conversation_messages(conversation_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS policies (
+        id TEXT PRIMARY KEY,
+        project_id TEXT,
+        target TEXT NOT NULL DEFAULT '',
+        source_type TEXT NOT NULL DEFAULT 'manual',
+        source_url TEXT NOT NULL DEFAULT '',
+        source_title TEXT NOT NULL DEFAULT '',
+        retrieved_at TEXT NOT NULL,
+        version TEXT NOT NULL DEFAULT '1',
+        raw_text TEXT NOT NULL DEFAULT '',
+        rules_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'unverified',
+        hash TEXT NOT NULL DEFAULT '',
+        citations_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_policies_project ON policies(project_id, created_at);
     `);
     // v3 additive migrations (idempotent for existing v2 databases).
     this.ensureColumn('http_traffic', 'agent_name', "TEXT NOT NULL DEFAULT ''");
@@ -526,6 +719,59 @@ export class Database {
     this.ensureColumn('tasks', 'cost_basis', "TEXT NOT NULL DEFAULT 'unknown'");
     this.ensureColumn('agent_sessions', 'run_id', 'TEXT');
     this.ensureColumn('agent_sessions', 'finding_id', 'TEXT');
-    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '3') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
+    // v4 schema migration (idempotent for existing v3 databases).
+    this.ensureColumn('findings', 'lifecycle', "TEXT NOT NULL DEFAULT 'candidate'");
+    this.ensureColumn('findings', 'cwe', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('findings', 'quality_gate_json', 'TEXT');
+    this.ensureColumn('findings', 'policy_eligible', 'INTEGER NOT NULL DEFAULT 1');
+    this.ensureColumn('findings', 'policy_reason', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('findings', 'promoted_at', 'TEXT');
+    this.ensureColumn('findings', 'chain_ids_json', "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn('tasks', 'autonomy', "TEXT NOT NULL DEFAULT 'guided'");
+    this.ensureColumn('tasks', 'policy_id', 'TEXT');
+    this.ensureColumn('tasks', 'conversation_id', 'TEXT');
+    this.ensureColumn('agent_sessions', 'purpose', "TEXT NOT NULL DEFAULT 'agent'");
+    this.ensureColumn('agent_sessions', 'prompt_version', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('task_runs', 'agent_role', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('task_runs', 'prompt_version', "TEXT NOT NULL DEFAULT ''");
+    // Backfill lifecycle for v3 databases based on verification status.
+    this.exec(`UPDATE findings SET lifecycle = CASE
+      WHEN verification_status = 'confirmed' THEN 'verified'
+      WHEN verification_status = 'pending' THEN 'candidate'
+      ELSE verification_status END
+      WHERE lifecycle = 'candidate' AND verification_status != 'pending';`);
+    // Rich coverage dimensions migration: rebuild v3 test_coverage preserving existing cells.
+    if (!this.columnNames('test_coverage').includes('methodology')) {
+      this.exec(`
+        CREATE TABLE test_coverage_v4 (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          run_id TEXT,
+          endpoint TEXT NOT NULL,
+          method TEXT NOT NULL DEFAULT 'GET',
+          vuln_class TEXT NOT NULL DEFAULT 'general',
+          identity TEXT NOT NULL DEFAULT 'default',
+          asset TEXT NOT NULL DEFAULT '',
+          parameter TEXT NOT NULL DEFAULT '',
+          auth_state TEXT NOT NULL DEFAULT 'anonymous',
+          role TEXT NOT NULL DEFAULT '',
+          methodology TEXT NOT NULL DEFAULT '',
+          verification_state TEXT NOT NULL DEFAULT 'unverified',
+          status TEXT NOT NULL DEFAULT 'tested',
+          result TEXT NOT NULL DEFAULT 'observed',
+          notes TEXT NOT NULL DEFAULT '',
+          evidence_traffic_ids_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(task_id, endpoint, method, vuln_class, identity, parameter, auth_state, role, methodology)
+        );
+        INSERT OR IGNORE INTO test_coverage_v4(id, task_id, run_id, endpoint, method, vuln_class, identity, status, result, notes, evidence_traffic_ids_json, created_at, updated_at)
+          SELECT id, task_id, run_id, endpoint, method, vuln_class, identity, status, result, notes, evidence_traffic_ids_json, created_at, updated_at FROM test_coverage;
+        DROP TABLE test_coverage;
+        ALTER TABLE test_coverage_v4 RENAME TO test_coverage;
+        CREATE INDEX IF NOT EXISTS idx_coverage_task ON test_coverage(task_id, updated_at);
+      `);
+    }
+    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '4') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
   }
 }

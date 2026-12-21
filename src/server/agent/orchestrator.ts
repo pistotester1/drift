@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { CreateTaskInput, Finding, Project, Retest, RunStatus, ScopeEntry, Task, TaskEvent, TaskPhase, TaskProfile, ThinkingLevel } from '../../shared/types.js';
+import type { Chain, CreateTaskInput, Finding, ImpactAssessment, Project, PromotionRetest, Retest, RunKind, RunStatus, ScopeEntry, Task, TaskEvent, TaskPhase, TaskProfile, ThinkingLevel } from '../../shared/types.js';
 import { TASK_PROFILES, TASK_STATUSES, TERMINAL_TASK_STATUSES, THINKING_LEVELS } from '../../shared/types.js';
 import { RuntimePaths } from '../config.js';
 import { EventBus } from '../events.js';
@@ -17,14 +17,26 @@ import { parseScopeSpec } from '../scope.js';
 import { BrowserManager } from '../tools/browser.js';
 import { hashToken, newId, nowIso, randomToken, redactText } from '../crypto.js';
 import { PiRpcClient, type PiRecord } from './rpc-client.js';
-import { buildInitialUserPrompt, buildResumeUserPrompt, buildRetestResumePrompt, buildRetestUserPrompt, buildSpecialistUserPrompt, buildStopSteerMessage, buildSystemPrompt, buildVerifierUserPrompt, type PromptRole } from './prompts.js';
-import { listSkills, SPECIALISTS } from '../catalog.js';
+import { buildChainAnalystUserPrompt, buildImpactAnalystUserPrompt, buildInitialUserPrompt, buildPromotionRetestUserPrompt, buildResumeUserPrompt, buildRetestResumePrompt, buildRetestUserPrompt, buildSpecialistUserPrompt, buildStopSteerMessage, buildSystemPromptWithMeta, buildVerifierUserPrompt, type PromptRole } from './prompts.js';
+import { getSkill, listSkills, recommendSkills, SPECIALISTS } from '../catalog.js';
+import { SPECIALIST_PROMPT_ROLE } from './prompting/roles.js';
 import type { KnowledgeRepo } from '../repositories/knowledge.js';
 import type { PlanRepo } from '../repositories/plans.js';
 import type { RunRepo } from '../repositories/runs.js';
 import type { CoverageRepo } from '../repositories/coverage.js';
 import type { ResourceGovernor } from '../services/governor.js';
 import type { AgentSessionInfo, DelegateResult } from '../tools/gateway.js';
+import type { PromptRepo } from '../repositories/prompts.js';
+import type { ExplorationRepo } from '../repositories/exploration.js';
+import type { CollabRepo } from '../repositories/collab.js';
+import type { ChainRepo } from '../repositories/chains.js';
+import type { ImpactRepo } from '../repositories/impact.js';
+import type { PromotionRetestRepo, LifecycleEventRepo } from '../repositories/promotion.js';
+import type { PolicyRepo } from '../repositories/policies.js';
+import type { LifecycleService } from '../services/lifecycle.js';
+import type { PlannerService } from '../services/planner.js';
+import type { ChainEngine } from '../services/chains.js';
+import type { ImpactEngine } from '../services/impact.js';
 
 export interface OrchestratorDeps {
   paths: RuntimePaths;
@@ -47,6 +59,18 @@ export interface OrchestratorDeps {
   coverage: CoverageRepo;
   governor: ResourceGovernor;
   runs: RunRepo;
+  prompts: PromptRepo;
+  exploration: ExplorationRepo;
+  collab: CollabRepo;
+  chains: ChainRepo;
+  impact: ImpactRepo;
+  promotionRetests: PromotionRetestRepo;
+  lifecycleEvents: LifecycleEventRepo;
+  policies: PolicyRepo;
+  lifecycle: LifecycleService;
+  planner: PlannerService;
+  chainEngine: ChainEngine;
+  impactEngine: ImpactEngine;
   clearHttpState?: (taskId: string) => void;
 }
 
@@ -83,6 +107,7 @@ interface ActiveRun {
   abortSent?: boolean;
   sessionFile?: string;
   auxiliary?: boolean;
+  ephemeralSession?: boolean;
   auxKey?: string;
   sessionId?: string;
   turnLimit?: number;
@@ -252,10 +277,11 @@ export class Orchestrator {
     } catch {
       /* ignore */
     }
-    if (run.auxiliary) {
+    if (run.auxiliary || run.ephemeralSession) {
       if (run.sessionId) this.deps.tasks.revokeAgentSession(run.sessionId);
       if (run.auxKey) this.subRuns.delete(run.auxKey);
-    } else {
+    }
+    if (!run.auxiliary) {
       const auth = this.deps.tasks.getAgentAuth(run.taskId);
       if (auth && auth.tokenHash === run.tokenHash) this.deps.tasks.setAgentAuth(run.taskId, null, '');
       if (this.runs.get(run.taskId) === run) this.runs.delete(run.taskId);
@@ -439,6 +465,8 @@ export class Orchestrator {
     if (input.verifierProviderId) this.deps.providers.resolveRow(input.verifierProviderId);
     const maxTurns = clampInt(input.maxTurns, 1, 500, settings.defaultMaxTurns);
     const timeoutSeconds = clampInt(input.timeoutSeconds, 30, 86400, settings.defaultTimeoutSeconds);
+    const autonomyInput = input.autonomy ?? settings.defaultAutonomy ?? 'guided';
+    if (!['guided', 'autonomous'].includes(autonomyInput)) throw new HttpError(400, `Invalid autonomy mode: ${autonomyInput}`);
     const thinkingInput = input.thinking ?? settings.agentRoles.assessment.thinking ?? 'medium';
     if (!(THINKING_LEVELS as readonly string[]).includes(thinkingInput)) throw new HttpError(400, `Invalid thinking level: ${thinkingInput}`);
     const thinking = thinkingInput as ThinkingLevel;
@@ -462,6 +490,9 @@ export class Orchestrator {
       verifierProviderId: input.verifierProviderId ?? null,
       verifierModel: String(input.verifierModel ?? '').trim(),
       thinking,
+      autonomy: autonomyInput,
+      policyId: input.policyId ?? null,
+      conversationId: input.conversationId ?? null,
     });
     this.addEvent(task.id, {
       type: 'task_created',
@@ -486,7 +517,7 @@ export class Orchestrator {
     return task;
   }
 
-  async updateQueuedTask(idOrPrefix: string, patch: Partial<CreateTaskInput> & { title?: string; goal?: string; instructions?: string; profile?: TaskProfile; targets?: string[]; scope?: CreateTaskInput['scope']; authorized?: boolean; authorizationNote?: string; allowStateChanges?: boolean; providerId?: string; model?: string; verifierProviderId?: string; verifierModel?: string; thinking?: ThinkingLevel; maxTurns?: number; timeoutSeconds?: number }): Promise<Task> {
+  async updateQueuedTask(idOrPrefix: string, patch: Partial<CreateTaskInput> & { title?: string; goal?: string; instructions?: string; profile?: TaskProfile; targets?: string[]; scope?: CreateTaskInput['scope']; authorized?: boolean; authorizationNote?: string; allowStateChanges?: boolean; providerId?: string; model?: string; verifierProviderId?: string; verifierModel?: string; thinking?: ThinkingLevel; maxTurns?: number; timeoutSeconds?: number; autonomy?: Task['autonomy'] }): Promise<Task> {
     const task = this.resolveTask(idOrPrefix);
     return this.withControl(task.id, async () => {
       const fresh = this.deps.tasks.resolve(task.id);
@@ -525,6 +556,10 @@ export class Orchestrator {
         if (patch.verifierModel === undefined) update.verifierModel = '';
       }
       if (patch.verifierModel !== undefined) update.verifierModel = String(patch.verifierModel).trim();
+      if (patch.autonomy !== undefined) {
+        if (!['guided', 'autonomous'].includes(patch.autonomy)) throw new HttpError(400, 'Invalid autonomy mode');
+        update.autonomy = patch.autonomy;
+      }
       if (patch.thinking !== undefined) {
         if (!(THINKING_LEVELS as readonly string[]).includes(patch.thinking)) throw new HttpError(400, `Invalid thinking level: ${patch.thinking}`);
         update.thinking = patch.thinking;
@@ -634,6 +669,8 @@ export class Orchestrator {
       verifierProviderId: old.verifierProviderId,
       verifierModel: old.verifierModel,
       thinking: old.thinking,
+      autonomy: old.autonomy,
+      policyId: old.policyId ?? null,
     });
     this.addEvent(task.id, { type: 'task_created', level: 'info', source: actor, message: `Task restarted from ${old.id}: ${task.title}`, data: { restartOf: old.id } });
     this.addEvent(old.id, { type: 'task_restarted', level: 'info', source: actor, message: `Restarted as new task ${task.id}`, data: { newTaskId: task.id } });
@@ -674,7 +711,7 @@ export class Orchestrator {
       if (!finding) throw new HttpError(409, 'Finding for this retest no longer exists.');
     }
     try {
-      this.deps.providers.resolveForRole(role === 'verifier' ? 'verifier' : role === 'retest' ? 'retest' : 'assessment', task);
+      this.deps.providers.resolveForRole(role === 'verifier' ? 'verifier' : role === 'retest' ? 'retest' : role === 'assessment' ? 'assessment' : 'assessment', task);
     } catch (err) {
       if (err instanceof HttpError) throw new HttpError(400, `Cannot start ${role} agent: ${err.message}`, 'provider_not_ready');
       throw err;
@@ -824,6 +861,27 @@ export class Orchestrator {
     });
   }
 
+  /** Deliver an authenticated operator instruction/steer to an active task and persist it in task instructions/events. */
+  async steerTask(idOrPrefix: string, message: string, actor = 'operator'): Promise<Task> {
+    const text = String(message ?? '').trim();
+    if (text.length < 2) throw new HttpError(400, 'Steer message is required');
+    const task = this.resolveTask(idOrPrefix);
+    if (isTerminal(task.status)) throw new HttpError(409, `Task is ${task.status}; cannot steer a finished task. Resume/restart it first.`);
+    const stamped = `[Operator steer ${nowIso()}]: ${text.slice(0, 4000)}`;
+    const instructions = `${task.instructions ? task.instructions.trim() + '\n\n' : ''}${stamped}`.slice(-16000);
+    this.deps.tasks.update(task.id, { instructions });
+    const ev = this.addEvent(task.id, { type: 'operator_steer', level: 'info', source: actor, message: `Operator instruction: ${trunc(text, 300)}`, data: { instruction: text.slice(0, 4000), actor } });
+    this.deps.tasks.addCheckpoint(task.id, 'operator_steer', { at: nowIso(), message: text.slice(0, 2000), actor });
+    try { this.deps.collab.add(task.id, { fromAgent: `operator:${actor}`, toAgent: 'all', kind: 'request', content: text.slice(0, 4000), refs: { steer: true } }); } catch { /* ignore */ }
+    const run = this.runs.get(task.id) ?? this.auxRunsForTask(task.id).slice(-1)[0];
+    if (run && !run.settled) {
+      try { await run.rpc.steer(`OPERATOR STEER (authorized in-scope instruction; follow within scope/policy): ${text.slice(0, 3000)}`, 10000); } catch { /* task will still see updated instructions on resume/next turn */ }
+    }
+    this.deps.audit.add(actor, 'task.steered', 'task', task.id, { message: text.slice(0, 500) });
+    this.emitTask(task.id);
+    return this.deps.tasks.get(task.id)!;
+  }
+
   async stopTask(idOrPrefix: string, actor = 'operator'): Promise<Task> {
     const task = this.resolveTask(idOrPrefix);
     return this.withControl(task.id, async () => {
@@ -967,15 +1025,18 @@ export class Orchestrator {
   // Pi process launch
   // -------------------------------------------------------------------------
 
-  private async launchPiRun(taskId: string, role: PromptRole, opts: { finding?: Finding; retest?: Retest; resume?: boolean; auxiliary?: { name: string; title: string; assignment: string; maxTurns: number } } = {}): Promise<ActiveRun> {
+  private async launchPiRun(taskId: string, role: PromptRole, opts: { finding?: Finding; retest?: Retest; resume?: boolean; auxiliary?: { name: string; title: string; assignment: string; maxTurns: number }; promotionRetest?: PromotionRetest; chain?: Chain; impact?: ImpactAssessment; purpose?: string; promptRoleId?: string; stageMaxTurns?: number; userPromptOverride?: string } = {}): Promise<ActiveRun> {
     const auxiliary = opts.auxiliary;
     const task = this.deps.tasks.get(taskId);
     if (!task) throw new Error('Task not found');
     if (task.status !== 'running') throw new Error(`Task is ${task.status}; cannot launch agent`);
     const project = this.deps.projects.get(task.projectId);
     if (!project) throw new Error('Project not found');
+    const stageRole = ['planner', 'validator', 'chain_analyst', 'impact_escalation', 'reporter'].includes(String(role));
+    const isAutoRetest = role === 'retest' && task.kind !== 'retest';
+    const isAuxiliary = role === 'specialist' && Boolean(auxiliary);
 
-    // Validate/find finding context before spawning.
+    // Validate/find finding/retest context before spawning.
     let finding = opts.finding;
     let retest = opts.retest;
     if (role === 'verifier') {
@@ -983,17 +1044,23 @@ export class Orchestrator {
       finding = this.deps.findings.get(finding.id) ?? finding;
     }
     if (role === 'retest') {
-      retest = retest ?? this.deps.findings.getRetestByTask(taskId);
-      if (!retest) throw new Error('Retest record not found');
-      finding = this.deps.findings.get(retest.findingId) ?? finding;
-      if (!finding) throw new Error('Finding not found for retest');
+      if (isAutoRetest) {
+        if (!finding) throw new Error('Automatic promotion retest requires a finding');
+        finding = this.deps.findings.get(finding.id) ?? finding;
+      } else {
+        retest = retest ?? this.deps.findings.getRetestByTask(taskId);
+        if (!retest) throw new Error('Retest record not found');
+        finding = this.deps.findings.get(retest.findingId) ?? finding;
+        if (!finding) throw new Error('Finding not found for retest');
+      }
     }
 
-    const resolved = this.deps.providers.resolveForRole(role === 'verifier' ? 'verifier' : role === 'retest' ? 'retest' : 'assessment', task);
-    // Persist the resolved provider/model selection for visibility and reports.
+    const resolveRole = role === 'verifier' ? 'verifier' : role === 'retest' ? 'retest' : role === 'assessment' ? 'assessment' : stageRole ? role : 'assessment';
+    const resolved = this.deps.providers.resolveForRole(resolveRole as never, task);
+    // Persist the resolved provider/model selection for visibility and reports (only primary roles).
     const persist: Parameters<TaskRepo['update']>[1] = {};
-    if (role === 'specialist') {
-      // Specialists use the assessment model configuration; do not overwrite task fields.
+    if (role === 'specialist' || isAuxiliary || stageRole || isAutoRetest) {
+      // Persist only on stage-specific run ledger; do not overwrite core task model selections.
     } else if (role === 'verifier') {
       if (task.verifierProviderId !== resolved.provider.id) persist.verifierProviderId = resolved.provider.id;
       if (!task.verifierModel) persist.verifierModel = resolved.model;
@@ -1012,8 +1079,12 @@ export class Orchestrator {
       ? path.join(taskRoot, 'pi', 'agents', `verifier-${runId}`)
       : role === 'specialist'
         ? path.join(taskRoot, 'pi', 'agents', `specialist-${auxiliary?.name ?? 'general'}-${runId}`)
-        : path.join(taskRoot, 'pi', 'agents', role);
-    const sessionsDir = path.join(taskRoot, 'pi', 'sessions', role);
+        : isAutoRetest
+          ? path.join(taskRoot, 'pi', 'agents', `retest-auto-${runId}`)
+          : stageRole
+            ? path.join(taskRoot, 'pi', 'agents', `${role}-${runId}`)
+            : path.join(taskRoot, 'pi', 'agents', role);
+    const sessionsDir = path.join(taskRoot, 'pi', 'sessions', isAutoRetest ? 'retest' : role);
     const promptsDir = path.join(taskRoot, 'prompts');
     const workspace = path.join(this.deps.paths.workspaceDir, taskId);
     for (const d of [agentDir, sessionsDir, promptsDir, workspace]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
@@ -1025,55 +1096,101 @@ export class Orchestrator {
       { mode: 0o600 },
     );
 
-    const independent = role === 'verifier' || role === 'retest';
+    const independent = role === 'verifier' || role === 'retest' || ['validator', 'chain_analyst', 'impact_escalation', 'reporter'].includes(String(role));
     const memoryDigest = this.deps.knowledge.digest(effectiveTask.projectId, independent ? 10 : 14, { excludeCategories: independent ? ['finding'] : [] });
-    const planSummary = role === 'specialist' ? '' : this.deps.plans.summary(taskId);
+    const planSummary = (role === 'assessment' || stageRole || role === 'specialist') ? this.deps.plans.summary(taskId) : '';
     const skillRole = role === 'specialist' ? 'specialist' : role;
-    const skillNames = listSkills().filter((sk) => sk.roles.includes(skillRole)).map((sk) => sk.name);
-    const systemPrompt = buildSystemPrompt(role, effectiveTask, {
-      finding, retest, memoryDigest, planSummary, skillNames,
+    const baseSkillNames = listSkills().filter((sk) => sk.roles.includes(skillRole)).map((sk) => sk.name);
+    let profile: ReturnType<PlannerService['targetProfile']> | undefined;
+    try { profile = this.deps.planner?.targetProfile(effectiveTask); } catch { profile = undefined; }
+    const existingForRec = this.deps.findings.list({ taskId, limit: 60 });
+    const promptRoleId = opts.promptRoleId ?? (role === 'assessment' ? 'lead' : role === 'verifier' ? 'verifier' : role === 'retest' ? 'retester' : role === 'specialist' ? (SPECIALIST_PROMPT_ROLE[auxiliary?.name ?? ''] ?? 'web') : String(role));
+    const recommended = recommendSkills({
+      roleId: promptRoleId, profile: effectiveTask.profile, technologies: profile?.technologies, authTypes: profile?.authTypes, endpoints: profile?.endpoints,
+      categories: [...new Set([...(finding ? [finding.category] : []), ...existingForRec.map((f) => f.category)])],
+      keywords: [finding?.title ?? '', auxiliary?.assignment ?? '', opts.chain?.hypothesis ?? '', opts.impact?.hypothesis ?? ''],
+      limit: 6,
+    });
+    const skillNames = recommended.length ? recommended : baseSkillNames.slice(0, 6);
+    const skillGuidance = skillNames.slice(0, 2).map((n) => { const sk = getSkill(n); return sk ? `Playbook ${sk.name} — ${sk.title}\n${trunc(sk.content, 1800)}` : ''; }).filter(Boolean);
+    const chainContext = opts.chain ? `Chain ${opts.chain.id}: ${opts.chain.title}\nHypothesis: ${opts.chain.hypothesis}\nComponents: ${opts.chain.componentFindingIds.join(', ')}\nCombined impact hypothesis: ${opts.chain.combinedImpact}\nPrerequisites: ${(opts.chain.prerequisites ?? []).join('; ')}\nTest steps: ${(opts.chain.testSteps ?? []).map((st, i) => `${i + 1}. ${st.method ?? 'GET'} ${st.url}${st.note ? ' — ' + st.note : ''}`).join(' | ')}` : undefined;
+    const impactContext = opts.impact ? `Impact assessment ${opts.impact.id} for finding ${opts.impact.findingId}\nEscalation type: ${opts.impact.escalationType}\nHypothesis: ${opts.impact.hypothesis}\nSuggested steps: ${(opts.impact.suggestedSteps ?? []).join('; ')}` : undefined;
+    const dynamic = {
+      phase: effectiveTask.phase,
+      targetProfile: profile,
+      coverageSummary: role === 'verifier' || role === 'retest' || role === 'chain_analyst' || role === 'impact_escalation' ? (role === 'chain_analyst' || role === 'impact_escalation' ? undefined : undefined) : this.deps.coverage.summary(taskId),
+      findingsSummary: role === 'verifier' || role === 'retest' || role === 'chain_analyst' || role === 'impact_escalation' ? [] : existingForRec.slice(0, 25).map((f) => ({ id: f.id, title: f.title, severity: f.severity, category: f.category, lifecycle: f.lifecycle, verificationStatus: f.verificationStatus })),
+      policySummary: (() => { const pol = effectiveTask.policyId ? this.deps.policies.get(effectiveTask.policyId) : undefined; return pol ? `Policy ${pol.id} status=${pol.status} source=${pol.sourceType}${pol.sourceUrl ? ` (${pol.sourceUrl})` : ''}; included: ${pol.rules.includedAssets.join(', ') || 'none'}; excluded: ${pol.rules.excludedAssets.join(', ') || 'none'}; restricted categories: ${pol.rules.excludedCategories.join(', ') || 'none'}.` : undefined; })(),
+      explorationSummary: stageRole || role === 'specialist' ? this.deps.exploration.summary(taskId) : undefined,
+      workerMessages: role === 'assessment' || stageRole ? this.deps.collab.digest(taskId, 8) : [],
+      modelCapabilities: { reasoning: Boolean(resolved.modelInfo.reasoning), toolCalling: true, contextWindow: resolved.modelInfo.contextWindow, structuredOutput: true, provider: resolved.provider.name, model: resolved.model },
+      budgetSummary: `max ${effectiveTask.maxTurns} turns, ${effectiveTask.timeoutSeconds}s timeout; remaining tool/external budgets in drift_scope`,
+      extraContext: [chainContext, impactContext, opts.userPromptOverride ? undefined : undefined].filter(Boolean).join('\n\n') || undefined,
+    };
+    const { text: systemPrompt, composed } = buildSystemPromptWithMeta(role, effectiveTask, {
+      finding, retest, project: project!, memoryDigest, planSummary, skillNames, skillGuidance,
       specialistName: auxiliary?.name, specialistTitle: auxiliary?.title, assignment: auxiliary?.assignment,
+      promptRoleId, dynamic,
     });
     const promptFile = path.join(promptsDir, `${role}-${runId}.md`);
     fs.writeFileSync(promptFile, systemPrompt, { mode: 0o600 });
 
-    // Resume an existing Pi session only for assessment/retest roles.
+    // Resume an existing Pi session only for assessment/operator retest roles.
     let resumeFile: string | null = null;
-    if ((role === 'assessment' || role === 'retest') && opts.resume && effectiveTask.sessionFile && fs.existsSync(effectiveTask.sessionFile)) {
+    const resumable = role === 'assessment' || (role === 'retest' && !isAutoRetest);
+    if (resumable && opts.resume && effectiveTask.sessionFile && fs.existsSync(effectiveTask.sessionFile)) {
       resumeFile = effectiveTask.sessionFile;
-    } else if ((role === 'assessment' || role === 'retest') && opts.resume && effectiveTask.sessionFile && !fs.existsSync(effectiveTask.sessionFile)) {
+    } else if (resumable && opts.resume && effectiveTask.sessionFile && !fs.existsSync(effectiveTask.sessionFile)) {
       this.addEvent(taskId, { type: 'session_missing', level: 'warn', source: 'system', message: 'Saved Pi session file was missing; starting a fresh agent session for this stage.' });
     }
 
     let userPrompt: string;
-    if (role === 'specialist') {
+    if (opts.userPromptOverride) userPrompt = opts.userPromptOverride;
+    else if (role === 'specialist') {
       const existing = this.deps.findings.list({ taskId, limit: 30 }).map((f) => ({ id: f.id, title: f.title, severity: f.severity, verificationStatus: f.verificationStatus }));
-      userPrompt = buildSpecialistUserPrompt(effectiveTask, auxiliary?.title ?? 'Specialist', auxiliary?.assignment ?? '', { existingFindings: existing, memoryDigest, planSummary: this.deps.plans.summary(taskId) });
+      userPrompt = buildSpecialistUserPrompt(effectiveTask, auxiliary?.title ?? 'Specialist', auxiliary?.assignment ?? '', { existingFindings: existing, memoryDigest, planSummary: this.deps.plans.summary(taskId), roleId: promptRoleId });
     } else if (role === 'verifier') userPrompt = buildVerifierUserPrompt(effectiveTask, finding!);
-    else if (role === 'retest') userPrompt = resumeFile ? buildRetestResumePrompt(effectiveTask, finding!, retest!) : buildRetestUserPrompt(effectiveTask, finding!, retest!);
+    else if (role === 'retest') userPrompt = isAutoRetest ? buildPromotionRetestUserPrompt(effectiveTask, finding!) : (resumeFile ? buildRetestResumePrompt(effectiveTask, finding!, retest!) : buildRetestUserPrompt(effectiveTask, finding!, retest!));
+    else if (role === 'chain_analyst' && opts.chain) userPrompt = buildChainAnalystUserPrompt(effectiveTask, opts.chain);
+    else if (role === 'impact_escalation' && opts.impact && finding) userPrompt = buildImpactAnalystUserPrompt(effectiveTask, finding, opts.impact);
+    else if (role === 'planner') userPrompt = `Autonomous planning cycle for task ${effectiveTask.id} ("${effectiveTask.title}").\n${opts.userPromptOverride ?? auxiliary?.assignment ?? 'Inspect the exploration graph, coverage gaps, assets, findings and worker reports; update priorities/hypotheses and return the highest-value next actions.'}\n\nCurrent frontier summary:\n${this.deps.exploration.summary(taskId)}`;
+    else if (role === 'validator') userPrompt = `Triage candidate finding ${finding?.id ?? '(see assignment)'} for task ${effectiveTask.id} using strict validation criteria and submit one drift_validate decision with a concrete validation plan.`;
+    else if (role === 'reporter') userPrompt = `Review promoted findings and verified chain/impact results for task ${effectiveTask.id} and produce concise report narrative notes and limitations without inventing evidence.`;
     else userPrompt = resumeFile ? buildResumeUserPrompt(effectiveTask) : buildInitialUserPrompt(effectiveTask, project);
+
+    const promptVersionRecord = this.deps.prompts.record({
+      taskId, runId: runDbId, agentRole: promptRoleId, version: composed.version, hash: composed.hash, systemPrompt, userPrompt,
+      context: { role: String(role), promptRoleId, phase: effectiveTask.phase, profile: promptRoleId, selectedSkills: skillNames, sections: composed.sections, approxTokens: composed.approxTokens, targetTechnologies: profile?.technologies?.slice(0, 10) ?? [], policyId: effectiveTask.policyId ?? null, lifecycle: 'v4' },
+    });
 
     const token = randomToken(24);
     const tokenHash = hashToken(token);
     let agentSessionId: string | undefined;
-    if (auxiliary) {
-      agentSessionId = this.deps.tasks.createAgentSession(taskId, 'specialist', tokenHash, auxiliary.name, { runId: runDbId, findingId: null });
+    const sessionPurpose = opts.purpose ?? (opts.chain ? `chain:${opts.chain.id}` : opts.impact ? `impact:${opts.impact.id}` : isAutoRetest ? 'promotion_retest' : role === 'verifier' ? 'verification' : role === 'retest' ? 'operator_retest' : String(role));
+    const assignedFindingId = ['verifier', 'retest'].includes(String(role)) ? finding?.id ?? null : ['impact_escalation'].includes(String(role)) ? finding?.id ?? null : null;
+    if (isAuxiliary) {
+      agentSessionId = this.deps.tasks.createAgentSession(taskId, 'specialist', tokenHash, auxiliary!.name, { runId: runDbId, findingId: null, purpose: `specialist:${auxiliary!.name}`, promptVersion: composed.version });
+    } else if (stageRole || isAutoRetest) {
+      agentSessionId = this.deps.tasks.createAgentSession(taskId, String(role), tokenHash, role === 'retest' ? 'auto-retester' : String(role), { runId: runDbId, findingId: assignedFindingId, purpose: sessionPurpose, promptVersion: composed.version });
+      if (task.kind === 'assessment' && !isAutoRetest) this.deps.tasks.update(taskId, { currentAgent: String(role), agentRole: String(role) });
     } else {
-      const assignedFindingId = role === 'verifier' ? finding?.id ?? null : role === 'retest' ? finding?.id ?? null : null;
-      agentSessionId = this.deps.tasks.setAgentAuth(taskId, tokenHash, role, { runId: runDbId, findingId: assignedFindingId, name: role });
+      agentSessionId = this.deps.tasks.setAgentAuth(taskId, tokenHash, role, { runId: runDbId, findingId: assignedFindingId, name: role === 'retest' ? 'auto-retester' : role, purpose: sessionPurpose, promptVersion: composed.version });
       this.deps.tasks.update(taskId, { currentAgent: role, agentRole: role });
     }
-    const agentName = role === 'specialist' ? auxiliary?.name ?? 'specialist' : role;
+    const agentName = role === 'specialist' ? auxiliary?.name ?? 'specialist' : role === 'retest' && isAutoRetest ? 'auto-retester' : role;
+    const runKind: RunKind = role === 'specialist' ? 'specialist' : (['assessment','verifier','retest','planner','validator','chain_analyst','impact_escalation','reporter'].includes(String(role)) ? role as RunKind : 'specialist');
     const taskRun = this.deps.runs.create({
       id: runDbId,
       taskId,
-      role: role as 'assessment' | 'specialist' | 'verifier' | 'retest',
+      role: runKind,
       agentName,
-      specialistType: auxiliary?.name ?? '',
+      specialistType: auxiliary?.name ?? (stageRole ? String(role) : ''),
       findingId: finding?.id ?? null,
       providerId: resolved.provider.id,
       model: resolved.model,
-      metadata: { runId: runDbId, sessionId: agentSessionId ?? null, promptFile, resume: Boolean(resumeFile), thinking: resolved.thinking, apiType: resolved.provider.api_type, specialistTitle: auxiliary?.title ?? null },
+      agentRole: promptRoleId,
+      promptVersion: composed.version,
+      metadata: { runId: runDbId, sessionId: agentSessionId ?? null, promptFile, promptVersion: composed.version, promptVersionId: promptVersionRecord.id, promptHash: composed.hash, purpose: sessionPurpose, resume: Boolean(resumeFile), thinking: resolved.thinking, apiType: resolved.provider.api_type, specialistTitle: auxiliary?.title ?? null },
     });
 
     const thinking = (['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as string[]).includes(resolved.thinking) ? resolved.thinking : 'medium';
@@ -1126,8 +1243,9 @@ export class Orchestrator {
       turns: 0,
       cleanupStarted: false,
       auxiliary: Boolean(auxiliary),
+      ephemeralSession: Boolean(stageRole || isAutoRetest),
       sessionId: agentSessionId,
-      turnLimit: auxiliary?.maxTurns,
+      turnLimit: auxiliary?.maxTurns ?? (isAutoRetest ? 10 : stageRole ? (opts.stageMaxTurns ?? (role === 'planner' ? 6 : role === 'validator' || role === 'reporter' ? 6 : 14)) : undefined),
       specialistType: auxiliary?.name,
       runDbId: taskRun.id,
       agentName,
@@ -1169,7 +1287,7 @@ export class Orchestrator {
       throw new Error(`Pi failed to initialise RPC session: ${(err as Error).message}. Check the provider configuration and server log.`);
     }
     run.sessionFile = sessionFile;
-    if (!auxiliary && role !== 'verifier' && role !== 'specialist' && sessionFile && effectiveTask.sessionFile !== sessionFile) {
+    if (!auxiliary && !stageRole && !isAutoRetest && role !== 'verifier' && role !== 'specialist' && sessionFile && effectiveTask.sessionFile !== sessionFile) {
       this.deps.tasks.update(taskId, { sessionFile });
     }
 
@@ -1188,9 +1306,11 @@ export class Orchestrator {
     const pausedTotalMs = Math.max(0, Number(effectiveTask.runState?.pausedTotalMs ?? 0));
     let remaining: number;
     if (auxiliary) remaining = 300000;
+    else if (isAutoRetest) remaining = 300000;
+    else if (stageRole) remaining = role === 'planner' ? 180000 : 300000;
     else if (role === 'verifier') remaining = Math.min(600000, Math.max(120000, effectiveTask.timeoutSeconds * 1000 * 0.5));
     else remaining = effectiveTask.timeoutSeconds * 1000 - Math.max(0, Date.now() - startedAtMs - pausedTotalMs);
-    const timeoutMessage = auxiliary ? 'Specialist exceeded its 300s time limit' : role === 'verifier' ? 'Verifier exceeded its stage time limit' : `Task exceeded its timeout of ${effectiveTask.timeoutSeconds}s (active time excluding pauses)`;
+    const timeoutMessage = auxiliary ? 'Specialist exceeded its 300s time limit' : isAutoRetest ? 'Automatic retest exceeded its 300s stage time limit' : stageRole ? `${role} stage exceeded its time limit` : role === 'verifier' ? 'Verifier exceeded its stage time limit' : `Task exceeded its timeout of ${effectiveTask.timeoutSeconds}s (active time excluding pauses)`;
     if (remaining <= 0) {
       run.timeoutExceeded = timeoutMessage;
       setImmediate(() => {
@@ -1231,7 +1351,11 @@ export class Orchestrator {
             ? `Assessment agent started (${resolved.provider.name} / ${resolved.model}${resumeFile ? ', resumed session' : ''})`
             : role === 'verifier'
               ? `Independent verifier started for ${finding!.id} (${resolved.provider.name} / ${resolved.model})`
-              : `Independent retest agent started (attempt ${retest!.attempt}, ${resolved.provider.name} / ${resolved.model})`,
+              : isAutoRetest
+                ? `Automatic promotion retester started for ${finding!.id} (${resolved.provider.name} / ${resolved.model})`
+                : stageRole
+                  ? `${String(role)} stage started (${resolved.provider.name} / ${resolved.model})${opts.chain ? ` — chain ${opts.chain.id}` : opts.impact ? ` — impact ${opts.impact.id}` : ''}`
+                  : `Independent retest agent started (attempt ${retest!.attempt}, ${resolved.provider.name} / ${resolved.model})`,
       data: { role, providerId: resolved.provider.id, model: resolved.model, findingId: finding?.id, resumed: Boolean(resumeFile), specialist: auxiliary?.name, agent: auxiliary?.name, runId: runDbId },
     });
     this.emitTask(taskId);
@@ -1368,7 +1492,7 @@ export class Orchestrator {
         this.deps.tasks.update(taskId, { turns });
         try { this.deps.runs.update(run.runDbId, { turns: run.turns }); } catch { /* ignore */ }
         this.deps.bus.emit('task.updated', { task: this.deps.tasks.get(taskId) });
-        const turnLimit = run.role === 'verifier' ? Math.min(Math.max(12, Math.floor(fresh.maxTurns / 2)), 30) : fresh.maxTurns;
+        const turnLimit = run.turnLimit ?? (run.role === 'verifier' ? Math.min(Math.max(12, Math.floor(fresh.maxTurns / 2)), 30) : fresh.maxTurns);
         if (run.turns >= turnLimit) {
           const submitted =
             fresh.finishCalled ||
@@ -1500,13 +1624,28 @@ export class Orchestrator {
       this.addEvent(taskId, { type: 'finish_missing', level: 'warn', source: 'system', message: 'Agent did not call drift_finish; assessment auto-finalized and findings will still be verified' });
     }
     const settings = this.deps.settings.get();
+    // Seed the persistent exploration graph from observed assets/coverage so autonomous planning and the dashboard have a live frontier.
+    try {
+      const seeded = this.deps.planner.seed(this.deps.tasks.get(taskId)!);
+      if (seeded.length) this.addEvent(taskId, { type: 'exploration_seeded', level: 'info', source: 'planner', message: `Planner seeded ${seeded.length} exploration node(s) from attack surface and coverage gaps` });
+    } catch { /* planner seeding best effort */ }
+    // Autonomous tasks continue investigating the frontier before verification, bounded by remaining budget.
+    if ((this.deps.tasks.get(taskId)?.autonomy ?? 'guided') === 'autonomous') {
+      await this.runAutonomousPlannerCycle(taskId);
+      const afterPlan = this.deps.tasks.get(taskId);
+      if (!afterPlan || afterPlan.status !== 'running') return;
+    }
     const pending = this.deps.findings.list({ taskId, verificationStatus: 'pending', limit: 1000 });
     if (!settings.autoVerify) {
-      await this.finalizeCompleted(taskId, 'Completed without automatic verification (disabled in settings); findings remain pending review.');
+      await this.finalizeCompleted(taskId, 'Completed without automatic verification (disabled in settings); candidates remain in the internal verification queue and are not reportable.');
       return;
     }
     if (!pending.length) {
-      await this.finalizeCompleted(taskId);
+      const stillRunning = this.deps.tasks.get(taskId);
+      if (!stillRunning || stillRunning.status !== 'running') return;
+      await this.runPostVerificationStages(taskId);
+      const finalTask = this.deps.tasks.get(taskId);
+      if (finalTask && finalTask.status === 'running') await this.finalizeCompleted(taskId);
       return;
     }
     await this.withControl(taskId, async () => {
@@ -1514,15 +1653,55 @@ export class Orchestrator {
       if (!t || t.status !== 'running') return;
       this.deps.tasks.update(taskId, {
         phase: 'verification',
-        progress: Math.max(t.progress, 90),
-        progressNote: `Independent verification: 0/${pending.length} pending finding(s) processed`,
+        progress: Math.max(t.progress, 88),
+        progressNote: `Independent verification: 0/${pending.length} candidate(s) in queue`,
         currentAgent: '',
         runState: { ...t.runState, stage: 'verification', verificationTotal: pending.length },
       });
-      this.addEvent(taskId, { type: 'verification_phase_started', level: 'info', source: 'verifier', message: `Starting independent verification of ${pending.length} pending finding(s)` });
+      this.addEvent(taskId, { type: 'verification_phase_started', level: 'info', source: 'verifier', message: `Starting independent verification of ${pending.length} candidate(s)` });
       this.emitTask(taskId);
     });
     await this.runVerificationLoop(taskId);
+  }
+
+  private async runAutonomousPlannerCycle(taskId: string): Promise<void> {
+    if (!this.deps.planner) return;
+    const settings = this.deps.settings.get();
+    if (settings.autonomousPlanning === false) return;
+    let task = this.deps.tasks.get(taskId);
+    if (!task || task.status !== 'running' || task.stopRequested) return;
+    const plan = this.deps.planner.autoDispatchPlan(task, 2).filter((x) => {
+      // Do not repeat nodes that already have completed/dead status.
+      const cur = this.deps.exploration.get(x.node.id);
+      return cur && (cur.status === 'open' || cur.status === 'in_progress');
+    });
+    if (!plan.length) return;
+    this.addEvent(taskId, { type: 'autonomous_plan_cycle', level: 'info', source: 'planner', message: `Planner selected ${plan.length} high-value frontier item(s) for autonomous investigation`, data: { items: plan.map((x) => ({ nodeId: x.node.id, title: x.node.title, specialist: x.node.specialist, score: x.score, reason: x.reason })) } });
+    this.deps.tasks.addCheckpoint(taskId, 'autonomous_plan', { at: nowIso(), items: plan.map((x) => x.node.id) });
+    this.emitTask(taskId);
+    for (const item of plan) {
+      task = this.deps.tasks.get(taskId);
+      if (!task || task.status !== 'running' || task.stopRequested) return;
+      if (task.turns >= Math.max(1, Math.floor(task.maxTurns * 0.9))) break;
+      if (!item.node.specialist || !SPECIALISTS.some((sp) => sp.id === item.node.specialist)) continue;
+      await this.withControl(taskId, async () => {
+        const t = this.deps.tasks.get(taskId);
+        if (!t || t.status !== 'running') return;
+        this.deps.exploration.update(taskId, item.node.id, { status: 'in_progress', assignedTo: `specialist:${item.node.specialist}`, metadata: { dispatchedAt: nowIso(), plannerScore: item.score, plannerReason: item.reason } });
+        this.deps.tasks.update(taskId, { phase: 'testing', progress: Math.min(85, Math.max(t.progress, 45)), progressNote: `Autonomous planner → ${item.node.specialist}: ${trunc(item.node.title, 120)}`, currentAgent: `planner → ${item.node.specialist}` });
+        this.emitTask(taskId);
+      });
+      const fresh = this.deps.tasks.get(taskId);
+      if (!fresh) return;
+      const result = await this.delegate(fresh, { id: 'autoplanner', role: 'assessment', name: 'planner' }, { specialist: item.node.specialist, assignment: item.assignment, max_turns: Math.min(8, Math.max(3, fresh.maxTurns - fresh.turns)) }, undefined);
+      const finalNode = result.ok ? (result.data?.partial ? 'blocked' : 'done') : 'blocked';
+      this.deps.exploration.update(taskId, item.node.id, { status: finalNode as never, metadata: { completedAt: nowIso(), result: trunc(result.text, 1800), ok: result.ok } });
+      try { this.deps.collab.add(taskId, { fromAgent: 'agent:planner', toAgent: 'lead', kind: 'result', content: trunc(result.text, 1600), refs: { nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok } }); } catch { /* ignore */ }
+      this.addEvent(taskId, { type: 'autonomous_plan_dispatched', level: result.ok ? 'success' : 'warn', source: 'planner', message: `Autonomous planner dispatched ${item.node.specialist} for node ${item.node.id}: ${result.ok ? (result.data?.partial ? 'partial result' : 'completed') : 'failed'}`, data: { nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok, status: finalNode } });
+      this.deps.tasks.addCheckpoint(taskId, 'autonomous_plan_result', { at: nowIso(), nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok, status: finalNode });
+      this.deps.bus.emit('exploration.updated', { taskId, nodeId: item.node.id });
+      if (this.deps.tasks.get(taskId)?.status !== 'running') return;
+    }
   }
 
   private async markFindingInconclusiveBySystem(taskId: string, findingId: string, reason: string): Promise<void> {
@@ -1532,7 +1711,8 @@ export class Orchestrator {
     const verification = { verdict: 'inconclusive', confidence: 'low', reasoning: reason, evidence: {}, verifiedByTaskId: taskId, role: 'system', submittedAt: ts };
     const round = this.deps.findings.nextVerificationRound(findingId, 'initial');
     this.deps.findings.addVerification({ findingId, taskId, round, kind: 'initial', verdict: 'inconclusive', confidence: 'low', reasoning: reason, evidence: {}, trafficIds: [] });
-    this.deps.findings.update(findingId, { verificationStatus: 'inconclusive', confidence: 'low', verification, verifiedAt: ts });
+    this.deps.findings.update(findingId, { verificationStatus: 'inconclusive', confidence: 'low', verification, verifiedAt: ts, lifecycle: 'inconclusive' });
+    this.deps.lifecycleEvents?.add({ findingId, taskId, stage: 'independent_verification', decision: 'inconclusive', details: { reasoning: reason.slice(0, 500), automatic: true }, actor: 'system' });
     this.addEvent(taskId, {
       type: 'verification_result',
       level: 'warn',
@@ -1540,7 +1720,172 @@ export class Orchestrator {
       message: `Verifier could not complete for ${findingId}; marked INCONCLUSIVE: ${trunc(reason, 220)}`,
       data: { findingId, verdict: 'inconclusive', confidence: 'low', reasoning: reason, automatic: true },
     });
-    this.deps.bus.emit('finding.updated', { findingId, taskId, projectId: finding.projectId });
+    this.deps.bus.emit('finding.updated', { findingId, taskId, projectId: finding.projectId, lifecycle: 'inconclusive' });
+    this.deps.bus.emit('candidate.updated', { findingId, taskId, lifecycle: 'inconclusive' });
+  }
+
+  private async runPromotionRetestAndQualityGate(taskId: string, finding: Finding): Promise<void> {
+    let task = this.deps.tasks.get(taskId);
+    if (!task || task.status !== 'running') return;
+    const promo = this.deps.lifecycle.beginPromotionRetest(task, finding);
+    this.addEvent(taskId, { type: 'promotion_retest_started', level: 'info', source: 'retester', message: `Automatic pre-promotion retest started for ${finding.id} (attempt ${promo.attempt})`, data: { findingId: finding.id, promotionRetestId: promo.id, attempt: promo.attempt } });
+    await this.withControl(taskId, async () => {
+      const t = this.deps.tasks.get(taskId);
+      if (!t || t.status !== 'running') return;
+      this.deps.tasks.update(taskId, { phase: 'promotion', progressNote: `Automatic retest before promotion: ${finding.id} (${finding.title.slice(0, 80)})` });
+      this.emitTask(taskId);
+    });
+    const holder: { run: ActiveRun | null } = { run: null };
+    await this.withControl(taskId, async () => {
+      const t = this.deps.tasks.get(taskId);
+      if (!t || t.status !== 'running') return;
+      await this.deps.browser.closeRole(taskId, 'retest', { wipeProfile: true }).catch(() => undefined);
+      holder.run = await this.launchPiRun(taskId, 'retest', { finding, promotionRetest: promo, purpose: 'promotion_retest' });
+    });
+    const run = holder.run;
+    if (!run) {
+      const t = this.deps.tasks.get(taskId);
+      if (t) this.deps.lifecycle.failPromotionRetest(t, finding.id, promo, 'Task was not running; automatic retest was not launched');
+      return;
+    }
+    let info = await run.settle;
+    run.settleInfo = info;
+    let current = this.deps.tasks.get(taskId);
+    if (current && current.status === 'running' && !info.crashed && !info.aborted && !run.limitExceeded && !run.timeoutExceeded) {
+      const latestPromo = this.deps.promotionRetests.get(promo.id);
+      if (latestPromo && latestPromo.status === 'running' && !latestPromo.verdict) {
+        this.addEvent(taskId, { type: 'promotion_retest_reminder', level: 'warn', source: 'system', message: `Automatic retester settled without a verdict for ${finding.id}; requesting one attempt to submit` });
+        await this.promptAgain(run, `You ended without submitting the automatic promotion retest verdict for finding ${finding.id}. Call drift_submit_retest_verdict now with verdict, summary, reasoning, comparison and fresh evidence IDs from this session. If you still need evidence, capture it first.`);
+        run.settleInfo = info;
+      }
+    }
+    await this.cleanupRun(run);
+    await this.deps.browser.closeRole(taskId, 'retest', { wipeProfile: true }).catch(() => undefined);
+    current = this.deps.tasks.get(taskId);
+    if (!current || current.status !== 'running') return;
+    const finalPromo = this.deps.promotionRetests.get(promo.id);
+    if (!finalPromo || !finalPromo.verdict) {
+      const reason = run.limitExceeded || run.timeoutExceeded || (info.crashed ? info.error || 'Automatic retester process ended unexpectedly' : info.error || 'Automatic retester produced no verdict');
+      this.deps.lifecycle.failPromotionRetest(current, finding.id, promo, reason);
+      this.addEvent(taskId, { type: 'promotion_retest_failed', level: 'warn', source: 'system', message: `Automatic retest failed for ${finding.id}; candidate NOT promoted: ${trunc(reason, 200)}`, data: { findingId: finding.id, promotionRetestId: promo.id } });
+      this.emitTask(taskId);
+      return;
+    }
+    if (finalPromo.verdict === 'still_present') {
+      const { gate } = await this.deps.lifecycle.evaluateAndApply(current, finding.id, 'quality_gate');
+      this.addEvent(taskId, { type: gate.eligible ? 'finding_promoted' : 'finding_rejected', level: gate.eligible ? 'success' : 'warn', source: 'quality_gate', message: gate.eligible ? `Candidate ${finding.id} promoted to reportable findings after verification + automatic retest + quality gate (${gate.score}/100).` : `Candidate ${finding.id} rejected by quality gate: ${trunc(gate.reasons.join('; '), 300)}`, data: { findingId: finding.id, gate } });
+      this.deps.tasks.addCheckpoint(taskId, 'quality_gate', { findingId: finding.id, decision: gate.decision, score: gate.score, reasons: gate.reasons });
+      this.deps.knowledge.upsert({ projectId: current.projectId, taskId, category: 'finding', key: `finding:${finding.id}`, title: finding.title, content: `Lifecycle: ${gate.eligible ? 'promoted reportable finding' : 'rejected by quality gate'} (${gate.score}/100). ${finding.description}\nEndpoint: ${finding.method} ${finding.endpoint}\n${gate.eligible ? 'Verified security impact: ' + finding.impact : 'Rejection reasons: ' + gate.reasons.join('; ')}`, tags: ['finding', finding.category, gate.eligible ? 'promoted' : 'rejected'], confidence: gate.eligible ? 'high' : 'medium', source: 'quality_gate' });
+      this.emitTask(taskId);
+    } else {
+      this.addEvent(taskId, { type: 'finding_not_promoted', level: 'info', source: 'retester', message: `Candidate ${finding.id} not promoted: automatic retest verdict ${finalPromo.verdict.toUpperCase()}`, data: { findingId: finding.id, verdict: finalPromo.verdict, promotionRetestId: promo.id } });
+      this.emitTask(taskId);
+    }
+  }
+
+  private async runPostVerificationStages(taskId: string): Promise<void> {
+    let task = this.deps.tasks.get(taskId);
+    if (!task || task.kind === 'retest' || task.status !== 'running') return;
+    // ---- Chain analysis stage ----
+    const chainProposals = this.deps.chainEngine.propose(task);
+    let proposedChains = this.deps.chains.list({ taskId, status: 'proposed', limit: 5 });
+    if (proposedChains.length) {
+      await this.withControl(taskId, async () => {
+        const t = this.deps.tasks.get(taskId);
+        if (!t || t.status !== 'running') return;
+        this.deps.tasks.update(taskId, { phase: 'chain_analysis', progress: Math.max(t.progress, 95), progressNote: `Chain analysis: ${proposedChains.length} proposed chain(s)`, currentAgent: 'chain_analyst' });
+        this.emitTask(taskId);
+      });
+      this.addEvent(taskId, { type: 'chain_phase_started', level: 'info', source: 'chain_analyst', message: `Chain analysis phase: ${proposedChains.length} proposed chain(s) from promoted findings`, data: { chains: proposedChains.map((c) => ({ id: c.id, title: c.title, components: c.componentFindingIds })) } });
+      for (const chain of proposedChains.slice(0, 5)) {
+        task = this.deps.tasks.get(taskId);
+        if (!task || task.status !== 'running') return;
+        const comp = this.deps.findings.get(chain.componentFindingIds[0] ?? '');
+        const holder: { run: ActiveRun | null } = { run: null };
+        await this.withControl(taskId, async () => {
+          const t = this.deps.tasks.get(taskId);
+          if (!t || t.status !== 'running') return;
+          this.deps.chains.update(chain.id, { status: 'testing' });
+          holder.run = await this.launchPiRun(taskId, 'chain_analyst', { finding: comp, chain, purpose: `chain:${chain.id}`, promptRoleId: 'chain_analyst' });
+        });
+        const run = holder.run;
+        if (!run) break;
+        let info = await run.settle;
+        run.settleInfo = info;
+        const cur = this.deps.tasks.get(taskId);
+        const afterRun = this.deps.chains.get(chain.id);
+        if (cur && cur.status === 'running' && afterRun && afterRun.status === 'testing' && !info.crashed && !info.aborted && !run.limitExceeded && !run.timeoutExceeded) {
+          this.addEvent(taskId, { type: 'chain_analyst_reminder', level: 'warn', source: 'system', message: `Chain analyst settled without verdict for ${chain.id}; requesting one attempt to submit` });
+          await this.promptAgain(run, `You ended without submitting a chain verdict for ${chain.id}. Call drift_submit_chain now with verdict, reasoning, combined impact and fresh evidence IDs from this session, or reject/inconclusive honestly.`);
+          run.settleInfo = info;
+        }
+        await this.cleanupRun(run);
+        await this.deps.browser.closeRole(taskId, 'chain_analyst', { wipeProfile: true }).catch(() => undefined);
+        const current = this.deps.tasks.get(taskId);
+        if (!current || current.status !== 'running') return;
+        const finalChain = this.deps.chains.get(chain.id);
+        if (finalChain && (finalChain.status === 'proposed' || finalChain.status === 'testing')) {
+          const reason = run.limitExceeded || run.timeoutExceeded || (info.crashed ? info.error || 'Chain analyst process ended unexpectedly' : info.error || 'Chain analyst produced no verdict after a reminder');
+          this.deps.chains.update(chain.id, { status: 'inconclusive', reasoning: `Chain analysis did not complete: ${reason}`.slice(0, 1000), limitations: 'No independent complete sequence evidence captured; chain not verified.' });
+          this.addEvent(taskId, { type: 'chain_result', level: 'warn', source: 'chain_analyst', message: `Chain ${chain.id} INCONCLUSIVE: ${trunc(reason, 200)}`, data: { chainId: chain.id, verdict: 'inconclusive' } });
+        }
+        this.emitTask(taskId);
+      }
+    }
+    // ---- Impact & escalation stage ----
+    const impactProposals = this.deps.impactEngine.propose(task);
+    const proposedImpacts = this.deps.impact.list({ taskId, status: 'proposed', limit: 20 });
+    if (proposedImpacts.length) {
+      await this.withControl(taskId, async () => {
+        const t = this.deps.tasks.get(taskId);
+        if (!t || t.status !== 'running') return;
+        this.deps.tasks.update(taskId, { phase: 'impact_assessment', progress: Math.max(t.progress, 97), progressNote: `Impact & escalation assessment: ${proposedImpacts.length} hypothesis(es)`, currentAgent: 'impact_escalation' });
+        this.emitTask(taskId);
+      });
+      this.addEvent(taskId, { type: 'impact_phase_started', level: 'info', source: 'impact_escalation', message: `Impact & escalation phase: ${proposedImpacts.length} assessment(s) for verified findings`, data: { proposed: proposedImpacts.map((x) => ({ id: x.id, findingId: x.findingId, type: x.escalationType })) } });
+      for (const item of proposedImpacts.slice(0, 20)) {
+        task = this.deps.tasks.get(taskId);
+        if (!task || task.status !== 'running') return;
+        const finding = this.deps.findings.get(item.findingId);
+        if (!finding) continue;
+        const holder: { run: ActiveRun | null } = { run: null };
+        await this.withControl(taskId, async () => {
+          const t = this.deps.tasks.get(taskId);
+          if (!t || t.status !== 'running') return;
+          this.deps.impact.update(item.id, { status: 'testing' });
+          holder.run = await this.launchPiRun(taskId, 'impact_escalation', { finding, impact: item, purpose: `impact:${item.id}`, promptRoleId: 'impact_escalation', stageMaxTurns: 8 });
+        });
+        const run = holder.run;
+        if (!run) break;
+        let info = await run.settle;
+        run.settleInfo = info;
+        const cur = this.deps.tasks.get(taskId);
+        const afterRun = this.deps.impact.get(item.id);
+        if (cur && cur.status === 'running' && afterRun && afterRun.status === 'testing' && !info.crashed && !info.aborted && !run.limitExceeded && !run.timeoutExceeded) {
+          this.addEvent(taskId, { type: 'impact_analyst_reminder', level: 'warn', source: 'system', message: `Impact analyst settled without verdict for ${item.id}; requesting one attempt to submit` });
+          await this.promptAgain(run, `You ended without submitting an impact decision for ${item.id}. Call drift_submit_impact now with status, reasoning, tested path, demonstrated impact/limitations and fresh evidence IDs if demonstrated.`);
+          run.settleInfo = info;
+        }
+        await this.cleanupRun(run);
+        await this.deps.browser.closeRole(taskId, 'impact_escalation', { wipeProfile: true }).catch(() => undefined);
+        const current = this.deps.tasks.get(taskId);
+        if (!current || current.status !== 'running') return;
+        const finalImpact = this.deps.impact.get(item.id);
+        if (finalImpact && (finalImpact.status === 'proposed' || finalImpact.status === 'testing')) {
+          const reason = run.limitExceeded || run.timeoutExceeded || (info.crashed ? info.error || 'Impact escalation process ended unexpectedly' : info.error || 'Impact specialist produced no decision after a reminder');
+          this.deps.impact.update(item.id, { status: 'inconclusive', reasoning: `Impact evaluation did not complete: ${reason}`.slice(0, 1000), limitations: 'No additional impact demonstrated; original verified impact remains.' });
+          this.addEvent(taskId, { type: 'impact_result', level: 'warn', source: 'impact_escalation', message: `Impact assessment ${item.id} INCONCLUSIVE: ${trunc(reason, 200)}`, data: { assessmentId: item.id, findingId: item.findingId, status: 'inconclusive' } });
+        }
+        this.emitTask(taskId);
+      }
+    }
+    await this.withControl(taskId, async () => {
+      const t = this.deps.tasks.get(taskId);
+      if (!t || t.status !== 'running') return;
+      this.deps.tasks.update(taskId, { phase: 'reporting', progress: Math.max(t.progress, 99), progressNote: 'Final evidence review and report generation', currentAgent: 'reporter' });
+      this.addEvent(taskId, { type: 'post_verification_stages_completed', level: 'info', source: 'system', message: 'Independent verification, automatic retesting, quality gate, chain analysis and impact assessment stages completed', data: { promoted: this.deps.findings.list({ taskId, lifecycle: 'promoted', limit: 1000 }).length, chainsVerified: this.deps.chains.list({ taskId, status: 'verified', limit: 1000 }).length, impactsDemonstrated: this.deps.impact.list({ taskId, status: 'demonstrated', limit: 1000 }).length } });
+      this.emitTask(taskId);
+    });
   }
 
   private async runVerificationLoop(taskId: string): Promise<void> {
@@ -1552,6 +1897,18 @@ export class Orchestrator {
         const all = this.deps.findings.list({ taskId, limit: 1000 });
         if (!pending.length) break;
         const finding = pending[0];
+        // Pre-screen exact duplicates of already promoted findings: never spend verifier/retest budget on known duplicates.
+        if (finding.duplicateOf) {
+          const original = this.deps.findings.get(finding.duplicateOf);
+          const sameTaskDuplicate = Boolean(original && original.taskId === finding.taskId);
+          if (original && original.lifecycle === 'promoted' && sameTaskDuplicate) {
+            this.deps.findings.update(finding.id, { lifecycle: 'rejected', verificationStatus: 'falsified', policyEligible: false, policyReason: `Duplicate of promoted finding ${original.id}`, qualityGate: { decision: 'reject', eligible: false, score: 0, checks: [], reasons: [`Exact duplicate of promoted finding ${original.id}`], cwe: finding.cwe ?? '', suggestedCvss: null, suggestedVector: '', evaluatedAt: nowIso(), evaluator: 'duplicate_prescreen' } });
+            this.deps.lifecycleEvents.add({ findingId: finding.id, taskId, stage: 'duplicate_prescreen', decision: 'duplicate', details: { originalFindingId: original.id }, actor: 'system' });
+            this.addEvent(taskId, { type: 'candidate_duplicate_excluded', level: 'info', source: 'system', message: `Candidate ${finding.id} excluded as duplicate of promoted finding ${original.id}`, data: { findingId: finding.id, duplicateOf: original.id } });
+            this.deps.bus.emit('candidate.updated', { findingId: finding.id, taskId, lifecycle: 'rejected' });
+            continue;
+          }
+        }
         this.addEvent(taskId, {
           type: 'verification_started',
           level: 'info',
@@ -1587,21 +1944,31 @@ export class Orchestrator {
         if (fresh && fresh.verificationStatus === 'pending') {
           const reason = run.limitExceeded || run.timeoutExceeded || (info.crashed ? info.error || 'Verifier process ended unexpectedly' : info.error || `Verifier settled without submitting a verdict for ${finding.id} after a reminder.`) || 'Verifier produced no verdict';
           await this.markFindingInconclusiveBySystem(taskId, finding.id, `${reason} Marked inconclusive automatically; manual review is recommended.`);
+          fresh = this.deps.findings.get(finding.id);
+        }
+        // Automatic pre-promotion retest and quality gate for confirmed candidates.
+        if (fresh && fresh.verificationStatus === 'confirmed') {
+          await this.runPromotionRetestAndQualityGate(taskId, fresh);
+          const still = this.deps.tasks.get(taskId);
+          if (!still || still.status !== 'running') return;
         }
         const stillPending = this.deps.findings.list({ taskId, verificationStatus: 'pending', limit: 1000 });
         const resolved = all.length - stillPending.length;
         const latest = this.deps.tasks.get(taskId);
         if (latest && latest.status === 'running') {
+          const promotedCount = this.deps.findings.list({ taskId, lifecycle: 'promoted', limit: 1000 }).length;
           this.deps.tasks.update(taskId, {
-            progress: Math.min(98, 90 + Math.round((resolved / Math.max(all.length, 1)) * 8)),
-            progressNote: `Independent verification: ${resolved}/${all.length} finding(s) processed`,
+            progress: Math.min(98, 88 + Math.round((resolved / Math.max(all.length, 1)) * 10)),
+            progressNote: `Verification & promotion pipeline: ${resolved}/${all.length} candidate(s) processed; ${promotedCount} promoted`,
           });
           this.emitTask(taskId);
         }
       }
       const finalTask = this.deps.tasks.get(taskId);
       if (finalTask && finalTask.status === 'running') {
-        await this.finalizeCompleted(taskId);
+        await this.runPostVerificationStages(taskId);
+        const after = this.deps.tasks.get(taskId);
+        if (after && after.status === 'running') await this.finalizeCompleted(taskId);
       }
     } catch (err) {
       const t = this.deps.tasks.get(taskId);
@@ -1772,13 +2139,13 @@ export class Orchestrator {
     await this.withControl(taskId, async () => {
       const task = this.deps.tasks.get(taskId);
       if (!task || task.status !== 'running') return;
-      const counts = this.deps.findings.counts();
       const taskFindings = this.deps.findings.list({ taskId, limit: 1000 });
+      const promoted = taskFindings.filter((f) => f.lifecycle === 'promoted');
+      const candidates = taskFindings.filter((f) => f.lifecycle !== 'promoted');
       const byV: Record<string, number> = {};
-      for (const f of taskFindings) byV[f.verificationStatus] = (byV[f.verificationStatus] ?? 0) + 1;
-      void counts;
+      for (const f of promoted) byV[f.verificationStatus] = (byV[f.verificationStatus] ?? 0) + 1;
       const ts = nowIso();
-      const summary = `${taskFindings.length} finding(s): ${byV.confirmed ?? 0} confirmed, ${byV.potential ?? 0} potential, ${byV.inconclusive ?? 0} inconclusive, ${byV.falsified ?? 0} falsified, ${byV.pending ?? 0} pending`;
+      const summary = `${promoted.length} finding(s): ${byV.confirmed ?? 0} confirmed${candidates.length ? `; ${candidates.length} internal candidate(s) not promoted` : ''}`;
       const fresh = this.deps.tasks.update(taskId, {
         status: 'completed',
         phase: 'complete',

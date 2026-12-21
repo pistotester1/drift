@@ -27,6 +27,20 @@ import { RunRepo } from './repositories/runs.js';
 import { CoverageRepo } from './repositories/coverage.js';
 import { ToolExecutionRepo } from './repositories/tool-executions.js';
 import { AdapterService } from './tools/adapters/service.js';
+import { PromptRepo } from './repositories/prompts.js';
+import { ExplorationRepo } from './repositories/exploration.js';
+import { CollabRepo } from './repositories/collab.js';
+import { PromotionRetestRepo, LifecycleEventRepo } from './repositories/promotion.js';
+import { ChainRepo } from './repositories/chains.js';
+import { ImpactRepo } from './repositories/impact.js';
+import { ConversationRepo } from './repositories/conversations.js';
+import { PolicyRepo } from './repositories/policies.js';
+import { LifecycleService } from './services/lifecycle.js';
+import { PlannerService } from './services/planner.js';
+import { ChainEngine } from './services/chains.js';
+import { ImpactEngine } from './services/impact.js';
+import { PolicyDiscoveryService } from './services/policy.js';
+import { ChatService } from './services/chat.js';
 
 export interface Platform {
   config: ServerConfig;
@@ -57,6 +71,21 @@ export interface Platform {
   toolExecutions: ToolExecutionRepo;
   evidence: EvidenceService;
   adapters: AdapterService;
+  prompts: PromptRepo;
+  exploration: ExplorationRepo;
+  collab: CollabRepo;
+  promotionRetests: PromotionRetestRepo;
+  lifecycleEvents: LifecycleEventRepo;
+  chains: ChainRepo;
+  impact: ImpactRepo;
+  conversations: ConversationRepo;
+  policies: PolicyRepo;
+  lifecycle: LifecycleService;
+  planner: PlannerService;
+  chainEngine: ChainEngine;
+  impactEngine: ImpactEngine;
+  policyDiscovery: PolicyDiscoveryService;
+  chat: ChatService;
   apiToken: string;
   secretBox: SecretBox;
   close(): Promise<void>;
@@ -101,10 +130,24 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const coverage = new CoverageRepo(db);
   const toolExecutions = new ToolExecutionRepo(db);
   const evidence = new EvidenceService(db, masterKeyHex, tasks, traffic, findings, audit, bus, paths.evidenceDir);
+  const prompts = new PromptRepo(db);
+  const exploration = new ExplorationRepo(db);
+  const collab = new CollabRepo(db);
+  const promotionRetests = new PromotionRetestRepo(db);
+  const lifecycleEvents = new LifecycleEventRepo(db);
+  const chains = new ChainRepo(db);
+  const impact = new ImpactRepo(db);
+  const conversations = new ConversationRepo(db);
+  const policies = new PolicyRepo(db);
+  const lifecycle = new LifecycleService({ findings, promotionRetests, lifecycleEvents, policies, tasks, traffic, audit, bus });
+  const planner = new PlannerService({ exploration, coverage, assets, findings, knowledge, collab });
+  const chainEngine = new ChainEngine({ chains, findings });
+  const impactEngine = new ImpactEngine({ impact, findings });
+  const policyDiscovery = new PolicyDiscoveryService(policies);
   const providers = new ProviderService(db, masterKeyHex, bus, settings, tasks, audit);
   providers.seedDefaults();
   const browser = new BrowserManager(paths.browserProfilesDir, tasks, paths.evidenceDir, () => settings.get().browserEnabled, traffic, governor);
-  const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus, assets, knowledge, plans, governor, coverage });
+  const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus, assets, knowledge, plans, governor, coverage, exploration, collab, chains, impact, promotionRetests, lifecycleEvents, policies, lifecycle, planner, chainEngine, impactEngine, promptRepo: prompts });
   const adapters = new AdapterService({ paths, tasks, traffic, assets, toolExecutions, coverage, governor, bus, scopeFor: (task) => gateway.scopeForTask(task) });
   gateway.setAdapter((task, context, args, signal) => adapters.run(task, context, args, signal));
   const reports = new ReportService({ paths, reports: reportsRepo, projects, tasks, findings, bus, audit });
@@ -138,9 +181,22 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
     coverage,
     governor,
     runs,
+    prompts,
+    exploration,
+    collab,
+    chains,
+    impact,
+    promotionRetests,
+    lifecycleEvents,
+    policies,
+    lifecycle,
+    planner,
+    chainEngine,
+    impactEngine,
     clearHttpState: (taskId) => gateway.clearTaskCookies(taskId),
   });
   gateway.setDelegate((task, session, args, signal) => orchestrator.delegate(task, session, args, signal));
+  const chat = new ChatService({ conversations, policyRepo: policies, policyDiscovery, projects, tasks, orchestrator, findings, chains, chainEngine, exploration, planner, audit, bus, settings });
   notifications.attach();
 
   const platform: Platform = {
@@ -172,6 +228,21 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
     toolExecutions,
     evidence,
     adapters,
+    prompts,
+    exploration,
+    collab,
+    promotionRetests,
+    lifecycleEvents,
+    chains,
+    impact,
+    conversations,
+    policies,
+    lifecycle,
+    planner,
+    chainEngine,
+    impactEngine,
+    policyDiscovery,
+    chat,
     apiToken,
     secretBox,
     async close() {

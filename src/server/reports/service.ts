@@ -639,7 +639,7 @@ export class ReportService {
       if (t.projectId !== project.id) throw new Error('Task does not belong to the selected project');
       task = t;
     }
-    const findingsBase = task ? this.deps.findings.list({ taskId: task.id, limit: 1000 }) : this.deps.findings.list({ projectId: project.id, limit: 1000 });
+    const findingsBase = (task ? this.deps.findings.list({ taskId: task.id, limit: 1000 }) : this.deps.findings.list({ projectId: project.id, limit: 1000 })).filter((f) => f.lifecycle === 'promoted');
     const findings: Finding[] = [];
     for (const f of findingsBase) {
       const full = this.deps.findings.get(f.id);

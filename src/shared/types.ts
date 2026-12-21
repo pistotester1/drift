@@ -3,7 +3,7 @@
  * No Node-only imports here: this file is bundled into the browser app.
  */
 
-export const VERSION = '3.0.0';
+export const VERSION = '4.0.0';
 
 export const TASK_STATUSES = [
   'queued',
@@ -33,6 +33,10 @@ export const TASK_PHASES = [
   'testing',
   'verification',
   'retesting',
+  'promotion',
+  'chain_analysis',
+  'impact_assessment',
+  'review',
   'reporting',
   'complete',
 ] as const;
@@ -116,8 +120,14 @@ export type ApiType = (typeof API_TYPES)[number];
 export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
-export const AGENT_ROLES = ['assessment', 'verifier', 'retest'] as const;
+export const AGENT_ROLES = ['assessment', 'verifier', 'retest', 'planner', 'validator', 'chain_analyst', 'impact_escalation', 'reporter'] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
+
+export const AUTONOMY_MODES = ['guided', 'autonomous'] as const;
+export type AutonomyMode = (typeof AUTONOMY_MODES)[number];
+
+export const FINDING_LIFECYCLES = ['candidate', 'verified', 'retest_pending', 'retested', 'promoted', 'rejected', 'potential', 'inconclusive', 'falsified'] as const;
+export type FindingLifecycle = (typeof FINDING_LIFECYCLES)[number];
 
 export const SCOPE_TYPES = ['domain', 'url', 'ip', 'cidr'] as const;
 export type ScopeType = (typeof SCOPE_TYPES)[number];
@@ -237,6 +247,8 @@ export interface AppSettings {
   stopGraceSeconds: number;
   browserEnabled: boolean;
   defaultAllowStateChanges: boolean;
+  autonomousPlanning?: boolean;
+  defaultAutonomy?: AutonomyMode;
   limits: ResourceLimits;
 }
 
@@ -283,9 +295,13 @@ export interface Task {
   error: string;
   pauseReason: string;
   stopRequested: boolean;
+  autonomy?: AutonomyMode;
+  policyId?: string | null;
+  conversationId?: string | null;
   runState: Record<string, unknown>;
   findingsCount?: number;
   confirmedCount?: number;
+  candidatesCount?: number;
   pendingApprovals?: number;
   createdAt: string;
   startedAt: string | null;
@@ -398,6 +414,13 @@ export interface Finding {
   verification: Record<string, unknown> | null;
   fingerprint: string;
   duplicateOf: string | null;
+  lifecycle?: FindingLifecycle;
+  cwe?: string;
+  policyEligible?: boolean;
+  policyReason?: string;
+  qualityGate?: QualityGateResult | null;
+  promotedAt?: string | null;
+  chainIds?: string[];
   duplicateCandidates?: { id: string; title: string; verificationStatus: string; severity: string; endpoint: string }[];
   verifications?: FindingVerification[];
   retests?: Retest[];
@@ -539,7 +562,7 @@ export interface WebhookPublic {
   updatedAt: string;
 }
 
-export type RunKind = 'assessment' | 'specialist' | 'verifier' | 'retest';
+export type RunKind = 'assessment' | 'specialist' | 'verifier' | 'retest' | 'planner' | 'validator' | 'chain_analyst' | 'impact_escalation' | 'reporter';
 export type RunStatus = 'running' | 'completed' | 'failed' | 'aborted' | 'limited';
 
 export interface TaskRun {
@@ -575,6 +598,12 @@ export interface CoverageEntry {
   method: string;
   vulnClass: string;
   identity: string;
+  asset?: string;
+  parameter?: string;
+  authState?: string;
+  role?: string;
+  methodology?: string;
+  verificationState?: string;
   status: CoverageStatus;
   result: string;
   notes: string;
@@ -587,6 +616,8 @@ export interface CoverageSummary {
   total: number;
   byStatus: Record<string, number>;
   byClass: Record<string, number>;
+  byIdentity?: Record<string, number>;
+  byMethodology?: Record<string, number>;
   byEndpoint: Array<{ endpoint: string; method: string; classes: string[]; statuses: string[] }>;
   gaps: Array<{ endpoint: string; method: string; missingClasses: string[] }>;
 }
@@ -676,4 +707,215 @@ export interface CreateTaskInput {
   timeoutSeconds?: number;
   start?: boolean;
   restartOf?: string;
+  autonomy?: AutonomyMode;
+  policyId?: string | null;
+  conversationId?: string | null;
+}
+
+
+// ============================================================================
+// DRIFT v4 — security intelligence, lifecycle, chains, impact, chat & policy
+// ============================================================================
+
+export interface QualityGateCheck { id: string; label: string; passed: boolean; detail: string; blocking: boolean }
+export interface QualityGateResult {
+  decision: 'promote' | 'reject' | 'hold';
+  eligible: boolean;
+  score: number;
+  checks: QualityGateCheck[];
+  reasons: string[];
+  cwe: string;
+  suggestedCvss: number | null;
+  suggestedVector: string;
+  evaluatedAt: string;
+  evaluator: string;
+  policyVersion?: string;
+}
+
+export interface PromptVersion {
+  id: string;
+  taskId: string | null;
+  runId: string | null;
+  agentRole: string;
+  version: string;
+  hash: string;
+  systemPrompt: string;
+  userPrompt: string;
+  context: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ExplorationNode {
+  id: string;
+  taskId: string;
+  kind: string;
+  title: string;
+  description: string;
+  status: 'open' | 'in_progress' | 'done' | 'blocked' | 'dead' | 'superseded';
+  priority: number;
+  parentId: string | null;
+  target: string;
+  vulnClass: string;
+  specialist: string;
+  skillNames: string[];
+  expectedEvidence: string;
+  metadata: Record<string, unknown>;
+  createdBy: string;
+  assignedTo: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExplorationEdge {
+  id: string;
+  taskId: string;
+  fromNodeId: string;
+  toNodeId: string;
+  relation: string;
+  createdAt: string;
+}
+
+export interface CollabMessage {
+  id: string;
+  taskId: string;
+  fromAgent: string;
+  toAgent: string;
+  kind: string;
+  content: string;
+  refs: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface PromotionRetest {
+  id: string;
+  findingId: string;
+  taskId: string;
+  attempt: number;
+  status: 'running' | 'completed' | 'failed' | 'canceled' | 'timeout';
+  verdict: RetestVerdict | null;
+  summary: string;
+  reasoning: string;
+  evidence: Record<string, unknown>;
+  comparison: Record<string, unknown> | null;
+  sessionId: string | null;
+  error: string;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface Chain {
+  id: string;
+  taskId: string;
+  projectId: string;
+  title: string;
+  description: string;
+  hypothesis: string;
+  status: 'proposed' | 'testing' | 'verified' | 'rejected' | 'inconclusive';
+  severity: Severity;
+  confidence: Confidence;
+  combinedImpact: string;
+  prerequisites: string[];
+  sequence: Array<Record<string, unknown>>;
+  testSteps?: Array<{ method?: string; url: string; note?: string }>;
+  componentFindingIds: string[];
+  evidence: Record<string, unknown>;
+  verificationSessionId: string | null;
+  reasoning: string;
+  limitations: string;
+  createdAt: string;
+  updatedAt: string;
+  verifiedAt: string | null;
+}
+
+export interface ChainComponent {
+  chainId: string;
+  findingId: string;
+  roleInChain: string;
+  sequenceOrder: number;
+}
+
+export interface ImpactAssessment {
+  id: string;
+  taskId: string;
+  projectId: string;
+  findingId: string;
+  chainId: string | null;
+  escalationType: string;
+  hypothesis: string;
+  suggestedSteps: string[];
+  status: 'proposed' | 'testing' | 'demonstrated' | 'not_demonstrated' | 'inconclusive' | 'blocked';
+  testedPath: Record<string, unknown> | null;
+  demonstratedImpact: string;
+  additionalSeverity: Severity | null;
+  reasoning: string;
+  limitations: string;
+  evidence: Record<string, unknown>;
+  verificationSessionId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PolicyRules {
+  includedAssets: string[];
+  excludedAssets: string[];
+  wildcards: string[];
+  ports: string[];
+  paths: string[];
+  allowedCategories: string[];
+  excludedCategories: string[];
+  restrictions: string[];
+  rateLimits: string;
+  authRequirements: string;
+  reportingRequirements: string;
+  safeHarbor: boolean;
+  notes: string;
+}
+
+export interface PolicyRecord {
+  id: string;
+  projectId: string | null;
+  target: string;
+  sourceType: 'manual' | 'security_txt' | 'program_page' | 'url' | 'unknown';
+  sourceUrl: string;
+  sourceTitle: string;
+  retrievedAt: string;
+  version: string;
+  rawText: string;
+  rules: PolicyRules;
+  status: 'verified' | 'unverified' | 'partial';
+  hash: string;
+  citations: Array<{ url: string; title?: string; retrievedAt: string; excerpt?: string }>;
+  createdAt: string;
+}
+
+export interface Conversation {
+  id: string;
+  projectId: string | null;
+  title: string;
+  taskId: string | null;
+  policyId: string | null;
+  status: string;
+  context: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+  lastMessageAt: string | null;
+  messageCount?: number;
+}
+
+export interface ConversationMessage {
+  id: string;
+  conversationId: string;
+  role: 'user' | 'assistant' | 'system' | 'tool';
+  content: string;
+  data: Record<string, unknown> | null;
+  taskId: string | null;
+  createdAt: string;
+}
+
+export interface CandidateQueueSummary {
+  total: number;
+  byLifecycle: Record<string, number>;
+  byStage: Record<string, number>;
+  floors: { verification: number; promotionRetest: number; qualityGate: number; rejected: number };
+  items: Finding[];
 }

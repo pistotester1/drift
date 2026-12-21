@@ -1,4 +1,5 @@
-import type { AppSettings, ResourceLimits } from '../../shared/types.js';
+import type { AgentModelConfig, AppSettings, ResourceLimits } from '../../shared/types.js';
+import { AGENT_ROLES } from '../../shared/types.js';
 import { Database } from '../db.js';
 import { nowIso } from '../crypto.js';
 
@@ -17,13 +18,13 @@ export function defaultLimits(): ResourceLimits {
   };
 }
 
+export function defaultAgentRoles(): Record<string, AgentModelConfig> {
+  return Object.fromEntries(AGENT_ROLES.map((role) => [role, { providerId: '', model: '', thinking: role === 'planner' || role === 'chain_analyst' || role === 'impact_escalation' || role === 'verifier' || role === 'validator' ? 'high' : 'medium' }])) as Record<string, AgentModelConfig>;
+}
+
 export function defaultSettings(): AppSettings {
   return {
-    agentRoles: {
-      assessment: { providerId: '', model: '', thinking: 'medium' },
-      verifier: { providerId: '', model: '', thinking: 'medium' },
-      retest: { providerId: '', model: '', thinking: 'medium' },
-    },
+    agentRoles: defaultAgentRoles() as AppSettings['agentRoles'],
     defaultMaxTurns: 50,
     defaultTimeoutSeconds: 3600,
     defaultProfile: 'full',
@@ -34,6 +35,8 @@ export function defaultSettings(): AppSettings {
     stopGraceSeconds: 30,
     browserEnabled: true,
     defaultAllowStateChanges: false,
+    autonomousPlanning: true,
+    defaultAutonomy: 'guided',
     limits: defaultLimits(),
   };
 }
@@ -50,11 +53,7 @@ export class SettingsRepo {
       return {
         ...defaults,
         ...stored,
-        agentRoles: {
-          assessment: { ...defaults.agentRoles.assessment, ...(stored.agentRoles?.assessment ?? {}) },
-          verifier: { ...defaults.agentRoles.verifier, ...(stored.agentRoles?.verifier ?? {}) },
-          retest: { ...defaults.agentRoles.retest, ...(stored.agentRoles?.retest ?? {}) },
-        },
+        agentRoles: Object.fromEntries(AGENT_ROLES.map((role) => [role, { ...defaults.agentRoles[role], ...((stored.agentRoles as Record<string, AgentModelConfig> | undefined)?.[role] ?? {}) }])) as AppSettings['agentRoles'],
         limits: { ...defaults.limits, ...(stored.limits ?? {}) },
       };
     } catch {
@@ -67,11 +66,7 @@ export class SettingsRepo {
     const merged: AppSettings = {
       ...current,
       ...patch,
-      agentRoles: {
-        assessment: { ...current.agentRoles.assessment, ...(patch.agentRoles?.assessment ?? {}) },
-        verifier: { ...current.agentRoles.verifier, ...(patch.agentRoles?.verifier ?? {}) },
-        retest: { ...current.agentRoles.retest, ...(patch.agentRoles?.retest ?? {}) },
-      },
+      agentRoles: Object.fromEntries(AGENT_ROLES.map((role) => [role, { ...current.agentRoles[role], ...((patch.agentRoles as Record<string, AgentModelConfig> | undefined)?.[role] ?? {}) }])) as AppSettings['agentRoles'],
       limits: { ...current.limits, ...(patch.limits ?? {}) },
     };
     this.db.run(

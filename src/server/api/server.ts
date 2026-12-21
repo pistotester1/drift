@@ -4,16 +4,24 @@ import path from 'node:path';
 import { createHmac } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Platform } from '../platform.js';
-import { VERSION, TASK_PROFILES, SEVERITIES, VERIFICATION_STATUSES, FINDING_STATUSES, CONFIDENCES, THINKING_LEVELS, PROVIDER_KINDS, API_TYPES, RETEST_VERDICTS } from '../../shared/types.js';
-import type { CreateTaskInput, Finding, ProviderKind, ApiType, ThinkingLevel, TaskProfile, Severity, VerificationStatus, FindingStatus, Confidence } from '../../shared/types.js';
+import { VERSION, TASK_PROFILES, SEVERITIES, VERIFICATION_STATUSES, FINDING_STATUSES, CONFIDENCES, THINKING_LEVELS, PROVIDER_KINDS, API_TYPES, RETEST_VERDICTS, AGENT_ROLES, AUTONOMY_MODES } from '../../shared/types.js';
+import type { CreateTaskInput, Finding, ProviderKind, ApiType, ThinkingLevel, TaskProfile, Severity, VerificationStatus, FindingStatus, Confidence, PolicyRecord } from '../../shared/types.js';
 import { HttpError } from '../repositories/approvals.js';
 import { normalizeScopeEntry } from '../repositories/projects.js';
-import { webDistDir } from '../config.js';
+import { webDistDir, packageRoot } from '../config.js';
 import { constantTimeEqual, nowIso, redactText, sha256, maskKeyHint } from '../crypto.js';
 import { formatTrafficEvidence } from '../repositories/findings.js';
 import { detectExternalTools, listSkills, SPECIALISTS, TOOL_CATALOG } from '../catalog.js';
 import { WEBHOOK_EVENTS } from '../repositories/webhooks.js';
 import { NotificationService } from '../services/notifications.js';
+import { rolePromptMeta, getAgentPromptRole } from '../agent/prompting/composer.js';
+import { policySummary as policySummaryString } from '../services/policy.js';
+import { AGENT_PROMPT_ROLES } from '../agent/prompting/roles.js';
+
+
+function enrichFinding(f: Finding & Record<string, any>): Finding {
+  return { ...f, lifecycle: f.lifecycle ?? (f.verificationStatus === 'pending' ? 'candidate' : f.verificationStatus === 'confirmed' ? 'verified' : f.verificationStatus), cwe: f.cwe ?? '', policyEligible: f.policyEligible !== false, chainIds: f.chainIds ?? [] };
+}
 
 const COOKIE_NAME = 'drift_session';
 
@@ -199,7 +207,7 @@ export async function startServer(platform: Platform, opts: StartServerOptions):
 }
 
 function createRequestHandler(platform: Platform, opts: StartServerOptions): (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> {
-  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, toolExecutions, evidence, adapters } = platform;
+  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, toolExecutions, evidence, adapters, prompts, exploration, collab, chains, impact, conversations, policies, lifecycle, planner, chainEngine, impactEngine, policyDiscovery, chat, promotionRetests, lifecycleEvents } = platform;
   const webDist = webDistDir();
   const sessionExpected = sessionCookieValue(platform.apiToken);
 
@@ -486,11 +494,22 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           tools: TOOL_CATALOG,
           skills: listSkills().map((sk) => ({ name: sk.name, title: sk.title, description: sk.description, tags: sk.tags, roles: sk.roles, bytes: sk.bytes })),
           specialists: SPECIALISTS,
-          roles: ['assessment', 'specialist', 'verifier', 'retest'],
+          roles: ['assessment', 'specialist', 'verifier', 'retest', 'planner', 'validator', 'chain_analyst', 'impact_escalation', 'reporter'],
+          promptRoles: rolePromptMeta(),
+          promptCoreVersion: 'core-2026.12-v4.1',
+          autonomyModes: AUTONOMY_MODES,
           externalTools: detectExternalTools(Boolean(url.searchParams.get('refresh'))),
           webhookEvents: WEBHOOK_EVENTS,
           reportFormats: ['markdown', 'html', 'json', 'sarif'],
         });
+        return;
+      }
+      if (pathname === '/api/benchmark' && method === 'GET') {
+        const dir = path.join(packageRoot(), 'docs');
+        const pick = (name: string) => { try { return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { return null; } };
+        const v4 = pick('BENCHMARK_V4.json');
+        const v3 = pick('BENCHMARK_V3.json');
+        sendJson(res, 200, { latest: v4 ? { file: 'docs/BENCHMARK_V4.json', data: v4 } : v3 ? { file: 'docs/BENCHMARK_V3.json', data: v3 } : null, v4, v3 });
         return;
       }
       const skillMatch = pathname.match(/^\/api\/skills\/([^/]+)$/);
@@ -541,6 +560,10 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
             evidenceManifests: Number(db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM evidence_manifests`)?.c ?? 0),
             coverageCells: Number(db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM test_coverage`)?.c ?? 0),
             activeRequests: governor.stats().activeRequests,
+            candidates: lifecycle.candidateQueue({ limit: 5000 }).total, promotedFindings: findings.list({ lifecycle: 'promoted', limit: 5000 }).length,
+            chains: chains.list({ limit: 5000 }).length, verifiedChains: chains.list({ status: 'verified', limit: 5000 }).length,
+            impactAssessments: impact.list({ limit: 5000 }).length, conversations: conversations.list(1000).length, policies: policies.list({ limit: 5000 }).length,
+            promptVersions: prompts.stats().reduce((n, r) => n + r.count, 0),
           },
           governor: governor.stats(),
           limits: settings.get().limits,
@@ -721,8 +744,12 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
             patch[key] = Math.min(max, Math.max(min, Math.round(n)));
           }
         }
-        for (const key of ['autoVerify', 'autoReportOnComplete', 'requireApprovalForStateChanges', 'browserEnabled', 'defaultAllowStateChanges']) {
+        for (const key of ['autoVerify', 'autoReportOnComplete', 'requireApprovalForStateChanges', 'browserEnabled', 'defaultAllowStateChanges', 'autonomousPlanning']) {
           if (body[key] !== undefined) patch[key] = Boolean(body[key]);
+        }
+        if (body.defaultAutonomy !== undefined) {
+          if (!AUTONOMY_MODES.includes(body.defaultAutonomy as never)) throw new HttpError(400, `defaultAutonomy must be one of: ${AUTONOMY_MODES.join(', ')}`);
+          patch.defaultAutonomy = body.defaultAutonomy;
         }
         if (body.defaultProfile !== undefined) {
           if (!TASK_PROFILES.includes(body.defaultProfile as TaskProfile)) throw new HttpError(400, 'Invalid default profile');
@@ -748,7 +775,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         }
         if (body.agentRoles && typeof body.agentRoles === 'object') {
           const roles: Record<string, { providerId: string; model: string; thinking?: ThinkingLevel }> = {};
-          for (const role of ['assessment', 'verifier', 'retest'] as const) {
+          for (const role of AGENT_ROLES) {
             const raw = (body.agentRoles as Record<string, unknown>)[role] as Record<string, unknown> | undefined;
             if (!raw) continue;
             const providerId = String(raw.providerId ?? '').trim();
@@ -963,7 +990,12 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           maxTurns: body.maxTurns !== undefined ? Number(body.maxTurns) : body.max_turns !== undefined ? Number(body.max_turns) : undefined,
           timeoutSeconds: body.timeoutSeconds !== undefined ? Number(body.timeoutSeconds) : body.timeout_seconds !== undefined ? Number(body.timeout_seconds) : undefined,
           start: Boolean(body.start),
+          autonomy: body.autonomy !== undefined ? String(body.autonomy) as CreateTaskInput['autonomy'] : undefined,
+          policyId: body.policyId ? String(body.policyId) : body.policy_id ? String(body.policy_id) : undefined,
+          conversationId: body.conversationId ? String(body.conversationId) : body.conversation_id ? String(body.conversation_id) : undefined,
         };
+        if (input.autonomy !== undefined && !AUTONOMY_MODES.includes(input.autonomy as never)) throw new HttpError(400, `autonomy must be one of: ${AUTONOMY_MODES.join(', ')}`);
+        if (input.policyId) { const pol = policies.resolve(input.policyId); if (!pol) throw new HttpError(400, `Policy ${input.policyId} not found`); input.policyId = pol.id; }
         if (input.thinking && !(THINKING_LEVELS as readonly string[]).includes(input.thinking)) throw new HttpError(400, `Invalid thinking level: ${input.thinking}`);
         const task = await orchestrator.createTask(input, actor);
         sendJson(res, 201, task);
@@ -975,7 +1007,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         if (method === 'GET') {
           const task = orchestrator.resolveTask(id);
           const detail = tasks.get(task.id)!;
-          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id) });
+          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id), candidates: lifecycle.candidateQueue({ taskId: task.id, limit: 500 }), chains: chains.list({ taskId: task.id, limit: 100 }), impacts: impact.list({ taskId: task.id, limit: 200 }), exploration: exploration.graph(task.id), promptVersions: prompts.list({ taskId: task.id, limit: 30 }).map((p) => ({ id: p.id, agentRole: p.agentRole, version: p.version, hash: p.hash, runId: p.runId, createdAt: p.createdAt })) });
           return;
         }
         if (method === 'PATCH') {
@@ -1062,7 +1094,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         sendJson(res, 200, tasks.listArtifacts(task.id));
         return;
       }
-      m = pathname.match(/^\/api\/tasks\/([^/]+)\/(start|pause|resume|stop|cancel|restart|report)$/);
+      m = pathname.match(/^\/api\/tasks\/([^/]+)\/(start|pause|resume|stop|cancel|restart|report|steer)$/);
       if (m && method === 'POST') {
         const id = decodeURIComponent(m[1]);
         const action = m[2];
@@ -1099,6 +1131,13 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           sendJson(res, 201, generated);
           return;
         }
+        if (action === 'steer') {
+          const message = String(body.message ?? body.content ?? body.text ?? '').trim();
+          if (message.length < 2) throw new HttpError(400, 'message is required');
+          const steered = await orchestrator.steerTask(id, message.slice(0, 4000), actor);
+          sendJson(res, 200, steered);
+          return;
+        }
       }
 
       // ---- Traffic detail ----
@@ -1122,7 +1161,10 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           if (!statuses.includes(status)) throw new HttpError(400, `status must be one of ${statuses.join(', ')}`);
           const evidenceIds = Array.isArray(body.evidenceTrafficIds) ? body.evidenceTrafficIds.map(String) : Array.isArray(body.evidence_traffic_ids) ? body.evidence_traffic_ids.map(String) : [];
           for (const tid of evidenceIds) { const t = traffic.get(tid); if (!t || t.taskId !== task.id) throw new HttpError(400, `traffic ${tid} does not belong to task`); }
-          const entry = coverage.upsert({ taskId: task.id, endpoint, method: body.method ? String(body.method).toUpperCase() : 'GET', vulnClass: String(body.vulnClass ?? body.vuln_class ?? 'general'), identity: String(body.identity ?? actor), status: status as Parameters<typeof coverage.upsert>[0]['status'], result: String(body.result ?? 'operator-recorded'), notes: String(body.notes ?? '').slice(0, 1000), evidenceTrafficIds: evidenceIds });
+          const entry = coverage.upsert({
+            taskId: task.id, endpoint, method: body.method ? String(body.method).toUpperCase() : 'GET', vulnClass: String(body.vulnClass ?? body.vuln_class ?? 'general'), identity: String(body.identity ?? actor), status: status as Parameters<typeof coverage.upsert>[0]['status'], result: String(body.result ?? 'operator-recorded'), notes: String(body.notes ?? '').slice(0, 1000), evidenceTrafficIds: evidenceIds,
+            asset: String(body.asset ?? ''), parameter: String(body.parameter ?? ''), authState: String(body.authState ?? body.auth_state ?? 'anonymous'), role: String(body.roleName ?? body.role_name ?? body.authRole ?? ''), methodology: String(body.methodology ?? ''), verificationState: String(body.verificationState ?? body.verification_state ?? 'unverified'),
+          });
           audit.add(actor, 'coverage.updated', 'task', task.id, { coverageId: entry.id, endpoint, vulnClass: entry.vulnClass, status });
           sendJson(res, 200, { entry, summary: coverage.summary(task.id) });
           return;
@@ -1217,6 +1259,205 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         sendJson(res, 200, result);
         return;
       }
+      // ---- v4: prompts, exploration graph, collaboration, chains, impact, policies, chat ----
+      if (pathname === '/api/prompts' && method === 'GET') {
+        sendJson(res, 200, {
+          core: { version: 'core-2026.12-v4.1', systemPrompt: AGENT_PROMPT_ROLES ? undefined : undefined },
+          roles: rolePromptMeta(),
+          definitions: Object.values(AGENT_PROMPT_ROLES).map((r) => ({ id: r.id, title: r.title, baseRole: r.baseRole, version: r.version, identity: r.identity, responsibilities: r.responsibilities, methodology: r.methodology, knowledge: r.knowledge, tools: r.tools, workflow: r.workflow, evidence: r.evidence, output: r.output, quality: r.quality, completion: r.completion, defaultSkills: r.defaultSkills })),
+          usage: prompts.stats(),
+          note: 'Dynamic prompts compose global core + specialized role + target/phase/coverage/findings/policy/playbook/model context. Every rendered prompt is versioned/hashed and persisted per run.',
+        });
+        return;
+      }
+      if (pathname === '/api/prompts/history' && method === 'GET') {
+        const taskRef = queryOne(url, 'task_id');
+        const task = taskRef ? orchestrator.resolveTask(taskRef) : undefined;
+        sendJson(res, 200, prompts.list({ taskId: task?.id, agentRole: queryOne(url, 'agent_role'), limit: toInt(queryOne(url, 'limit'), 100) }).map((p) => ({ id: p.id, taskId: p.taskId, runId: p.runId, agentRole: p.agentRole, version: p.version, hash: p.hash, createdAt: p.createdAt, approxChars: p.systemPrompt.length })));
+        return;
+      }
+      const promptMatch = pathname.match(/^\/api\/prompts\/([^/]+)$/);
+      if (promptMatch && method === 'GET') {
+        const pr = prompts.resolve(decodeURIComponent(promptMatch[1]));
+        if (!pr) throw new HttpError(404, 'Prompt version not found');
+        const role = getAgentPromptRole(pr.agentRole);
+        sendJson(res, 200, { ...pr, role: role ? { id: role.id, title: role.title, version: role.version } : null });
+        return;
+      }
+      m = pathname.match(/^\/api\/tasks\/([^/]+)\/prompts$/);
+      if (m && method === 'GET') {
+        const task = orchestrator.resolveTask(decodeURIComponent(m[1]));
+        sendJson(res, 200, prompts.list({ taskId: task.id, limit: toInt(queryOne(url, 'limit'), 100) }).map((p) => ({ id: p.id, runId: p.runId, agentRole: p.agentRole, version: p.version, hash: p.hash, createdAt: p.createdAt, approxChars: p.systemPrompt.length })));
+        return;
+      }
+      m = pathname.match(/^\/api\/tasks\/([^/]+)\/exploration(?:\/([^/]+))?$/);
+      if (m) {
+        const task = orchestrator.resolveTask(decodeURIComponent(m[1]));
+        const nodeId = m[2] ? decodeURIComponent(m[2]) : '';
+        if (method === 'GET' && !nodeId) {
+          sendJson(res, 200, { ...exploration.graph(task.id), frontier: planner.frontier(task).slice(0, 20), summary: planner.graphSummary(task), targetProfile: planner.targetProfile(task) });
+          return;
+        }
+        if (method === 'POST' && !nodeId) {
+          const body = asObject(await readBody(req));
+          if (String(body.action ?? '') === 'seed') {
+            const created = planner.seed(task);
+            audit.add(actor, 'exploration.seeded', 'task', task.id, { count: created.length });
+            bus.emit('exploration.updated', { taskId: task.id });
+            sendJson(res, 201, { created, graph: exploration.graph(task.id), frontier: planner.frontier(task).slice(0, 20), summary: planner.graphSummary(task) });
+            return;
+          }
+          const title = String(body.title ?? '').trim();
+          if (title.length < 4) throw new HttpError(400, 'title must be at least 4 characters');
+          const node = exploration.create({ taskId: task.id, kind: String(body.kind ?? 'hypothesis'), title, description: String(body.description ?? ''), priority: body.priority !== undefined ? Number(body.priority) : 2, target: String(body.target ?? task.target), vulnClass: String(body.vulnClass ?? body.vuln_class ?? ''), specialist: String(body.specialist ?? ''), skillNames: Array.isArray(body.skillNames) ? body.skillNames.map(String) : [], expectedEvidence: String(body.expectedEvidence ?? ''), metadata: (body.metadata && typeof body.metadata === 'object' ? body.metadata : {}) as Record<string, unknown>, createdBy: actor });
+          audit.add(actor, 'exploration.node_created', 'task', task.id, { nodeId: node.id, title: node.title });
+          bus.emit('exploration.updated', { taskId: task.id, nodeId: node.id });
+          sendJson(res, 201, node);
+          return;
+        }
+        if (method === 'PATCH' && nodeId) {
+          const body = asObject(await readBody(req));
+          const updated = exploration.update(task.id, nodeId, { title: body.title !== undefined ? String(body.title) : undefined, description: body.description !== undefined ? String(body.description) : undefined, status: body.status as never, priority: body.priority !== undefined ? Number(body.priority) : undefined, specialist: body.specialist !== undefined ? String(body.specialist) : undefined, assignedTo: body.assignedTo !== undefined ? String(body.assignedTo) : undefined, metadata: body.metadata && typeof body.metadata === 'object' ? body.metadata as Record<string, unknown> : undefined });
+          if (!updated) throw new HttpError(404, 'Exploration node not found');
+          audit.add(actor, 'exploration.node_updated', 'task', task.id, { nodeId: updated.id, status: updated.status });
+          bus.emit('exploration.updated', { taskId: task.id, nodeId: updated.id });
+          sendJson(res, 200, updated);
+          return;
+        }
+      }
+      m = pathname.match(/^\/api\/tasks\/([^/]+)\/collab$/);
+      if (m) {
+        const task = orchestrator.resolveTask(decodeURIComponent(m[1]));
+        if (method === 'GET') { sendJson(res, 200, collab.list(task.id, { limit: toInt(queryOne(url, 'limit'), 100) })); return; }
+        if (method === 'POST') {
+          const body = asObject(await readBody(req));
+          const content = String(body.content ?? '').trim();
+          if (content.length < 2) throw new HttpError(400, 'content is required');
+          const msg = collab.add(task.id, { fromAgent: `operator:${actor}`, toAgent: String(body.toAgent ?? body.to_agent ?? 'all'), kind: String(body.kind ?? 'request'), content, refs: (body.refs && typeof body.refs === 'object' ? body.refs : {}) as Record<string, unknown> });
+          bus.emit('collab.message', { taskId: task.id, message: msg });
+          sendJson(res, 201, msg);
+          return;
+        }
+      }
+      m = pathname.match(/^\/api\/tasks\/([^/]+)\/chains(?:\/(propose))?$/);
+      if (m) {
+        const task = orchestrator.resolveTask(decodeURIComponent(m[1]));
+        if (m[2] === 'propose' && method === 'POST') {
+          const created = chainEngine.propose(task);
+          audit.add(actor, 'chain.proposed', 'task', task.id, { count: created.length });
+          sendJson(res, 200, { created, chains: chains.list({ taskId: task.id, limit: 100 }) });
+          return;
+        }
+        if (method === 'GET') { sendJson(res, 200, { chains: chains.list({ taskId: task.id, limit: 200 }), graph: chainEngine.graph(task.id) }); return; }
+      }
+      m = pathname.match(/^\/api\/tasks\/([^/]+)\/impacts(?:\/(propose))?$/);
+      if (m) {
+        const task = orchestrator.resolveTask(decodeURIComponent(m[1]));
+        if (m[2] === 'propose' && method === 'POST') {
+          const created = impactEngine.propose(task);
+          audit.add(actor, 'impact.proposed', 'task', task.id, { count: created.length });
+          sendJson(res, 200, { created, assessments: impact.list({ taskId: task.id, limit: 200 }) });
+          return;
+        }
+        if (method === 'GET') { sendJson(res, 200, impact.list({ taskId: task.id, limit: toInt(queryOne(url, 'limit'), 200) })); return; }
+      }
+      m = pathname.match(/^\/api\/chains\/([^/]+)$/);
+      if (m && method === 'GET') {
+        const chain = chains.resolve('', decodeURIComponent(m[1]));
+        if (!chain) throw new HttpError(404, 'Chain not found');
+        sendJson(res, 200, { chain, components: chains.componentsDetailed(chain.id).map((c) => ({ ...c, finding: findings.get(c.findingId) })) });
+        return;
+      }
+      m = pathname.match(/^\/api\/impact-assessments\/([^/]+)$/);
+      if (m && method === 'GET') {
+        const item = impact.get(decodeURIComponent(m[1])) ?? impact.resolve('', decodeURIComponent(m[1]));
+        if (!item) throw new HttpError(404, 'Impact assessment not found');
+        sendJson(res, 200, { ...item, finding: findings.get(item.findingId) });
+        return;
+      }
+      if (pathname === '/api/chains' && method === 'GET') {
+        const taskRef = queryOne(url, 'task_id'); const projRef = queryOne(url, 'project_id');
+        const task = taskRef ? tasks.resolve(taskRef) : undefined; const proj = projRef ? projects.resolve(projRef) : undefined;
+        sendJson(res, 200, chains.list({ taskId: task?.id, projectId: proj?.id, status: queryOne(url, 'status'), limit: toInt(queryOne(url, 'limit'), 300) }));
+        return;
+      }
+      if (pathname === '/api/impact-assessments' && method === 'GET') {
+        const taskRef = queryOne(url, 'task_id'); const projRef = queryOne(url, 'project_id'); const findingRef = queryOne(url, 'finding_id');
+        const task = taskRef ? tasks.resolve(taskRef) : undefined; const proj = projRef ? projects.resolve(projRef) : undefined; const finding = findingRef ? findings.resolve(findingRef) : undefined;
+        sendJson(res, 200, impact.list({ taskId: task?.id, projectId: proj?.id, findingId: finding?.id, status: queryOne(url, 'status'), limit: toInt(queryOne(url, 'limit'), 300) }));
+        return;
+      }
+      if (pathname === '/api/impacts' && method === 'GET') {
+        const taskRef = queryOne(url, 'task_id'); const projRef = queryOne(url, 'project_id');
+        const task = taskRef ? tasks.resolve(taskRef) : undefined; const proj = projRef ? projects.resolve(projRef) : undefined;
+        sendJson(res, 200, impact.list({ taskId: task?.id, projectId: proj?.id, status: queryOne(url, 'status'), limit: toInt(queryOne(url, 'limit'), 300) }));
+        return;
+      }
+      if (pathname === '/api/policies' && method === 'GET') {
+        const projectRef = queryOne(url, 'project_id');
+        const project = projectRef ? projects.resolve(projectRef) : undefined;
+        sendJson(res, 200, policies.list({ projectId: project?.id, target: queryOne(url, 'target'), limit: toInt(queryOne(url, 'limit'), 100) }));
+        return;
+      }
+      if (pathname === '/api/policies' && method === 'POST') {
+        const body = asObject(await readBody(req));
+        const target = String(body.target ?? '').trim();
+        if (!target) throw new HttpError(400, 'target is required');
+        const project = body.projectId ? projects.resolve(String(body.projectId)) : undefined;
+        const mode = String(body.mode ?? (body.text ? 'manual' : 'discover')).toLowerCase();
+        const policy = mode === 'discover' || mode === 'auto'
+          ? await policyDiscovery.discover({ target, projectId: project?.id ?? null, lookupPlatforms: body.lookupPlatforms !== false })
+          : policyDiscovery.createManual({ projectId: project?.id ?? null, target, text: String(body.text ?? body.policy ?? ''), sourceUrl: body.sourceUrl ? String(body.sourceUrl) : undefined, title: body.title ? String(body.title) : undefined });
+        audit.add(actor, 'policy.created', 'policy', policy.id, { target, sourceType: policy.sourceType, status: policy.status, version: policy.version });
+        bus.emit('policy.updated', { policyId: policy.id });
+        sendJson(res, 201, { policy, summary: policySummaryString(policy) });
+        return;
+      }
+      m = pathname.match(/^\/api\/policies\/([^/]+)$/);
+      if (m) {
+        const id = decodeURIComponent(m[1]);
+        if (method === 'GET') { const p = policies.resolve(id); if (!p) throw new HttpError(404, 'Policy not found'); sendJson(res, 200, { policy: p, summary: policySummaryString(p), authorizedTargets: p.rules.includedAssets }); return; }
+        if (method === 'PATCH') {
+          const p = policies.resolve(id); if (!p) throw new HttpError(404, 'Policy not found');
+          const body = asObject(await readBody(req));
+          const status = body.status !== undefined ? String(body.status) : undefined;
+          if (status && !['verified', 'partial', 'unverified'].includes(status)) throw new HttpError(400, 'status must be verified, partial or unverified');
+          const updated = policies.update(p.id, { ...(status ? { status: status as PolicyRecord['status'] } : {}), ...(body.rules && typeof body.rules === 'object' ? { rules: { ...p.rules, ...(body.rules as object) } } : {}) });
+          audit.add(actor, 'policy.updated', 'policy', p.id, { status: updated?.status });
+          bus.emit('policy.updated', { policyId: p.id });
+          sendJson(res, 200, { policy: updated, summary: policySummaryString(updated!) });
+          return;
+        }
+        if (method === 'DELETE') { const p = policies.resolve(id); if (!p) throw new HttpError(404, 'Policy not found'); policies.delete(p.id); audit.add(actor, 'policy.deleted', 'policy', p.id); sendJson(res, 200, { ok: true }); return; }
+      }
+      if (pathname === '/api/conversations' && method === 'GET') { sendJson(res, 200, chat.list(toInt(queryOne(url, 'limit'), 100))); return; }
+      if (pathname === '/api/conversations' && method === 'POST') {
+        const body = asObject(await readBody(req));
+        const conv = chat.create({ title: body.title ? String(body.title) : undefined, projectId: body.projectId ? String(body.projectId) : null });
+        audit.add(actor, 'conversation.created', 'conversation', conv.id, {});
+        bus.emit('conversation.updated', { conversationId: conv.id });
+        sendJson(res, 201, conv);
+        return;
+      }
+      m = pathname.match(/^\/api\/conversations\/([^/]+)(?:\/(messages|actions))?$/);
+      if (m) {
+        const id = decodeURIComponent(m[1]);
+        if (m[2] === 'messages' || m[2] === 'actions') {
+          if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+          const body = asObject(await readBody(req));
+          const content = String(body.content ?? body.message ?? '').trim();
+          if (!content) throw new HttpError(400, 'content is required');
+          const result = await chat.handleMessage(id, content, actor) as Record<string, any>;
+          audit.add(actor, 'conversation.message', 'conversation', String(result.conversation?.id ?? id), { taskId: result.conversation?.taskId, intent: result.status });
+          sendJson(res, 200, result);
+          return;
+        }
+        const conv = conversations.resolve(id);
+        if (!conv) throw new HttpError(404, 'Conversation not found');
+        if (method === 'GET') { sendJson(res, 200, chat.detail(conv.id)); return; }
+        if (method === 'PATCH') { const body = asObject(await readBody(req)); const updated = conversations.update(conv.id, { title: body.title ? String(body.title).slice(0, 200) : undefined }); sendJson(res, 200, updated); return; }
+        if (method === 'DELETE') { chat.delete(conv.id); audit.add(actor, 'conversation.deleted', 'conversation', conv.id); bus.emit('conversation.updated', { conversationId: conv.id }); sendJson(res, 200, { ok: true }); return; }
+      }
       m = pathname.match(/^\/api\/traffic\/([^/]+)$/);
       if (m && method === 'GET') {
         const t = traffic.get(decodeURIComponent(m[1]));
@@ -1233,7 +1474,10 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           sendJson(res, 200, { total: 0, byVerification: {}, bySeverity: {}, byStatus: {} });
           return;
         }
-        sendJson(res, 200, findings.counts(resolved?.id));
+        const promoted = findings.list({ projectId: resolved?.id, lifecycle: 'promoted', limit: 1000 });
+        const byVerification: Record<string, number> = {}; const bySeverity: Record<string, number> = {}; const byStatus: Record<string, number> = {};
+        for (const f of promoted) { byVerification[f.verificationStatus] = (byVerification[f.verificationStatus] ?? 0) + 1; bySeverity[f.severity] = (bySeverity[f.severity] ?? 0) + 1; byStatus[f.status] = (byStatus[f.status] ?? 0) + 1; }
+        sendJson(res, 200, { total: promoted.length, byVerification, bySeverity, byStatus, candidates: lifecycle.candidateQueue({ projectId: resolved?.id, limit: 1000 }).total });
         return;
       }
       if (pathname === '/api/findings' && method === 'GET') {
@@ -1245,22 +1489,40 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           sendJson(res, 200, []);
           return;
         }
-        sendJson(
-          res,
-          200,
-          findings.list({
-            projectId: resolvedProject?.id,
-            taskId: resolvedTask?.id,
-            verificationStatus: queryOne(url, 'verification') ?? queryOne(url, 'verification_status'),
-            status: queryOne(url, 'status'),
-            severity: queryOne(url, 'severity'),
-            category: queryOne(url, 'category'),
-            retestState: queryOne(url, 'retest_state'),
-            search: queryOne(url, 'search'),
-            limit: toInt(queryOne(url, 'limit'), 300),
-            offset: toInt(queryOne(url, 'offset'), 0),
-          }),
-        );
+        const includeCandidates = queryOne(url, 'include_candidates') === '1' || queryOne(url, 'view') === 'all';
+        const lifecycleFilter = queryOne(url, 'lifecycle');
+        const rows = findings.list({
+          projectId: resolvedProject?.id,
+          taskId: resolvedTask?.id,
+          verificationStatus: queryOne(url, 'verification') ?? queryOne(url, 'verification_status'),
+          status: queryOne(url, 'status'),
+          severity: queryOne(url, 'severity'),
+          category: queryOne(url, 'category'),
+          retestState: queryOne(url, 'retest_state'),
+          lifecycle: lifecycleFilter ?? undefined,
+          promotedOnly: !includeCandidates && !lifecycleFilter,
+          search: queryOne(url, 'search'),
+          limit: toInt(queryOne(url, 'limit'), 300),
+          offset: toInt(queryOne(url, 'offset'), 0),
+        });
+        sendJson(res, 200, includeCandidates ? rows.map((f) => enrichFinding(f)) : rows);
+        return;
+      }
+      if (pathname === '/api/candidates' && method === 'GET') {
+        const projectId = queryOne(url, 'project_id');
+        const taskId = queryOne(url, 'task_id');
+        const resolvedProject = projectId ? projects.resolve(projectId) : undefined;
+        const resolvedTask = taskId ? tasks.resolve(taskId) : undefined;
+        if ((projectId && !resolvedProject) || (taskId && !resolvedTask)) { sendJson(res, 200, { total: 0, byLifecycle: {}, byStage: {}, floors: { verification: 0, promotionRetest: 0, qualityGate: 0, rejected: 0 }, items: [] }); return; }
+        const queue = lifecycle.candidateQueue({ projectId: resolvedProject?.id, taskId: resolvedTask?.id, limit: toInt(queryOne(url, 'limit'), 500) });
+        sendJson(res, 200, { ...queue, items: queue.items.map((f) => enrichFinding(f)) });
+        return;
+      }
+      const candidateDetail = pathname.match(/^\/api\/findings\/([^/]+)\/lifecycle$/);
+      if (candidateDetail && method === 'GET') {
+        const f = findings.resolve(decodeURIComponent(candidateDetail[1]));
+        if (!f) throw new HttpError(404, 'Finding not found');
+        sendJson(res, 200, { finding: enrichFinding(f), events: lifecycleEvents.list(f.id, 200), promotionRetests: promotionRetests.listForFinding(f.id), impacts: impact.list({ findingId: f.id, limit: 100 }), chains: chains.list({ projectId: f.projectId, limit: 200 }).filter((c) => c.componentFindingIds.includes(f.id)) });
         return;
       }
       m = pathname.match(/^\/api\/findings\/([^/]+)$/);
@@ -1269,7 +1531,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         const finding = findings.resolve(id);
         if (!finding) throw new HttpError(404, 'Finding not found');
         if (method === 'GET') {
-          sendJson(res, 200, finding);
+          sendJson(res, 200, { ...enrichFinding(finding), lifecycleEvents: lifecycleEvents.list(finding.id, 100), promotionRetests: promotionRetests.listForFinding(finding.id), impacts: impact.list({ findingId: finding.id, limit: 100 }), chains: chains.list({ projectId: finding.projectId, limit: 200 }).filter((c) => c.componentFindingIds.includes(finding.id)) });
           return;
         }
         if (method === 'PATCH') {

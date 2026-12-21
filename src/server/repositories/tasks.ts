@@ -54,6 +54,9 @@ export interface TaskRow {
   tokens_cache_write: number;
   cost: number;
   cost_basis: string;
+  autonomy: string;
+  policy_id: string | null;
+  conversation_id: string | null;
   session_file: string | null;
   finish_called: number;
   finish_summary: string;
@@ -70,6 +73,7 @@ export interface TaskRow {
   project_name?: string;
   findings_count?: number;
   confirmed_count?: number;
+  candidates_count?: number;
   pending_approvals?: number;
 }
 
@@ -95,6 +99,9 @@ export interface TaskCreate {
   verifierProviderId?: string | null;
   verifierModel?: string;
   thinking?: ThinkingLevel;
+  autonomy?: string;
+  policyId?: string | null;
+  conversationId?: string | null;
 }
 
 export interface TaskListFilter {
@@ -177,9 +184,13 @@ export function taskFromRow(r: TaskRow): Task {
     error: r.error,
     pauseReason: r.pause_reason,
     stopRequested: Boolean(r.stop_requested),
+    autonomy: (r.autonomy as Task['autonomy']) ?? 'guided',
+    policyId: r.policy_id ?? null,
+    conversationId: r.conversation_id ?? null,
     runState: safeParse<Record<string, unknown>>(r.run_state_json, {}),
     findingsCount: Number(r.findings_count ?? 0),
     confirmedCount: Number(r.confirmed_count ?? 0),
+    candidatesCount: Number(r.candidates_count ?? 0),
     pendingApprovals: Number(r.pending_approvals ?? 0),
     createdAt: r.created_at,
     startedAt: r.started_at,
@@ -207,7 +218,7 @@ export function artifactFromRow(r: ArtifactRow): TaskArtifact {
   };
 }
 
-export type TaskUpdate = Partial<Omit<Task, 'id' | 'createdAt' | 'projectName' | 'findingsCount' | 'confirmedCount' | 'pendingApprovals' | 'projectId' | 'kind' | 'restartOf' | 'findingId' | 'retestId'>>;
+export type TaskUpdate = Partial<Omit<Task, 'id' | 'createdAt' | 'projectName' | 'findingsCount' | 'confirmedCount' | 'candidatesCount' | 'pendingApprovals' | 'projectId' | 'kind' | 'restartOf' | 'findingId' | 'retestId'>>;
 
 const TASK_UPDATE_COLUMNS: Record<string, { col: string; kind: 'plain' | 'bool' | 'json' }> = {
   title: { col: 'title', kind: 'plain' },
@@ -245,6 +256,9 @@ const TASK_UPDATE_COLUMNS: Record<string, { col: string; kind: 'plain' | 'bool' 
   error: { col: 'error', kind: 'plain' },
   pauseReason: { col: 'pause_reason', kind: 'plain' },
   stopRequested: { col: 'stop_requested', kind: 'bool' },
+  autonomy: { col: 'autonomy', kind: 'plain' },
+  policyId: { col: 'policy_id', kind: 'plain' },
+  conversationId: { col: 'conversation_id', kind: 'plain' },
   runState: { col: 'run_state_json', kind: 'json' },
   startedAt: { col: 'started_at', kind: 'plain' },
   pausedAt: { col: 'paused_at', kind: 'plain' },
@@ -260,8 +274,8 @@ export class TaskRepo {
     const ts = nowIso();
     this.db.run(
       `INSERT INTO tasks(id, project_id, kind, restart_of, finding_id, retest_id, title, goal, target, instructions, profile, scope_json, authorized, authorization_note,
-        allow_destructive, max_turns, timeout_seconds, status, phase, progress, provider_id, model, verifier_provider_id, verifier_model, thinking, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 'planning', 0, ?, ?, ?, ?, ?, ?, ?)`,
+        allow_destructive, max_turns, timeout_seconds, status, phase, progress, provider_id, model, verifier_provider_id, verifier_model, thinking, autonomy, policy_id, conversation_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 'planning', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       input.projectId,
       input.kind ?? 'assessment',
@@ -284,6 +298,9 @@ export class TaskRepo {
       input.verifierProviderId ?? null,
       input.verifierModel ?? '',
       input.thinking ?? 'medium',
+      input.autonomy ?? 'guided',
+      input.policyId ?? null,
+      input.conversationId ?? null,
       ts,
       ts,
     );
@@ -308,8 +325,9 @@ export class TaskRepo {
 
   private baseSelect(): string {
     return `SELECT t.*, p.name AS project_name,
-      (SELECT COUNT(*) FROM findings f WHERE f.task_id = t.id) AS findings_count,
-      (SELECT COUNT(*) FROM findings f WHERE f.task_id = t.id AND f.verification_status = 'confirmed') AS confirmed_count,
+      (SELECT COUNT(*) FROM findings f WHERE f.task_id = t.id AND f.lifecycle = 'promoted') AS findings_count,
+      (SELECT COUNT(*) FROM findings f WHERE f.task_id = t.id AND f.lifecycle = 'promoted' AND f.verification_status = 'confirmed') AS confirmed_count,
+      (SELECT COUNT(*) FROM findings f WHERE f.task_id = t.id AND f.lifecycle != 'promoted') AS candidates_count,
       (SELECT COUNT(*) FROM approvals a WHERE a.task_id = t.id AND a.status = 'pending') AS pending_approvals
       FROM tasks t JOIN projects p ON p.id = t.project_id`;
   }
@@ -384,7 +402,7 @@ export class TaskRepo {
     return { tokenHash: r.agent_token_hash ?? '', role: r.agent_role ?? '' };
   }
 
-  setAgentAuth(id: string, tokenHash: string | null, role: string, meta: { runId?: string | null; findingId?: string | null; name?: string } = {}): string | undefined {
+  setAgentAuth(id: string, tokenHash: string | null, role: string, meta: { runId?: string | null; findingId?: string | null; name?: string; purpose?: string; promptVersion?: string } = {}): string | undefined {
     let sessionId: string | undefined;
     this.db.transaction(() => {
       const ts = nowIso();
@@ -392,16 +410,16 @@ export class TaskRepo {
       this.db.run(`UPDATE tasks SET agent_token_hash = ?, agent_role = ?, updated_at = ? WHERE id = ?`, tokenHash, role, ts, id);
       if (tokenHash) {
         sessionId = newId('ags');
-        this.db.run(`INSERT INTO agent_sessions(id, task_id, role, name, token_hash, run_id, finding_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, sessionId, id, role, meta.name ?? role, tokenHash, meta.runId ?? null, meta.findingId ?? null, ts);
+        this.db.run(`INSERT INTO agent_sessions(id, task_id, role, name, token_hash, run_id, finding_id, purpose, prompt_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, sessionId, id, role, meta.name ?? role, tokenHash, meta.runId ?? null, meta.findingId ?? null, meta.purpose ?? 'agent', meta.promptVersion ?? '', ts);
       }
     });
     return sessionId;
   }
 
   /** Add an auxiliary agent token (specialist subagent) without disturbing the primary lead/verifier token. */
-  createAgentSession(taskId: string, role: string, tokenHash: string, name = '', meta: { runId?: string | null; findingId?: string | null } = {}): string {
+  createAgentSession(taskId: string, role: string, tokenHash: string, name = '', meta: { runId?: string | null; findingId?: string | null; purpose?: string; promptVersion?: string } = {}): string {
     const id = newId('ags');
-    this.db.run(`INSERT INTO agent_sessions(id, task_id, role, name, token_hash, run_id, finding_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, taskId, role, name, tokenHash, meta.runId ?? null, meta.findingId ?? null, nowIso());
+    this.db.run(`INSERT INTO agent_sessions(id, task_id, role, name, token_hash, run_id, finding_id, purpose, prompt_version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, id, taskId, role, name, tokenHash, meta.runId ?? null, meta.findingId ?? null, meta.purpose ?? role, meta.promptVersion ?? '', nowIso());
     return id;
   }
 
@@ -409,9 +427,9 @@ export class TaskRepo {
     this.db.run(`UPDATE agent_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, nowIso(), sessionId);
   }
 
-  getAgentSessionByHash(taskId: string, tokenHash: string): { id: string; taskId: string; role: string; name: string; runId: string | null; findingId: string | null } | undefined {
-    const r = this.db.get<{ id: string; task_id: string; role: string; name: string; run_id: string | null; finding_id: string | null }>(`SELECT id, task_id, role, name, run_id, finding_id FROM agent_sessions WHERE task_id = ? AND token_hash = ? AND revoked_at IS NULL`, taskId, tokenHash);
-    return r ? { id: r.id, taskId: r.task_id, role: r.role, name: r.name, runId: r.run_id ?? null, findingId: r.finding_id ?? null } : undefined;
+  getAgentSessionByHash(taskId: string, tokenHash: string): { id: string; taskId: string; role: string; name: string; runId: string | null; findingId: string | null; purpose: string; promptVersion: string } | undefined {
+    const r = this.db.get<{ id: string; task_id: string; role: string; name: string; run_id: string | null; finding_id: string | null; purpose: string; prompt_version: string }>(`SELECT id, task_id, role, name, run_id, finding_id, purpose, prompt_version FROM agent_sessions WHERE task_id = ? AND token_hash = ? AND revoked_at IS NULL`, taskId, tokenHash);
+    return r ? { id: r.id, taskId: r.task_id, role: r.role, name: r.name, runId: r.run_id ?? null, findingId: r.finding_id ?? null, purpose: r.purpose ?? 'agent', promptVersion: r.prompt_version ?? '' } : undefined;
   }
 
   /** Verify a session token belongs to this task/run (used for evidence provenance checks). */

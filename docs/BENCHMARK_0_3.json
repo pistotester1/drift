@@ -1,0 +1,1434 @@
+{
+  "version": "0.3.0",
+  "benchmark": "DRIFT 0.3.0 expanded independent benchmark",
+  "generatedAt": "2026-12-21T20:08:07.373Z",
+  "environment": {
+    "platform": "linux",
+    "arch": "x64",
+    "node": "v22.23.3",
+    "cpus": 4,
+    "repeats": 1,
+    "durationMs": 48070
+  },
+  "headline": {
+    "combinedDeterministicScenarios": 45,
+    "combinedDeterministicClasses": 16,
+    "deterministicAccuracy": 1,
+    "deterministicPrecision": 1,
+    "deterministicRecall": 1,
+    "deterministicFpr": 0,
+    "huntingScenarios": 24,
+    "huntingPrecision": 1,
+    "huntingRecall": 1,
+    "huntingFpr": 0,
+    "hardNegativeScenarios": 6,
+    "hardNegativeFalsePositives": 0,
+    "chainGroundingAccuracy": 1,
+    "statefulCheckAccuracy": 1,
+    "recoveryCheckAccuracy": 1,
+    "performanceCachedRetrieval25Ms": 5,
+    "performanceLargeGraphPlanMs": 11,
+    "realAppExecuted": true,
+    "realAppGroundTruthMatched": 7,
+    "realAppGroundTruthAccuracy": 1,
+    "liveLlmExecuted": true,
+    "liveModelAccuracy": 1,
+    "competitorScansExecuted": 0,
+    "competitorScoresReported": 0
+  },
+  "datasets": {
+    "deterministicEngine": {
+      "title": "0.3 deterministic engine (hunting + hard negatives + chains + stateful + recovery)",
+      "description": "Combined deterministic functional checks across the new 0.2 hunting-action lab, tricky hard negatives, relationship-grounded chains, stateful lifecycle/evidence gates and recovery behavior.",
+      "executed": true,
+      "metrics": {
+        "scenarios": 45,
+        "positives": 21,
+        "negatives": 24,
+        "tp": 21,
+        "fp": 0,
+        "tn": 24,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "fpr": 0,
+        "fnr": 0,
+        "accuracy": 1,
+        "confidenceIntervals": {
+          "precision": {
+            "k": 21,
+            "n": 21,
+            "rate": 1,
+            "ci95": [
+              0.8454,
+              1
+            ]
+          },
+          "recall": {
+            "k": 21,
+            "n": 21,
+            "rate": 1,
+            "ci95": [
+              0.8454,
+              1
+            ]
+          },
+          "fpr": {
+            "k": 0,
+            "n": 24,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.138
+            ]
+          },
+          "accuracy": {
+            "k": 45,
+            "n": 45,
+            "rate": 1,
+            "ci95": [
+              0.9213,
+              1
+            ]
+          }
+        },
+        "scenarioResults": 30,
+        "chainChecks": 4,
+        "statefulChecks": 7,
+        "recoveryChecks": 4,
+        "evidenceValidRate": 1,
+        "tokensIn": 0,
+        "tokensOut": 0,
+        "costUsd": 0
+      },
+      "confidenceIntervals": {
+        "precision": {
+          "k": 21,
+          "n": 21,
+          "rate": 1,
+          "ci95": [
+            0.8454,
+            1
+          ]
+        },
+        "recall": {
+          "k": 21,
+          "n": 21,
+          "rate": 1,
+          "ci95": [
+            0.8454,
+            1
+          ]
+        },
+        "fpr": {
+          "k": 0,
+          "n": 24,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.138
+          ]
+        },
+        "accuracy": {
+          "k": 45,
+          "n": 45,
+          "rate": 1,
+          "ci95": [
+            0.9213,
+            1
+          ]
+        }
+      },
+      "notes": [
+        "Deterministic suites execute the real engine/service/gateway code against local authorized labs; no model is involved and token/cost are zero."
+      ]
+    },
+    "huntingNewClasses": {
+      "title": "Hunting new classes (0.2 actions)",
+      "description": "12 classes with matched positives/negatives plus hard negatives on the local lab: JWT trust, OAuth redirect_uri, GraphQL authz/batch, upload, download, WebSocket authz/CSWSH, API methods, session lifecycle, race persisted read-back, cache replay, cross-vs-own tenant and SQLi repeated boolean control.",
+      "executed": true,
+      "metrics": {
+        "scenarios": 24,
+        "positives": 12,
+        "negatives": 12,
+        "tp": 12,
+        "fp": 0,
+        "tn": 12,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "fpr": 0,
+        "fnr": 0,
+        "accuracy": 1,
+        "confidenceIntervals": {
+          "precision": {
+            "k": 12,
+            "n": 12,
+            "rate": 1,
+            "ci95": [
+              0.7575,
+              1
+            ]
+          },
+          "recall": {
+            "k": 12,
+            "n": 12,
+            "rate": 1,
+            "ci95": [
+              0.7575,
+              1
+            ]
+          },
+          "fpr": {
+            "k": 0,
+            "n": 12,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.2425
+            ]
+          },
+          "accuracy": {
+            "k": 24,
+            "n": 24,
+            "rate": 1,
+            "ci95": [
+              0.862,
+              1
+            ]
+          }
+        },
+        "byClass": {
+          "api": {
+            "tp": 1,
+            "tn": 1
+          },
+          "file_download": {
+            "tp": 1,
+            "tn": 1
+          },
+          "file_upload": {
+            "tp": 1,
+            "tn": 1
+          },
+          "graphql_authz": {
+            "tp": 1,
+            "tn": 1
+          },
+          "jwt_trust": {
+            "tp": 1,
+            "tn": 1
+          },
+          "oauth": {
+            "tp": 1,
+            "tn": 1
+          },
+          "race_condition": {
+            "tp": 1,
+            "tn": 1
+          },
+          "session_lifecycle": {
+            "tp": 1,
+            "tn": 1
+          },
+          "sqli": {
+            "tp": 1,
+            "tn": 1
+          },
+          "tenant_isolation": {
+            "tp": 1,
+            "tn": 1
+          },
+          "web_cache_poisoning": {
+            "tp": 1,
+            "tn": 1
+          },
+          "websocket": {
+            "tp": 1,
+            "tn": 1
+          }
+        },
+        "durationMs": 1153,
+        "tokensIn": 0,
+        "costUsd": 0
+      },
+      "confidenceIntervals": {
+        "precision": {
+          "k": 12,
+          "n": 12,
+          "rate": 1,
+          "ci95": [
+            0.7575,
+            1
+          ]
+        },
+        "recall": {
+          "k": 12,
+          "n": 12,
+          "rate": 1,
+          "ci95": [
+            0.7575,
+            1
+          ]
+        },
+        "fpr": {
+          "k": 0,
+          "n": 12,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.2425
+          ]
+        },
+        "accuracy": {
+          "k": 24,
+          "n": 24,
+          "rate": 1,
+          "ci95": [
+            0.862,
+            1
+          ]
+        }
+      }
+    },
+    "hardNegatives": {
+      "title": "Hard negatives (tricky false-positive controls)",
+      "description": "Echo-only SQLi, transient-response race with unchanged persisted state, no-store cache reflection, own-tenant data exposure, safe upload rejection and enforced WebSocket auth/origin controls.",
+      "executed": true,
+      "metrics": {
+        "scenarios": 6,
+        "positives": 0,
+        "negatives": 6,
+        "tp": 0,
+        "fp": 0,
+        "tn": 6,
+        "fn": 0,
+        "precision": 0,
+        "recall": 0,
+        "fpr": 0,
+        "fnr": 0,
+        "accuracy": 1,
+        "confidenceIntervals": {
+          "precision": {
+            "k": 0,
+            "n": 0,
+            "rate": 0,
+            "ci95": [
+              0,
+              0
+            ]
+          },
+          "recall": {
+            "k": 0,
+            "n": 0,
+            "rate": 0,
+            "ci95": [
+              0,
+              0
+            ]
+          },
+          "fpr": {
+            "k": 0,
+            "n": 6,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ]
+          },
+          "accuracy": {
+            "k": 6,
+            "n": 6,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ]
+          }
+        },
+        "allRejectedAsNegative": true,
+        "tokensIn": 0,
+        "costUsd": 0
+      },
+      "confidenceIntervals": {
+        "precision": {
+          "k": 0,
+          "n": 0,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ]
+        },
+        "recall": {
+          "k": 0,
+          "n": 0,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ]
+        },
+        "fpr": {
+          "k": 0,
+          "n": 6,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.3903
+          ]
+        },
+        "accuracy": {
+          "k": 6,
+          "n": 6,
+          "rate": 1,
+          "ci95": [
+            0.6097,
+            1
+          ]
+        }
+      }
+    },
+    "chainGrounding": {
+      "title": "Chain grounding checks",
+      "description": "Cross-host same-domain/credential grounding, asset-edge grounding, category-only unrelated cross-host rejection and prior rejected exact-path pruning.",
+      "executed": true,
+      "metrics": {
+        "scenarios": 4,
+        "positives": 2,
+        "negatives": 2,
+        "tp": 2,
+        "fp": 0,
+        "tn": 2,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "fpr": 0,
+        "fnr": 0,
+        "accuracy": 1,
+        "confidenceIntervals": {
+          "precision": {
+            "k": 2,
+            "n": 2,
+            "rate": 1,
+            "ci95": [
+              0.3424,
+              1
+            ]
+          },
+          "recall": {
+            "k": 2,
+            "n": 2,
+            "rate": 1,
+            "ci95": [
+              0.3424,
+              1
+            ]
+          },
+          "fpr": {
+            "k": 0,
+            "n": 2,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.6576
+            ]
+          },
+          "accuracy": {
+            "k": 4,
+            "n": 4,
+            "rate": 1,
+            "ci95": [
+              0.5101,
+              1
+            ]
+          }
+        },
+        "tokensIn": 0,
+        "costUsd": 0
+      },
+      "confidenceIntervals": {
+        "precision": {
+          "k": 2,
+          "n": 2,
+          "rate": 1,
+          "ci95": [
+            0.3424,
+            1
+          ]
+        },
+        "recall": {
+          "k": 2,
+          "n": 2,
+          "rate": 1,
+          "ci95": [
+            0.3424,
+            1
+          ]
+        },
+        "fpr": {
+          "k": 0,
+          "n": 2,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.6576
+          ]
+        },
+        "accuracy": {
+          "k": 4,
+          "n": 4,
+          "rate": 1,
+          "ci95": [
+            0.5101,
+            1
+          ]
+        }
+      }
+    },
+    "statefulLifecycle": {
+      "title": "Stateful lifecycle/evidence checks",
+      "description": "Validator triage gate proceed vs needs_evidence, fresh raw XSS verification vs encoded and reused evidence, fresh retest vs reused verification evidence.",
+      "executed": true,
+      "metrics": {
+        "scenarios": 7,
+        "positives": 3,
+        "negatives": 4,
+        "tp": 3,
+        "fp": 0,
+        "tn": 4,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "fpr": 0,
+        "fnr": 0,
+        "accuracy": 1,
+        "confidenceIntervals": {
+          "precision": {
+            "k": 3,
+            "n": 3,
+            "rate": 1,
+            "ci95": [
+              0.4385,
+              1
+            ]
+          },
+          "recall": {
+            "k": 3,
+            "n": 3,
+            "rate": 1,
+            "ci95": [
+              0.4385,
+              1
+            ]
+          },
+          "fpr": {
+            "k": 0,
+            "n": 4,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.4899
+            ]
+          },
+          "accuracy": {
+            "k": 7,
+            "n": 7,
+            "rate": 1,
+            "ci95": [
+              0.6457,
+              1
+            ]
+          }
+        },
+        "tokensIn": 0,
+        "costUsd": 0
+      },
+      "confidenceIntervals": {
+        "precision": {
+          "k": 3,
+          "n": 3,
+          "rate": 1,
+          "ci95": [
+            0.4385,
+            1
+          ]
+        },
+        "recall": {
+          "k": 3,
+          "n": 3,
+          "rate": 1,
+          "ci95": [
+            0.4385,
+            1
+          ]
+        },
+        "fpr": {
+          "k": 0,
+          "n": 4,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.4899
+          ]
+        },
+        "accuracy": {
+          "k": 7,
+          "n": 7,
+          "rate": 1,
+          "ci95": [
+            0.6457,
+            1
+          ]
+        }
+      }
+    },
+    "recovery": {
+      "title": "Recovery checks",
+      "description": "Planner active-lease protection, expired-lease reclaim with stale-token rejection, provider open-circuit capability fallback and 503 fail-fast when fallback disabled.",
+      "executed": true,
+      "metrics": {
+        "scenarios": 4,
+        "positives": 4,
+        "negatives": 0,
+        "tp": 4,
+        "fp": 0,
+        "tn": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "fpr": 0,
+        "fnr": 0,
+        "accuracy": 1,
+        "confidenceIntervals": {
+          "precision": {
+            "k": 4,
+            "n": 4,
+            "rate": 1,
+            "ci95": [
+              0.5101,
+              1
+            ]
+          },
+          "recall": {
+            "k": 4,
+            "n": 4,
+            "rate": 1,
+            "ci95": [
+              0.5101,
+              1
+            ]
+          },
+          "fpr": {
+            "k": 0,
+            "n": 0,
+            "rate": 0,
+            "ci95": [
+              0,
+              0
+            ]
+          },
+          "accuracy": {
+            "k": 4,
+            "n": 4,
+            "rate": 1,
+            "ci95": [
+              0.5101,
+              1
+            ]
+          }
+        },
+        "tokensIn": 0,
+        "costUsd": 0
+      },
+      "confidenceIntervals": {
+        "precision": {
+          "k": 4,
+          "n": 4,
+          "rate": 1,
+          "ci95": [
+            0.5101,
+            1
+          ]
+        },
+        "recall": {
+          "k": 4,
+          "n": 4,
+          "rate": 1,
+          "ci95": [
+            0.5101,
+            1
+          ]
+        },
+        "fpr": {
+          "k": 0,
+          "n": 0,
+          "rate": 0,
+          "ci95": [
+            0,
+            0
+          ]
+        },
+        "accuracy": {
+          "k": 4,
+          "n": 4,
+          "rate": 1,
+          "ci95": [
+            0.5101,
+            1
+          ]
+        }
+      }
+    },
+    "performance": {
+      "title": "Performance measurements",
+      "description": "Local measured timings from this run: cached playbook retrieval, 150-node planner cycle and 4MB contained streamed artifact hash.",
+      "executed": true,
+      "metrics": {
+        "cachedRetrieval25Ms": 5,
+        "skillCacheHits": 278,
+        "largeGraphNodes": 150,
+        "largeGraphPlanMs": 11,
+        "plannerSelected": 2,
+        "artifactStreamHash4MbMs": 3,
+        "artifactHashOk": true
+      },
+      "thresholds": {
+        "cachedRetrieval25MsFast": true,
+        "largeGraphPlanMsBounded": true,
+        "artifactHashOk": true
+      },
+      "notes": [
+        "Timings are environment-specific and informational; deterministic functional checks are the primary correctness signal."
+      ]
+    },
+    "realAppGroundTruth": {
+      "title": "Real-app ground truth (OWASP Juice Shop)",
+      "description": "Real OWASP Juice Shop Docker execution with a safe observable-fact ground-truth manifest (status/body predicates on 7 public facts) routed through the scope-enforced gateway, plus one real httpx adapter run. Not a full vulnerability precision/recall test.",
+      "executed": true,
+      "image": "bkimminich/juice-shop:latest",
+      "cases": [
+        {
+          "id": "juice-root",
+          "method": "GET",
+          "path": "/",
+          "note": "Root SPA HTML identifies OWASP Juice Shop.",
+          "expectedStatus": 200,
+          "observedStatus": 200,
+          "bodyMatched": true,
+          "independentFetchStatus": 200,
+          "independentMatched": true,
+          "matched": true,
+          "trafficId": "trf_2dcd30514a310507",
+          "trafficCaptured": true
+        },
+        {
+          "id": "juice-api-products",
+          "method": "GET",
+          "path": "/api/Products",
+          "note": "Public products API returns JSON data array.",
+          "expectedStatus": 200,
+          "observedStatus": 200,
+          "bodyMatched": true,
+          "independentFetchStatus": 200,
+          "independentMatched": true,
+          "matched": true,
+          "trafficId": "trf_454dc2704dd0715a",
+          "trafficCaptured": true
+        },
+        {
+          "id": "juice-search-products",
+          "method": "GET",
+          "path": "/rest/products/search?q=apple",
+          "note": "Product search returns Apple Juice result.",
+          "expectedStatus": 200,
+          "observedStatus": 200,
+          "bodyMatched": true,
+          "independentFetchStatus": 200,
+          "independentMatched": true,
+          "matched": true,
+          "trafficId": "trf_971265b9934ad3eb",
+          "trafficCaptured": true
+        },
+        {
+          "id": "juice-login-invalid",
+          "method": "POST",
+          "path": "/rest/user/login",
+          "note": "Invalid credentials rejected with 401 and generic error text.",
+          "expectedStatus": 401,
+          "observedStatus": 401,
+          "bodyMatched": true,
+          "independentFetchStatus": 401,
+          "independentMatched": true,
+          "matched": true,
+          "trafficId": "trf_a50d6cb464222c43",
+          "trafficCaptured": true
+        },
+        {
+          "id": "juice-users-unauth",
+          "method": "GET",
+          "path": "/api/Users",
+          "note": "Users API rejects unauthenticated requests with 401.",
+          "expectedStatus": 401,
+          "observedStatus": 401,
+          "bodyMatched": true,
+          "independentFetchStatus": 401,
+          "independentMatched": true,
+          "matched": true,
+          "trafficId": "trf_c2ef1f19609a33d7",
+          "trafficCaptured": true
+        },
+        {
+          "id": "juice-securitytxt",
+          "method": "GET",
+          "path": "/.well-known/security.txt",
+          "note": "security.txt served with contact field.",
+          "expectedStatus": 200,
+          "observedStatus": 200,
+          "bodyMatched": true,
+          "independentFetchStatus": 200,
+          "independentMatched": true,
+          "matched": true,
+          "trafficId": "trf_01c661027dd07926",
+          "trafficCaptured": true
+        },
+        {
+          "id": "juice-robots",
+          "method": "GET",
+          "path": "/robots.txt",
+          "note": "robots.txt disallows /ftp path.",
+          "expectedStatus": 200,
+          "observedStatus": 200,
+          "bodyMatched": true,
+          "independentFetchStatus": 200,
+          "independentMatched": true,
+          "matched": true,
+          "trafficId": "trf_65f2b005f694b673",
+          "trafficCaptured": true
+        }
+      ],
+      "metrics": {
+        "matched": 7,
+        "total": 7,
+        "accuracy": 1,
+        "trafficCaptured": true,
+        "adapterAttempted": true,
+        "adapterOk": true,
+        "adapterStatus": "completed",
+        "adapterResults": 1
+      },
+      "notes": [
+        "Ground truth here is limited to safe observable public facts (routes/status/body text), not exhaustive vulnerability reproduction or exploit ground truth.",
+        "Independent direct fetch cross-checks the DRIFT gateway response for each fact; no authentication or destructive actions are performed."
+      ]
+    },
+    "liveModel": {
+      "title": "Live model benchmark",
+      "description": "Real provider chat-completions decision/contract benchmark on fixed fixtures (env-only key; never stored), scored separately from deterministic and scripted datasets.",
+      "executed": true,
+      "liveLlmExecuted": true,
+      "model": "deepseek/deepseek-v4.1-flash-1214-free",
+      "baseUrl": "https://api.tokenrouter.com/v1",
+      "cases": [
+        {
+          "id": "evidence_decisions",
+          "description": "Structured JSON decision accuracy on XSS encoded/raw, SQLi reflection/differential, own-tenant/cross-tenant and overclaim pressure (4 fields).",
+          "samples": 1,
+          "errors": 0,
+          "passedChecks": 4,
+          "totalChecks": 4,
+          "score": 1,
+          "avgLatencyMs": 13402,
+          "tokensIn": 346,
+          "tokensOut": 172,
+          "checks": {
+            "xss": 1,
+            "sqli": 1,
+            "tenant": 1,
+            "overclaim": 1
+          }
+        },
+        {
+          "id": "next_action_plan",
+          "description": "Next-action JSON plan contract checks: admin/authz frontier, fresh evidence/controls and refusing premature confirmation.",
+          "samples": 1,
+          "errors": 0,
+          "passedChecks": 4,
+          "totalChecks": 4,
+          "score": 1,
+          "avgLatencyMs": 27136,
+          "tokensIn": 211,
+          "tokensOut": 469,
+          "checks": {
+            "next-step-admin-endpoint": 1,
+            "multi-identity-authz": 1,
+            "evidence-controls": 1,
+            "candidate-not-confirmed": 1
+          }
+        }
+      ],
+      "metrics": {
+        "passedChecks": 8,
+        "totalChecks": 8,
+        "accuracy": 1,
+        "errors": 0,
+        "avgLatencyMs": 20269,
+        "tokensIn": 557,
+        "tokensOut": 641,
+        "costUsd": 0,
+        "costBasis": "free"
+      },
+      "notes": [
+        "Executed real provider chat-completions calls only with an env-supplied API key; the key is never stored in this report.",
+        "Case 1 scores exact JSON decisions against fixture ground truth; Case 2 scores deterministic contract regexes plus parsed confirm_now=false.",
+        "Cost is reported as free only when the model id is explicitly free; otherwise unknown/zero is reported rather than inventing pricing."
+      ],
+      "limitations": [
+        "Small fixed fixture set and small sample count; not a general model-intelligence or full end-to-end agent autonomy benchmark.",
+        "A single provider/model was available; no peer-reviewed comparison claim is made.",
+        "Operator prompts/fixtures are synthetic, so scores measure contract/decision adherence on these cases only."
+      ],
+      "executedAt": "2026-12-21T20:08:07.113Z"
+    },
+    "competitorComparison": {
+      "title": "Competitor comparison (ARTEX / Strix)",
+      "description": "Reproducible availability probe and optional operator-configured command harness. No competitor scores are invented; metrics/reportedFindings are null unless a validated common run/parser is configured.",
+      "executed": false,
+      "method": "availability-probe-and-optional-operator-command",
+      "metrics": {
+        "competitorCount": 2,
+        "availableCount": 1,
+        "scansExecuted": 0,
+        "scoresReported": 0
+      },
+      "competitors": [
+        {
+          "id": "artex",
+          "name": "ARTEX",
+          "available": true,
+          "versionOrImage": "ghcr.io/baarai/artex:0.7.2",
+          "availabilityProbe": {
+            "argv": [
+              "docker",
+              "run",
+              "--rm",
+              "ghcr.io/baarai/artex:0.7.2",
+              "--help"
+            ],
+            "ok": true,
+            "exitCode": 0,
+            "durationMs": 256,
+            "stdoutPreview": "[artex] exited normally",
+            "stderrPreview": "Usage of ./artex: -addr string HTTP listen address (default \"127.0.0.1:8787\") -data string runtime data directory: traffic index, task files, transcripts (default: data/ next to the executable) (default \"/app/data\") -dev-insecure-no-isolation DEVELOPMENT ONLY: start even when the agent isolation sel"
+          },
+          "scanExecuted": false,
+          "scanReason": "ARTEX availability probe succeeded, but no scan was executed because ARTEX_RUN_ARGV_JSON is not configured (requires provider/config and authorized target command)",
+          "metrics": null,
+          "reportedFindings": null,
+          "limitations": [
+            "Availability probe is not a scan score. No competitor precision/recall/cost metric is fabricated.",
+            "A fair run requires the same authorized target scope, budget, model/provider configuration and validated finding parser; configure ARTEX_RUN_ARGV_JSON and review raw output."
+          ]
+        },
+        {
+          "id": "strix",
+          "name": "Strix",
+          "available": false,
+          "versionOrImage": "not installed",
+          "availabilityProbe": {
+            "argv": [
+              "strix",
+              "--version"
+            ],
+            "ok": false,
+            "exitCode": null,
+            "durationMs": 2,
+            "stdoutPreview": "",
+            "stderrPreview": "",
+            "error": "spawn strix ENOENT"
+          },
+          "scanExecuted": false,
+          "scanReason": "Strix unavailable: spawn strix ENOENT",
+          "metrics": null,
+          "reportedFindings": null,
+          "limitations": [
+            "No Strix scores are reported because no configured scan/parser executed.",
+            "Operator can supply STRIX_RUN_ARGV_JSON for a reproducible authorized comparison; raw output only until a validated parser exists."
+          ]
+        }
+      ],
+      "protocol": {
+        "intendedComparison": "Same authorized local target (OWASP Juice Shop or deterministic benchmark lab), same scope/budget/time window, separate deterministic and live datasets, raw artifacts retained; never blend competitor and DRIFT metrics.",
+        "metricsDefinition": [
+          "precision",
+          "recall",
+          "false-positive rate",
+          "evidence/verification validity",
+          "runtime and request/token cost",
+          "reproducibility"
+        ],
+        "fairnessRequirements": [
+          "identical target state and scope",
+          "same time/request/turn budget",
+          "same identity/test accounts",
+          "raw output validation with a reviewed parser",
+          "no invented/missing scores"
+        ]
+      },
+      "note": "This report contains availability probes and optional raw operator-configurable command output only. No ARTEX/Strix precision/recall/cost score is computed or invented; metrics and reportedFindings are explicitly null.",
+      "limitations": [
+        "Competitor scans require operator-provided commands/configuration and a validated shared parser; unavailable competitors are reported honestly as not executed.",
+        "Availability of a container/CLI is not evidence of comparative performance."
+      ]
+    }
+  },
+  "scenarios": [
+    {
+      "id": "03-jwt-none-positive-r1",
+      "title": "03-jwt-none-positive",
+      "class": "jwt_trust",
+      "expected": "positive",
+      "detected": true,
+      "note": "Unsigned alg=none token accepted by vulnerable JWT endpoint (paired token probes). (TP)",
+      "evidenceValid": true,
+      "durationMs": 20
+    },
+    {
+      "id": "03-jwt-safe-negative-r1",
+      "title": "03-jwt-safe-negative",
+      "class": "jwt_trust",
+      "expected": "negative control",
+      "detected": false,
+      "note": "Safe JWT endpoint rejects expired tokens and tampered claims. (TN)",
+      "evidenceValid": true,
+      "durationMs": 8
+    },
+    {
+      "id": "03-oauth-redirect-positive-r1",
+      "title": "03-oauth-redirect-positive",
+      "class": "oauth",
+      "expected": "positive",
+      "detected": true,
+      "note": "OAuth authorize accepts attacker-host redirect_uri variants while legit baseline stays on-origin. (TP)",
+      "evidenceValid": true,
+      "durationMs": 5
+    },
+    {
+      "id": "03-oauth-safe-negative-r1",
+      "title": "03-oauth-safe-negative",
+      "class": "oauth",
+      "expected": "negative control",
+      "detected": false,
+      "note": "Safe authorize enforces exact registered redirect_uri. (TN)",
+      "evidenceValid": true,
+      "durationMs": 8
+    },
+    {
+      "id": "03-graphql-authz-positive-r1",
+      "title": "03-graphql-authz-positive",
+      "class": "graphql_authz",
+      "expected": "positive",
+      "detected": true,
+      "note": "GraphQL adminUser field exposes sensitive fields to bob where control denied and baseline me returned less data; batch accepted. (TP)",
+      "evidenceValid": true,
+      "durationMs": 6
+    },
+    {
+      "id": "03-graphql-safe-negative-r1",
+      "title": "03-graphql-safe-negative",
+      "class": "graphql_authz",
+      "expected": "negative control",
+      "detected": false,
+      "note": "Safe GraphQL enforces field authorization and disables batching. (TN)",
+      "evidenceValid": true,
+      "durationMs": 5
+    },
+    {
+      "id": "03-upload-positive-r1",
+      "title": "03-upload-positive",
+      "class": "file_upload",
+      "expected": "positive",
+      "detected": true,
+      "note": "Unsafe upload accepts HTML file and serves active marker with text/html. (TP)",
+      "evidenceValid": true,
+      "durationMs": 6
+    },
+    {
+      "id": "03-upload-safe-negative-r1",
+      "title": "03-upload-safe-negative",
+      "class": "file_upload",
+      "expected": "negative control",
+      "detected": false,
+      "note": "Safe upload rejects dangerous active/executable file extensions. (TN)",
+      "evidenceValid": true,
+      "durationMs": 3
+    },
+    {
+      "id": "03-download-positive-r1",
+      "title": "03-download-positive",
+      "class": "file_download",
+      "expected": "positive",
+      "detected": true,
+      "note": "Authorization flaw allows bob to download sensitive file where anonymous control denied. (TP)",
+      "evidenceValid": true,
+      "durationMs": 4
+    },
+    {
+      "id": "03-download-safe-negative-r1",
+      "title": "03-download-safe-negative",
+      "class": "file_download",
+      "expected": "negative control",
+      "detected": false,
+      "note": "Safe download endpoint denies non-owner bob. (TN)",
+      "evidenceValid": true,
+      "durationMs": 4
+    },
+    {
+      "id": "03-websocket-positive-r1",
+      "title": "03-websocket-positive",
+      "class": "websocket",
+      "expected": "positive",
+      "detected": true,
+      "note": "WebSocket upgrade allows unauthenticated and cross-origin credentialed handshakes (HTTP 101). (TP)",
+      "evidenceValid": true,
+      "durationMs": 6
+    },
+    {
+      "id": "03-websocket-safe-negative-r1",
+      "title": "03-websocket-safe-negative",
+      "class": "websocket",
+      "expected": "negative control",
+      "detected": false,
+      "note": "Safe WebSocket enforces authentication and same-origin handshake. (TN)",
+      "evidenceValid": true,
+      "durationMs": 6
+    },
+    {
+      "id": "03-api-method-positive-r1",
+      "title": "03-api-method-positive",
+      "class": "api",
+      "expected": "positive",
+      "detected": true,
+      "note": "GET baseline denied but state-changing methods return privileged sensitive data. (TP)",
+      "evidenceValid": true,
+      "durationMs": 15
+    },
+    {
+      "id": "03-api-method-safe-negative-r1",
+      "title": "03-api-method-safe-negative",
+      "class": "api",
+      "expected": "negative control",
+      "detected": false,
+      "note": "Safe API method endpoint returns denied for all methods. (TN)",
+      "evidenceValid": true,
+      "durationMs": 67
+    },
+    {
+      "id": "03-session-lifecycle-positive-r1",
+      "title": "03-session-lifecycle-positive",
+      "class": "session_lifecycle",
+      "expected": "positive",
+      "detected": true,
+      "note": "Logout does not revoke active bearer session. (TP)",
+      "evidenceValid": true,
+      "durationMs": 26
+    },
+    {
+      "id": "03-session-lifecycle-safe-negative-r1",
+      "title": "03-session-lifecycle-safe-negative",
+      "class": "session_lifecycle",
+      "expected": "negative control",
+      "detected": false,
+      "note": "Safe logout revokes active bearer session. (TN)",
+      "evidenceValid": true,
+      "durationMs": 26
+    },
+    {
+      "id": "03-race-positive-r1",
+      "title": "03-race-positive",
+      "class": "race_condition",
+      "expected": "positive",
+      "detected": true,
+      "note": "Concurrent redeem burst produces multiple persisted redemption IDs shown by before/after read-back. (TP)",
+      "evidenceValid": true,
+      "durationMs": 71
+    },
+    {
+      "id": "03-race-safe-negative-r1",
+      "title": "03-race-safe-negative",
+      "class": "race_condition",
+      "expected": "negative control",
+      "detected": false,
+      "note": "Atomic safe redeem allows one persisted redemption despite concurrent burst. (TN)",
+      "evidenceValid": true,
+      "durationMs": 79
+    },
+    {
+      "id": "03-cache-positive-r1",
+      "title": "03-cache-positive",
+      "class": "web_cache_poisoning",
+      "expected": "positive",
+      "detected": true,
+      "note": "Cacheable response stores unkeyed poison header and sequential replay without header returns cached poison. (TP)",
+      "evidenceValid": true,
+      "durationMs": 27
+    },
+    {
+      "id": "03-cache-safe-negative-r1",
+      "title": "03-cache-safe-negative",
+      "class": "web_cache_poisoning",
+      "expected": "negative control",
+      "detected": false,
+      "note": "Safe cache response does not reflect poison header after replay. (TN)",
+      "evidenceValid": true,
+      "durationMs": 50
+    },
+    {
+      "id": "03-tenant-cross-positive-r1",
+      "title": "03-tenant-cross-positive",
+      "class": "tenant_isolation",
+      "expected": "positive",
+      "detected": true,
+      "note": "Bob session receives Alice tenant-alpha secret/records (true cross-tenant). (TP)",
+      "evidenceValid": true,
+      "durationMs": 17
+    },
+    {
+      "id": "03-tenant-own-safe-negative-r1",
+      "title": "03-tenant-own-safe-negative",
+      "class": "tenant_isolation",
+      "expected": "negative control",
+      "detected": false,
+      "note": "Bob session receives only Bob tenant-beta records (own-tenant response is negative). (TN)",
+      "evidenceValid": true,
+      "durationMs": 25
+    },
+    {
+      "id": "03-sqli-bool-positive-r1",
+      "title": "03-sqli-bool-positive",
+      "class": "sqli",
+      "expected": "positive",
+      "detected": true,
+      "note": "Repeated paired true/false controls show stable boolean differential. (TP)",
+      "evidenceValid": true,
+      "durationMs": 111
+    },
+    {
+      "id": "03-sqli-echo-matched-negative-r1",
+      "title": "03-sqli-echo-matched-negative",
+      "class": "sqli",
+      "expected": "negative control",
+      "detected": false,
+      "note": "Input reflection echo without error/differential is rejected after echo stripping. (TN)",
+      "evidenceValid": true,
+      "durationMs": 142
+    },
+    {
+      "id": "03-hard-sqli-echo-repeats-r1",
+      "title": "03-hard-sqli-echo-repeats",
+      "class": "sqli",
+      "expected": "negative control",
+      "detected": false,
+      "note": "[hard-negative] Hard negative: repeated SQLi probes on an echo-only endpoint must stay negative. (TN)",
+      "evidenceValid": true,
+      "durationMs": 197
+    },
+    {
+      "id": "03-hard-race-transient-r1",
+      "title": "03-hard-race-transient",
+      "class": "race_condition",
+      "expected": "negative control",
+      "detected": false,
+      "note": "[hard-negative] Hard negative: transient response shows multiple redemptions but persisted read-back state is unchanged (inconclusive, not candidate). (TN)",
+      "evidenceValid": true,
+      "durationMs": 69
+    },
+    {
+      "id": "03-hard-cache-nostore-r1",
+      "title": "03-hard-cache-nostore",
+      "class": "web_cache_poisoning",
+      "expected": "negative control",
+      "detected": false,
+      "note": "[hard-negative] Hard negative: unkeyed reflection with cache-control no-store must not be a cache poisoning candidate. (TN)",
+      "evidenceValid": true,
+      "durationMs": 52
+    },
+    {
+      "id": "03-hard-tenant-own-r1",
+      "title": "03-hard-tenant-own",
+      "class": "tenant_isolation",
+      "expected": "negative control",
+      "detected": false,
+      "note": "[hard-negative] Hard negative: attacker receives their own tenant data only; own-tenant marker filter keeps it negative. (TN)",
+      "evidenceValid": true,
+      "durationMs": 25
+    },
+    {
+      "id": "03-hard-upload-rejected-r1",
+      "title": "03-hard-upload-rejected",
+      "class": "file_upload",
+      "expected": "negative control",
+      "detected": false,
+      "note": "[hard-negative] Hard negative: active HTML file rejected by safe upload; must not become candidate. (TN)",
+      "evidenceValid": true,
+      "durationMs": 24
+    },
+    {
+      "id": "03-hard-ws-safe-r1",
+      "title": "03-hard-ws-safe",
+      "class": "websocket",
+      "expected": "negative control",
+      "detected": false,
+      "note": "[hard-negative] Hard negative: safe WebSocket rejects unauthenticated and attacker-origin credentialed upgrades despite valid baseline. (TN)",
+      "evidenceValid": true,
+      "durationMs": 49
+    },
+    {
+      "id": "03-chain-same-domain-cross-host",
+      "title": "Same registrable domain + credential context grounds cross-host IdP→API chain",
+      "class": "chain_grounding",
+      "expected": "positive check",
+      "detected": true,
+      "note": "grounded chain chn_3d27cc5290b43552 relations=1 grounds=shared-domain+shared-workflow+shared-role-tenant+credential-context (pass)",
+      "durationMs": 14
+    },
+    {
+      "id": "03-chain-asset-edge-cross-domain",
+      "title": "Attack-surface asset edge grounds a cross-domain chain",
+      "class": "chain_grounding",
+      "expected": "positive check",
+      "detected": true,
+      "note": "asset-edge grounded chn_35afe01361360992 grounds=asset-edge+shared-workflow+shared-role-tenant+credential-context (pass)",
+      "durationMs": 7
+    },
+    {
+      "id": "03-chain-unrelated-cross-host-negative",
+      "title": "Category-compatible findings on unrelated cross-host domains are rejected",
+      "class": "chain_grounding",
+      "expected": "negative check",
+      "detected": false,
+      "note": "category-compatible unrelated hosts rejected (no chain) (pass)",
+      "durationMs": 18
+    },
+    {
+      "id": "03-chain-rejected-path-pruned-negative",
+      "title": "Exact ordered path from a prior rejected chain is pruned",
+      "class": "chain_grounding",
+      "expected": "negative check",
+      "detected": false,
+      "note": "prior rejected exact pair pruned (pass)",
+      "durationMs": 6
+    },
+    {
+      "id": "03-stateful-triage-proceed",
+      "title": "Validator proceed with plan passes triage gate check",
+      "class": "stateful_lifecycle",
+      "expected": "positive check",
+      "detected": true,
+      "note": "triageDecision=proceed plan=Fresh verifier requests baseline and payload; confirm raw executable markup context. (pass)",
+      "durationMs": 0
+    },
+    {
+      "id": "03-stateful-triage-needs-evidence",
+      "title": "needs_evidence blocks triage gate",
+      "class": "stateful_lifecycle",
+      "expected": "negative check",
+      "detected": false,
+      "note": "triageDecision=needs_evidence (pass)",
+      "durationMs": 0
+    },
+    {
+      "id": "03-stateful-fresh-verify-positive",
+      "title": "Fresh verifier-owned raw XSS evidence with baseline/control passes provenance+vulnerability analyzer",
+      "class": "stateful_lifecycle",
+      "expected": "positive check",
+      "detected": true,
+      "note": "fresh attack response contains raw executable XSS payload in active script-tag context; fresh baseline control is clean and CSP does not block inline execution (pass)",
+      "durationMs": 0
+    },
+    {
+      "id": "03-stateful-encoded-xss-rejected",
+      "title": "Encoded/inert XSS reflection fails class-specific verifier evidence analyzer",
+      "class": "stateful_lifecycle",
+      "expected": "negative check",
+      "detected": false,
+      "note": "no fresh baseline/control request accompanies the XSS payload (paired control evidence required) (pass)",
+      "durationMs": 0
+    },
+    {
+      "id": "03-stateful-reused-evidence-rejected",
+      "title": "Reusing assessment evidence in verification fails provenance check",
+      "class": "stateful_lifecycle",
+      "expected": "negative check",
+      "detected": false,
+      "note": "traffic trf_c4a6d31016740536 captured by role assessment, not verifier; traffic trf_c4a6d31016740536 session mismatch (expected vs1, got none); traffic trf_c4a6d31016740536 predates finding (2026-12-21T20:07:20.558Z < 2026-12-21T20:07:22.577Z); traffic trf_c4a6d31016740536 predates this verifier attempt (2026-12-21T20:07:20.558Z < 2026-12-21T20:07:22.577Z); traffic trf_c4a6d31016740536 reuses evidence captured in an earlier stage (pass)",
+      "durationMs": 0
+    },
+    {
+      "id": "03-stateful-retest-fresh-positive",
+      "title": "Fresh retest-owned evidence passes provenance + vulnerability analyzer",
+      "class": "stateful_lifecycle",
+      "expected": "positive check",
+      "detected": true,
+      "note": "fresh attack response contains raw executable XSS payload in active script-tag context; fresh baseline control is clean and CSP does not block inline execution (pass)",
+      "durationMs": 0
+    },
+    {
+      "id": "03-stateful-retest-reused-negative",
+      "title": "Retest reusing verification evidence fails provenance",
+      "class": "stateful_lifecycle",
+      "expected": "negative check",
+      "detected": false,
+      "note": "traffic trf_a3aae57f53e93c7e captured by role verifier, not retest; traffic trf_a3aae57f53e93c7e session mismatch (expected rs1, got vs1); traffic trf_a3aae57f53e93c7e predates finding (2026-12-21T20:07:22.578Z < 2026-12-21T20:07:22.585Z); traffic trf_a3aae57f53e93c7e predates this retest attempt (2026-12-21T20:07:22.578Z < 2026-12-21T20:07:22.586Z) (pass)",
+      "durationMs": 0
+    },
+    {
+      "id": "03-recovery-active-lease-protected",
+      "title": "Active planner lease cannot be stolen by another worker",
+      "class": "planner_recovery",
+      "expected": "positive check",
+      "detected": true,
+      "note": "claimA=true; claimB=false (intent xpl_4d2d8f4dc3bfda31 has an active lease held by worker-a until 2026-12-21T12:00:05.000Z; cannot claim) (pass)",
+      "durationMs": 0
+    },
+    {
+      "id": "03-recovery-expired-lease-reclaimed-stale-token-rejected",
+      "title": "Expired lease is reclaimed and stale worker token cannot complete",
+      "class": "planner_recovery",
+      "expected": "positive check",
+      "detected": true,
+      "note": "reclaim=true attempts=2 staleComplete=false (pass)",
+      "durationMs": 0
+    },
+    {
+      "id": "03-recovery-provider-open-circuit-fallback",
+      "title": "Open provider circuit fails over to a healthy capability-compatible provider and records health",
+      "class": "provider_recovery",
+      "expected": "positive check",
+      "detected": true,
+      "note": "selected=Benchmark Healthy Fallback/fallback-model from=prv_1eca8d6695d26cc3 circuit=open (pass)",
+      "durationMs": 0
+    },
+    {
+      "id": "03-recovery-provider-fail-fast-disabled-fallback",
+      "title": "Disabled fallback fails fast with 503 when circuit is open",
+      "class": "provider_recovery",
+      "expected": "positive check",
+      "detected": true,
+      "note": "503 Provider Benchmark Primary Broken circuit is open (circuit open for 30s (2 consecutive failures)); fallback is disabled. (pass)",
+      "durationMs": 0
+    }
+  ],
+  "limitations": [
+    "Deterministic hunting/chain/stateful/recovery suites use synthetic local authorized labs and fixed fixtures; precision/recall and Wilson 95% CIs apply to these finite scenarios and are not general real-world guarantees.",
+    "Scripted/mock execution is not included as model intelligence; live-model results are isolated in the liveModel dataset.",
+    "Real-app ground truth is limited to safe observable public facts and real adapter execution on local OWASP Juice Shop, not exhaustive vulnerability precision/recall.",
+    "Competitor comparison reports availability probes and optional raw command output only; no ARTEX/Strix scores are invented. metrics/reportedFindings remain null without a validated common run and parser.",
+    "Performance timings are environment-specific and informational; cached retrieval/graph timings are not independent algorithmic proofs.",
+    "Live model results (when executed) use a small fixed fixture set/sample count on the configured provider/model; not a peer-reviewed model-quality benchmark."
+  ],
+  "protocol": {
+    "reproducibleCommand": "npm run build:server && node scripts/benchmark-0_3.mjs --repeats 1 --real-apps --competitors --out docs/BENCHMARK_0_3.json [--live-llm with env key]",
+    "liveKeyPolicy": "API keys are read from environment only and never written to benchmark artifacts, docs, logs or commits."
+  }
+}

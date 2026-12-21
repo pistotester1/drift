@@ -29,7 +29,7 @@ drift settings set --plannerUseLlm on --plannerMaxCycles 24 --maxParallelSpecial
 
 - `drift settings show` displays v5 planning/prompt/validation settings.
 - Gateway tool `drift_planner` supports `goal`, `hypothesis`, `intent`, `claim`, `heartbeat`, `complete`, `fail`, `cycle`, `replan`, `cycles`; `drift_impact` supports `apply_upgrade`.
-- `drift benchmark` renders the latest benchmark document, including v5 datasets when `docs/BENCHMARK_V5.json` is selected by the server; `node scripts/benchmark-v5.mjs --real-apps --out docs/BENCHMARK_V5.json` regenerates it.
+- `drift benchmark` renders the latest benchmark document (0.3 artifact preferred when `docs/BENCHMARK_0_3.json` exists, otherwise v5/v4/v3); `node scripts/benchmark-v5.mjs --real-apps --out docs/BENCHMARK_V5.json` regenerates it.
 - CLI v5 parity is tested in `tests/v4-cli.test.ts` (`prompts eval`, `prompts ab`, `playbooks`, settings) and existing chat/chain/impact/policy flows continue to pass.
 
 ## Server lifecycle
@@ -344,6 +344,11 @@ drift exploration show <task-id>
 drift exploration seed <task-id>
 drift exploration update <task-id> <node-id> --status open|in_progress|done|blocked|dead|superseded
 drift benchmark [--json]
+
+# Expanded 0.3 benchmark (deterministic + real app ground truth + competitor probes)
+npm run benchmark:0_3
+# Live model benchmark with env-only key (never pass/persist the key in repo):
+TOKENROUTER_API_KEY=… node scripts/benchmark-0_3.mjs --repeats 1 --real-apps --competitors --live-llm --model <model-id> --out docs/BENCHMARK_0_3.json
 ```
 
 ### Task, settings & coverage v4 options

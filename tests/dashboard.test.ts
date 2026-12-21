@@ -295,7 +295,7 @@ test('dashboard v2: attack surface, knowledge CRUD, agent fleet, tools & playboo
   await page.locator('.health-hero').waitFor({ timeout: 8000 });
   await page.locator('.health-check', { hasText: 'SQLite database integrity' }).locator('.badge', { hasText: 'Ok' }).waitFor({ timeout: 8000 });
   assert.ok((await page.locator('.health-checks .health-check').count()) >= 6);
-  assert.ok((await page.locator('.page').innerText()).includes('DRIFT v0.2.1'));
+  assert.ok((await page.locator('.page').innerText()).includes('DRIFT v0.3.0'));
   await page.getByRole('button', { name: 'Run checks' }).click();
   await page.locator('.health-hero').waitFor();
   await shot('20-system-health');
@@ -579,15 +579,18 @@ test('dashboard v4: chat workspace (policy ask -> manual auth -> live engagement
   // 8. Benchmarks page: newest artifact shows separated datasets, limitations and scenario table.
   await page.locator('.nav-link', { hasText: 'Benchmarks' }).click();
   await page.locator('.page-title', { hasText: 'Benchmark results' }).waitFor({ timeout: 10000 });
-  await page.locator('.badge', { hasText: 'BENCHMARK_V5.json' }).waitFor({ timeout: 10000 });
+  await page.locator('.badge', { hasText: 'BENCHMARK_0_3.json' }).waitFor({ timeout: 10000 });
   const benchText = (await page.locator('.page').innerText()).toLowerCase();
-  assert.ok(benchText.includes('v5 development'));
-  assert.ok(benchText.includes('blind held-out'));
-  assert.ok(benchText.includes('scripted mock-llm end-to-end pipeline'));
-  assert.ok(benchText.includes('live llm end-to-end benchmark'));
+  assert.ok(benchText.includes('hunting new classes'));
+  assert.ok(benchText.includes('hard negatives'));
+  assert.ok(benchText.includes('chain grounding'));
+  assert.ok(benchText.includes('stateful lifecycle'));
+  assert.ok(benchText.includes('real-app ground truth'));
+  assert.ok(benchText.includes('live model benchmark'));
+  assert.ok(benchText.includes('competitor comparison'));
   assert.ok(benchText.includes('not executed'));
   assert.ok(benchText.includes('limitations'));
-  assert.ok((await page.locator('table.table tbody tr').count()) >= 36);
+  assert.ok((await page.locator('table.table tbody tr').count()) >= 45);
   await shot('31-benchmarks');
 
   // 9. Main findings list stays promoted-only; internal candidate is not listed.

@@ -17,7 +17,7 @@ async function tool(t: TestServer, taskId: string, role: string, token: string, 
   return r.data;
 }
 
-test('0.2.1 artifact hardening: realpath containment rejects outside files and symlink escapes, streams large files, and evidence manifests never hash escaped paths', async () => {
+test('0.3.0 artifact hardening: realpath containment rejects outside files and symlink escapes, streams large files, and evidence manifests never hash escaped paths', async () => {
   const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'drift-art-outside-'));
   const t = await startTestServer();
   try {
@@ -67,7 +67,7 @@ test('0.2.1 artifact hardening: realpath containment rejects outside files and s
   } finally { await t.close(); try { fs.rmSync(outsideDir, { recursive: true, force: true }); } catch { /* ignore */ } }
 });
 
-test('0.2.1 concurrency/recovery: expired planner leases are recovered without duplicate dispatch, stale claim tokens cannot complete/fail, concurrent claims have one winner, and concurrent validator triage is single-shot', { timeout: 30000 }, async () => {
+test('0.3.0 concurrency/recovery: expired planner leases are recovered without duplicate dispatch, stale claim tokens cannot complete/fail, concurrent claims have one winner, and concurrent validator triage is single-shot', { timeout: 30000 }, async () => {
   const t = await startTestServer();
   try {
     const project = await t.api('POST', '/api/projects', { name: 'Concurrency hardening' });
@@ -135,7 +135,7 @@ test('0.2.1 concurrency/recovery: expired planner leases are recovered without d
   } finally { await t.close(); }
 });
 
-test('0.2.1 performance: playbook file cache avoids repeated disk reads, retrieval stays deterministic, and large planner graphs plan within bounded time', { timeout: 30000 }, async () => {
+test('0.3.0 performance: playbook file cache avoids repeated disk reads, retrieval stays deterministic, and large planner graphs plan within bounded time', { timeout: 30000 }, async () => {
   const before = skillCacheDiagnostics();
   const a = getSkill('xss');
   assert.ok(a && a.content.includes('## Testing methodology'));
@@ -171,14 +171,14 @@ test('0.2.1 performance: playbook file cache avoids repeated disk reads, retriev
   } finally { await t.close(); }
 });
 
-test('0.2.1 adapter edge cases: timeout kills process group and still settles when a detached grandchild holds stdio, malformed JSON is bounded/warned, and oversized output is hard-capped with bounded artifact', { timeout: 45000 }, async () => {
+test('0.3.0 adapter edge cases: timeout kills process group and still settles when a detached grandchild holds stdio, malformed JSON is bounded/warned, and oversized output is hard-capped with bounded artifact', { timeout: 45000 }, async () => {
   const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'drift-hardening-tools-'));
   const pidFile = path.join(binDir, 'grandchild.pid');
   const targetServer = http.createServer((_req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<html><title>adapter hardening</title><body>ok</body></html>'); });
   await new Promise<void>((r) => targetServer.listen(0, '127.0.0.1', () => r()));
   const targetBase = `http://127.0.0.1:${(targetServer.address() as { port: number }).port}`;
   const script = path.join(binDir, 'mock-httpx');
-  fs.writeFileSync(script, `#!${process.execPath}\n${`const fs = require('fs'); const { spawn } = require('child_process');\nconst args = process.argv.slice(2);\nif (args.includes('-version')) { console.log('mock-httpx 0.2.1'); process.exit(0); }\nconst li = args.indexOf('-l');\nconst target = fs.readFileSync(args[li + 1], 'utf8').trim().split(/\\r?\\n/)[0];\nif (target.includes('/hang')) {\n  const g = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });\n  fs.writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));\n  setTimeout(() => {}, 30000);\n} else if (target.includes('/malformed')) {\n  console.log('{not valid json');\n  console.log(JSON.stringify({ url: target, status_code: 200, title: 'ok', input: target }));\n} else if (target.includes('/huge')) {\n  process.stdout.write('x'.repeat(9 * 1024 * 1024));\n} else {\n  console.log(JSON.stringify({ url: target, status_code: 200, title: 'ok', input: target }));\n}\n`}\n`, { mode: 0o755 });
+  fs.writeFileSync(script, `#!${process.execPath}\n${`const fs = require('fs'); const { spawn } = require('child_process');\nconst args = process.argv.slice(2);\nif (args.includes('-version')) { console.log('mock-httpx 0.3.0'); process.exit(0); }\nconst li = args.indexOf('-l');\nconst target = fs.readFileSync(args[li + 1], 'utf8').trim().split(/\\r?\\n/)[0];\nif (target.includes('/hang')) {\n  const g = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });\n  fs.writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));\n  setTimeout(() => {}, 30000);\n} else if (target.includes('/malformed')) {\n  console.log('{not valid json');\n  console.log(JSON.stringify({ url: target, status_code: 200, title: 'ok', input: target }));\n} else if (target.includes('/huge')) {\n  process.stdout.write('x'.repeat(9 * 1024 * 1024));\n} else {\n  console.log(JSON.stringify({ url: target, status_code: 200, title: 'ok', input: target }));\n}\n`}\n`, { mode: 0o755 });
   const savedHttp = process.env.DRIFT_TOOL_HTTPX_PATH;
   const savedLimits = { externalTimeout: 0 };
   const t = await startTestServer();
@@ -232,7 +232,7 @@ test('0.2.1 adapter edge cases: timeout kills process group and still settles wh
 });
 
 const browserAvailable = Boolean(findBrowserExecutable());
-test('0.2.1 browser recovery: closing/crashing a browser session while an action is in flight fails cleanly and the next action relaunches a fresh session', { timeout: 30000, skip: !browserAvailable ? 'no Chromium/Chrome/Edge executable available' : false }, async () => {
+test('0.3.0 browser recovery: closing/crashing a browser session while an action is in flight fails cleanly and the next action relaunches a fresh session', { timeout: 30000, skip: !browserAvailable ? 'no Chromium/Chrome/Edge executable available' : false }, async () => {
   const site = http.createServer((_req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<html><head><title>Recovery Lab</title></head><body><h1>recovery</h1></body></html>'); });
   await new Promise<void>((r) => site.listen(0, '127.0.0.1', () => r()));
   const url = `http://127.0.0.1:${(site.address() as { port: number }).port}`;
@@ -263,7 +263,7 @@ test('0.2.1 browser recovery: closing/crashing a browser session while an action
   } finally { await t.close(); await new Promise<void>((r) => site.close(() => r())); }
 });
 
-test('0.2.1 restart/migration integrity: reopening the same data dir keeps schema v5 idempotently with DB integrity ok and product version 0.2.1', async () => {
+test('0.3.0 restart/migration integrity: reopening the same data dir keeps schema v5 idempotently with DB integrity ok and product version 0.3.0', async () => {
   const dataDir = makeTempDir('drift-0_2_1-restart-');
   let t = await startTestServer({ dataDir });
   let projectId = ''; let taskId = '';
@@ -273,8 +273,8 @@ test('0.2.1 restart/migration integrity: reopening the same data dir keeps schem
     const task = await t.api('POST', '/api/tasks', { projectId, title: 'Restart integrity task', targets: ['http://127.0.0.1:4100'], scope: [{ type: 'url', value: 'http://127.0.0.1:4100' }], authorized: true, authorizationNote: 'owned lab', maxTurns: 10 });
     taskId = task.id;
     const health = await t.api('GET', '/api/health');
-    assert.equal(health.version, '0.2.1');
-    assert.equal(VERSION, '0.2.1');
+    assert.equal(health.version, '0.3.0');
+    assert.equal(VERSION, '0.3.0');
   } finally { await t.close({ keepFiles: true }); }
   t = await startTestServer({ dataDir });
   try {
@@ -285,6 +285,6 @@ test('0.2.1 restart/migration integrity: reopening the same data dir keeps schem
     const check = t.platform.db.raw.prepare('PRAGMA quick_check').get() as Record<string, unknown>;
     assert.equal(String(Object.values(check ?? {})[0]), 'ok');
     const health = await t.api('GET', '/api/health');
-    assert.equal(health.version, '0.2.1');
+    assert.equal(health.version, '0.3.0');
   } finally { await t.close(); }
 });

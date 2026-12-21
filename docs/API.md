@@ -316,7 +316,7 @@ Discovery never infers authorization from DNS/public access; unrelated assets in
 | POST | `/api/tasks/:id/impacts/propose` | Propose controlled impact hypotheses from promoted findings |
 | GET | `/api/impact-assessments?task_id=&project_id=&finding_id=&status=` (alias `/api/impacts`) | List impact assessments |
 | GET | `/api/impact-assessments/:id` | Impact assessment detail with finding |
-| GET | `/api/benchmark` | Latest benchmark artifact (`docs/BENCHMARK_V4.json` with v3 fallback) for dashboard/CLI |
+| GET | `/api/benchmark` | Latest benchmark artifact, preferring `docs/BENCHMARK_0_3.json` then earlier 0.x artifacts, then `BENCHMARK_V5/V4/V3.json` for dashboard/CLI |
 
 ### Task, settings, catalog & coverage additions
 

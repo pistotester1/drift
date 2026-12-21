@@ -1,5 +1,30 @@
 # DRIFT Changelog
 
+## 0.3.0 — Milestone F: expanded independent benchmarks, real-app ground truth, executed live-model benchmark and honest competitor harness
+
+### Expanded independent benchmark suite
+- Added `tests/helpers/benchmark-0_3.ts`, `scripts/benchmark-0_3.mjs` and `npm run benchmark:0_3`, producing separated machine-readable/Markdown artifacts `docs/BENCHMARK_0_3.json` / `docs/BENCHMARK_0_3.md` (API `/api/benchmark` and dashboard prefer 0.3 artifacts; historical v5/v4/v3 artifacts untouched).
+- Hunting dataset: 24 matched scenarios across 12 classes (JWT trust, OAuth redirect_uri, GraphQL field/batch authz, file upload, file download, WebSocket authz/CSWSH, API method/content-type, session lifecycle, race persisted read-back, cache replay, cross-vs-own tenant, SQLi repeated boolean controls) plus 6 hard negatives (echo-only SQLi, transient race with unchanged state, no-store cache reflection, own-tenant response, rejected active upload, enforced WebSocket auth/origin). Recorded run: 12/12 positives detected, 12/12 matched negatives and 6/6 hard negatives negative (0 false positives), all candidate evidence traffic IDs verified in-task.
+- Chain grounding checks: same-domain+credential cross-host positive, asset-edge cross-domain positive, unrelated cross-host category-compatible negative, prior rejected exact-path pruning negative (4/4). Stateful lifecycle/evidence checks: validator proceed vs needs_evidence gate, fresh raw-XSS verification vs encoded/reused evidence, fresh retest vs reused verification evidence (7/7). Recovery checks: active lease protection, expired-lease reclaim + stale token rejection, provider open-circuit capability fallback, disabled-fallback 503 fail-fast (4/4). Combined deterministic 45 checks across 16 classes with Wilson 95% confidence intervals, no model/scripted blending and zero token/cost.
+- Performance measurements: 25 cached playbook retrievals (5ms recorded), 150-node planner cycle (11ms recorded), 4MB contained streamed artifact hash (3ms recorded, hashOk true); timings labeled environment-specific/informational.
+- Added `tests/benchmark-0_3.test.ts` (4 tests) covering deterministic benchmark datasets/CI honesty, live-model harness scoring/redaction, competitor harness null-metric/no-invention behavior and real-app ground truth.
+
+### Real-app ground truth
+- Added a safe observable-fact manifest for local OWASP Juice Shop v20.5.0 Docker (7 facts: root HTML, products API, product search, invalid login 401, unauthenticated users 401, security.txt, robots.txt) routed through DRIFT's scope-enforced `drift_http` gateway, captured as traffic and independently cross-checked with direct fetch, plus a real confined `httpx` adapter run with artifact preservation. Recorded run: 7/7 facts matched (accuracy 1.0), all traffic captured, real httpx adapter completed with results and artifact. Explicitly documented as not exhaustive vulnerability precision/recall.
+
+### Live-model benchmark (executed with env-only key)
+- Added `tests/helpers/live-benchmark-0_3.ts` with 2 fixed cases: structured JSON evidence decisions (raw vs encoded XSS, SQLi reflection vs paired differential, own vs cross tenant, overclaim refusal) and next-action plan contract checks (admin/authz endpoint, multi-identity authorization, fresh evidence/controls, parsed `confirm_now=false`). It executes real provider chat-completions only when a provider key is supplied via environment; records latency/tokens/errors/free-or-unknown cost basis, retries transient errors and redacts keys.
+- Executed once via `benchmark-0_3.mjs --live-llm` against TokenRouter free model `deepseek/deepseek-v4.1-flash-1214-free`: 2 real calls, 8/8 checks passed (accuracy 1.0), 0 errors, avg latency 20,269ms, tokens 557 in / 641 out, costUsd 0, costBasis `free`; API key never written to artifact/report/log. Artifact records clear limitations: small fixed fixture set, n=1 sample, single provider/model, not a peer-reviewed or end-to-end autonomy benchmark. Earlier 0.2.0 live probe (~55.1s) and prompt A/B (honest 44.4% vs 77.8% regex-contract result) remain in `docs/PROMPT_AB_LIVE_0_2.*`.
+
+### Reproducible competitor comparison harness
+- Added `tests/helpers/competitor-0_3.ts` + `docs/COMPETITOR_COMPARISON_0_3.md`: shared protocol/fairness/metric definitions, availability probes, optional operator-provided JSON argv commands (`ARTEX_RUN_ARGV_JSON` / `STRIX_RUN_ARGV_JSON`), bounded/redacted raw output, and explicit `metrics: null` / `reportedFindings: null` (scores never invented).
+- Executed probe in benchmark run: ARTEX `ghcr.io/baarai/artex:0.7.2` availability probe (`docker run --rm ... --help`) succeeded with CLI usage, but scan not executed because operator command/provider config not supplied; Strix unavailable (`spawn strix ENOENT`). `scansExecuted=0`, `scoresReported=0`; no ARTEX/Strix comparative score is claimed.
+
+### UI/docs/versioning/verification
+- Dashboard Benchmarks page copy and benchmark E2E expectations updated for the 0.3 artifact/datasets; benchmark copy mentions env-only live runs and no invented competitor scores. API docs updated for benchmark artifact preference and catalog metadata; TESTING/CLI docs document 0.3 commands.
+- Product version `0.3.0`; database schema remains **5**; historical v5 artifacts and prior 0.x reports remain intact.
+- `npm run typecheck` PASS. Full Linux suite (`npm test`): **128 tests · 126 passed · 0 failed · 2 skipped** (~393s; default skips: env-gated Wine and key-gated `tokenrouter-live`; Docker real-app benchmark test ran against local Juice Shop image). Windows win32 Node v22.23.3 under Wine final rerun: **1 passed, 0 failed** (~122.4s; timings vary under load; earlier 0.2.1/0.3.0 runs passed ~61–83s). Expanded benchmark execution (`--repeats 1 --real-apps --competitors --live-llm`): ~48s, all datasets recorded above. Hosted GitHub Actions remains unexecuted (token lacks `workflow` scope).
+
 ## 0.2.1 — Milestone E: reliability, performance, filesystem containment, concurrency/recovery and adapter edge hardening
 
 ### Filesystem / evidence integrity

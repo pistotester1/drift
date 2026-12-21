@@ -15,14 +15,16 @@ node --test --test-concurrency=1 dist/tests/v3-*.test.js dist/tests/v4-*.test.js
 npm run test:dashboard   # Playwright dashboard E2E (v1 flows + v2 pages/command palette/responsive)
 npm run test:wine        # real win32 Node under Wine (env required)
 npm run test:v5          # v5 core/resilience/tools/benchmark/dashboard suites
-node scripts/benchmark-v5.mjs --repeats 1 --real-apps --out docs/BENCHMARK_V5.json  # v5 benchmark
+node scripts/benchmark-v5.mjs --repeats 1 --real-apps --out docs/BENCHMARK_V5.json  # historical v5 benchmark
+npm run benchmark:0_3   # expanded 0.3 benchmark: deterministic + real-app ground truth + competitors (add -- --live-llm --model <id> with env-only key)
+node scripts/benchmark-0_3.mjs --repeats 1 --real-apps --competitors --out docs/BENCHMARK_0_3.json  # direct invocation (live key via env only)
 ```
 
 Environment hints:
 
 - `INSTABOX_HEADLESS=1` keeps Playwright from opening a window on a shared desktop.
 - `DRIFT_SCREENSHOT_DIR=docs/screenshots` saves all dashboard screenshots during dashboard E2E.
-- `TOKENROUTER_API_KEY=sk-…` enables the optional live TokenRouter test (models + full probe); otherwise skipped. Pass via environment only; never commit/write the key. Live prompt A/B: `TOKENROUTER_API_KEY=… node scripts/prompt-ab.mjs --model <model-id> --samples 1 --max-tokens 700 --out docs/PROMPT_AB_LIVE_0_2.json` (report is key-redacted; honest single-run result documented in `docs/PROMPT_AB_LIVE_0_2.md`).
+- `TOKENROUTER_API_KEY=sk-…` enables the optional live TokenRouter test (models + full probe) and 0.3 live-model benchmark via `--live-llm --model <id>`; otherwise skipped/recorded not executed. Pass via environment only; never commit/write the key. Live prompt A/B: `TOKENROUTER_API_KEY=… node scripts/prompt-ab.mjs --model <model-id> --samples 1 --max-tokens 700 --out docs/PROMPT_AB_LIVE_0_2.json` (report is key-redacted; honest single-run result documented in `docs/PROMPT_AB_LIVE_0_2.md`).
 - `DRIFT_WINE_TEST=1 DRIFT_WINE_PREFIX=… DRIFT_WIN_NODE='Z:\…\node.exe' npm run test:wine` runs the Windows runtime test; optional `DRIFT_WINE_BIN` (default `/usr/lib/wine/wine64`), `DRIFT_WIN_NODE_VERSION`, `DRIFT_WINE_KEEP=1`.
 - Tests use ephemeral ports, isolated temp data dirs, a local vulnerable lab (`tests/helpers/lab.ts`) and a deterministic OpenAI-compatible mock LLM (`tests/helpers/mock-llm.ts`). No external targets are contacted. Real Pi child processes are exercised end-to-end; only the LLM HTTP endpoint is mocked.
 
@@ -65,6 +67,7 @@ Environment hints:
 
 | File | Type | Coverage |
 | --- | --- | --- |
+| `tests/benchmark-0_3.test.ts` | Benchmark/Unit/E2E | Milestone 0.3.0: expanded deterministic benchmark datasets (45 checks/16 classes, hard negatives, chains, stateful, recovery, performance), live-model harness scoring/redaction unit, competitor harness availability/optional command with no invented metrics, real OWASP Juice Shop ground-truth Docker probes + real httpx adapter (skips only if image unavailable) |
 | `tests/hardening-0_2_1.test.ts` | Integration/Unit/E2E | Milestone 0.2.1 hardening: artifact realpath containment/symlink escape rejection/streaming hash/manifest safety, planner lease expiry/stale-token/concurrent-claim/validator single-shot concurrency, skill cache + large-graph planning bound, adapter detached-grandchild timeout watchdog/malformed JSON warnings/oversized output cap, browser in-flight close recovery/relaunch, restart idempotent schema v5 integrity |
 | `tests/hunting-0_2.test.ts` | Integration | Milestone 0.2.0 hunting: repeated SQLi boolean control echo rejection, race mandatory persisted before/after read-back (positive/atomic negative/transient inconclusive), cache poison cacheable sequential replay (positive/no-store negative), own-tenant session comparison filter, JWT/OAuth/GraphQL/API methods/session lifecycle/file upload/file download/WebSocket actions with safe negatives and deterministic evidence analyzers |
 | `tests/prompts-0_2.test.ts` | Unit/Integration/Harness | Milestone 0.2.0 prompts: 17 role permission/input/failure-condition contracts render/API, identity/role/tenant/workflow/relationship retrieval precision/recall fixture, version/role/model outcome linkage (precision/recall/evidence/validation/tools/latency/cost) + A/B outcome API, live A/B harness unit/redaction |

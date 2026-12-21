@@ -1,8 +1,25 @@
-# DRIFT Test Report — current pre-1.0 line (0.2.1 Milestone E) with historical records
+# DRIFT Test Report — current pre-1.0 line (0.3.0 Milestone F) with historical records
 
 Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed.
 
-> **Versioning note:** product version is **0.2.1** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema remains **5**. The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0) and E (0.2.1) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+> **Versioning note:** product version is **0.3.0** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema remains **5**. The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+
+## 0.3.0 Milestone F — expanded benchmarks, real-app ground truth, live-model benchmark and competitor harness
+
+- Typecheck + build: PASS (`npm run typecheck`, `npm test` build).
+- Full Linux suite (`npm test`, final code): **128 tests · 126 passed · 0 failed · 2 skipped** (~393s; default skips: env-gated Windows/Wine and key-gated `tokenrouter-live`). No assertions weakened/skipped; dashboard Playwright E2E flows passed including updated Benchmarks page for `BENCHMARK_0_3.json`.
+- New `tests/benchmark-0_3.test.ts` (4 tests):
+  1. Expanded deterministic benchmark: 45 checks/16 classes accuracy/precision/recall 1, FPR 0; hunting 24 matched scenarios (12 pos/12 neg) + 6 hard negatives 0 FP; chain 4/4; stateful 7/7; recovery 4/4; performance thresholds pass/cache hits recorded; separated real-app/live datasets not executed unless requested; competitor metrics null/scores 0; markdown report assertions; no key patterns.
+  2. Live-model harness with injected fetch: 8/8 checks, tokens/latency/accuracy/costBasis free/unknown, partial-answer score, 401 error redaction, missing-key rejection.
+  3. Competitor harness: ARTEX availability probe success without scan (`metrics`/`reportedFindings` null, reason mentions `ARTEX_RUN_ARGV_JSON`); Strix unavailable; operator JSON argv execution records raw redacted output/duration but still no invented metrics; protocol/fairness metadata.
+  4. Real-app ground truth (runs when local Docker image is available; skipped only if image unavailable): Juice Shop 7/7 safe observable facts matched through DRIFT scope gateway + independent fetch cross-check, traffic captured, real httpx adapter completed with artifact.
+- Expanded benchmark execution (`node scripts/benchmark-0_3.mjs --repeats 1 --real-apps --competitors --live-llm --model ... --out docs/BENCHMARK_0_3.json`): ~48s. Artifacts `docs/BENCHMARK_0_3.json` and `.md`:
+  - Deterministic: 45 checks/16 classes, accuracy 1, Wilson 95% CIs in JSON; hunting 24 scenarios precision/recall 1 FPR 0; hard negatives 6/6 negative (0 FP); chain/stateful/recovery accuracy 1; performance cached retrieval x25 5ms, 150-node planner 11ms, 4MB artifact hash 3ms.
+  - Real app: OWASP Juice Shop Docker, 7/7 ground-truth facts matched (accuracy 1), traffic captured, real httpx adapter completed/results 1. Scope limited to safe observable public facts, not full vulnerability precision/recall.
+  - Live model (env-only key, never stored): TokenRouter `deepseek/deepseek-v4.1-flash-1214-free`; 2 real calls, 8/8 checks (4 structured decisions + 4 next-action contract checks), 0 errors, avg latency 20,269ms, tokens 557 in / 641 out, costUsd 0, costBasis free. Explicitly small fixed fixture set/n=1/single model — not general model intelligence or end-to-end autonomy benchmark.
+  - Competitor harness: ARTEX image availability probe succeeded; scan not executed (no `ARTEX_RUN_ARGV_JSON`/provider config), Strix unavailable (`strix ENOENT`); scansExecuted 0, scoresReported 0, metrics/reportedFindings null (no fabricated scores). Details in `docs/COMPETITOR_COMPARISON_0_3.md`.
+- Windows/Wine final rerun on 0.3.0 with real win32 Node v22.23.3 under Wine: **1 passed, 0 failed, 0 skipped** (~122.4s; timing varies under host load, earlier 0.2.1/0.3.0 runs passed ~61–83s). Watch harness timeout hardening from 0.2.1 retained.
+- Hosted GitHub Actions not run (token lacks `workflow` scope; local `.github/` untracked, tracked `docs/ci-example.yml`). Historical v5/0.1/0.2 artifacts untouched.
 
 ## 0.2.1 Milestone E — reliability, performance, containment, concurrency/recovery and adapter edge hardening
 

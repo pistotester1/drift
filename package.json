@@ -1,6 +1,6 @@
 {
   "name": "drift-security",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "DRIFT \u2014 unified autonomous security research platform: continuous hybrid planner, evidence-verified agents, relationship-grounded chains/impact, validation-gated lifecycle and benchmarked security intelligence",
   "type": "module",
   "bin": {
@@ -24,6 +24,7 @@
     "benchmark:v4": "npm run build:server && node scripts/benchmark-v4.mjs --repeats 3 --out docs/BENCHMARK_V4.json",
     "benchmark:v3": "npm run build:server && node scripts/benchmark-v3.mjs --repeats 3 --out docs/BENCHMARK_V3.json",
     "benchmark:v5": "npm run build:server && node scripts/benchmark-v5.mjs --repeats 1 --real-apps --out docs/BENCHMARK_V5.json",
+    "benchmark:0_3": "npm run build:server && node scripts/benchmark-0_3.mjs --repeats 1 --real-apps --competitors --out docs/BENCHMARK_0_3.json",
     "test:v5": "npm run build && node --test --test-concurrency=1 dist/tests/v5-*.test.js"
   },
   "dependencies": {

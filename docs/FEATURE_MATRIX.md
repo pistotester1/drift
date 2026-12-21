@@ -179,3 +179,14 @@ Limitations: live TokenRouter/LLM validation and Wine/win32 validation were not 
 | Performance/caching | Playbook per-file mtime/size cache + direct `getSkill`, cache diagnostics, bounded large-graph planning test, catalog core prompt version fix | `src/server/catalog.ts`, `tests/hardening-0_2_1.test.ts` |
 | Adapter/browser/recovery edges | Version cache stamp, process-tree watchdog settlement, malformed JSON warnings, oversized output cap/bounded artifact, browser stale-session cleanup + in-flight close recovery, idempotent restart/migration quick_check | `src/server/tools/adapters/service.ts`, `src/server/tools/browser.ts`, `tests/hardening-0_2_1.test.ts` |
 | Verification | Full suite 124 tests / 122 passed / 2 skipped; Wine initial watch timeout rerun passed (~82.8s) after timeout hardening; 0.2.0 live TokenRouter/prompt A/B reports retained | `docs/TEST_REPORT.md`, `docs/CHANGELOG.md` |
+
+
+## 9. 0.3.0 milestone additions (controlled pre-1.0, schema v5 unchanged)
+
+| Area | Added in 0.3.0 | Evidence |
+| --- | --- | --- |
+| Expanded benchmark | 45 deterministic checks/16 classes: 12 hunting classes (24 matched pos/neg) + 6 hard negatives + 4 chain + 7 stateful + 4 recovery + performance timings + Wilson CIs + separated datasets | `tests/helpers/benchmark-0_3.ts`, `scripts/benchmark-0_3.mjs`, `docs/BENCHMARK_0_3.*`, `tests/benchmark-0_3.test.ts` |
+| Real-app ground truth | Local OWASP Juice Shop Docker safe observable-fact manifest (7 facts) through scope gateway + independent cross-check + real httpx adapter; executed 7/7 | `runRealAppGroundTruth()`, `docs/BENCHMARK_0_3.md` |
+| Live-model benchmark | Env-key live provider decision/contract harness; executed 8/8 checks on free model (2 calls, latency/tokens/error/free basis recorded; key never stored); explicit small-fixture limitations | `tests/helpers/live-benchmark-0_3.ts`, `docs/BENCHMARK_0_3.*` |
+| Competitor harness | ARTEX/Strix availability probes + optional operator JSON argv commands + bounded/redacted output + explicit null metrics/reportedFindings; ARTEX probe available/no scan, Strix unavailable, 0 scores reported | `tests/helpers/competitor-0_3.ts`, `docs/COMPETITOR_COMPARISON_0_3.md` |
+| Verification | Full suite 128 tests/126 pass/2 skip; Wine final pass (~122.4s); benchmark run ~48s; UI/API/docs updated to 0.3 artifact | `docs/TEST_REPORT.md`, `docs/CHANGELOG.md` |

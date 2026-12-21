@@ -21,7 +21,8 @@ DRIFT uses two independent version axes:
 | `0.1.2` | Delivered: relationship-grounded cross-service chains, counterevidence/pruning, per-step fresh chain proof, context-aware impact ranking and evidence-checked demonstrated-only upgrade |
 | `0.2.0` | Delivered: expanded hunting actions/labs, explicit role prompt contracts/retrieval signals/outcome-linked evaluation + live A/B harness, Chat ambiguity + multi-intent execution, provider circuit breaker/capability-aware fallback/cost basis |
 | `0.2.1` | Delivered: reliability/performance/filesystem/concurrency/recovery hardening — artifact realpath containment + streaming hashes, playbook cache, planner lease/token/single-shot hardening, adapter process-tree/watchdog/output/JSON edge cases, browser in-flight recovery, restart/migration integrity, Wine timeout robustness |
-| `0.3.0` | Planned: expanded independent benchmarks, real-app ground truth, live-model benchmark and reproducible competitor comparison harness |
+| `0.3.0` | Delivered: expanded independent 0.3 benchmark (new classes/hard negatives/chains/stateful/recovery/performance), real-app ground truth, executed live-model decision/contract benchmark, reproducible competitor comparison harness with explicit null metrics |
+| `0.3.x+` / `1.0.0` | Further hardening/independent reproduction when warranted; **1.0.0 only when genuine release criteria are met** (stable API/schema, sustained reliability, broad benchmarks, documented limitations, independent reproducibility) |
 | `0.3.0` | Expanded independent benchmarks, real-app ground truth, reproducible competitor comparison where executable |
 | … | Continue incrementally; **1.0.0 only when genuine release criteria are met** (stable API/schema, sustained reliability, broad benchmarks, documented limitations, independent reproducibility) |
 

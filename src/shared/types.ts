@@ -3,7 +3,7 @@
  * No Node-only imports here: this file is bundled into the browser app.
  */
 
-export const VERSION = '0.2.1';
+export const VERSION = '0.3.0';
 
 export const TASK_STATUSES = [
   'queued',

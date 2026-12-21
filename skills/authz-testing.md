@@ -35,6 +35,6 @@ Repeat matrix with fresh objects/tokens; fixed requires consistent enforcement a
 ## Relevant tools
 drift_test (authz_matrix), drift_http, named sessions, drift_recon (api_inventory), drift_coverage.
 ## Related playbooks
-tenant-isolation-authz, api-testing, graphql-security, business-logic, verification.
+tenant-isolation-authz, api-testing, graphql-security, business-logic, verification
 ## Completion criteria
 Identity/object/action matrix tested, root causes evidence-backed and deduplicated, gaps/blockers explicit.

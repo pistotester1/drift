@@ -37,6 +37,6 @@ Re-open a node when new findings/technology/knowledge change prerequisites or a 
 ## Relevant tools
 drift_planner, drift_collab, drift_coverage, drift_assets, drift_memory, drift_plan, drift_get_finding, drift_skill.
 ## Related playbooks
-recon-playbook, verification, chain-analysis, impact-escalation.
+recon-playbook, verification, chain-analysis, impact-escalation
 ## Completion criteria
 Frontier contains only genuinely actionable in-scope work or explicit blockers; open findings have next steps; no duplicated completed work.

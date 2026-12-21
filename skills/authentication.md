@@ -34,6 +34,6 @@ Re-run exact flow with new tokens/test account; fixed requires rejection/rotatio
 ## Relevant tools
 drift_http, drift_browser, drift_recon (auth_surface), drift_test, drift_coverage.
 ## Related playbooks
-session-jwt-oauth, web-testing, authz-testing, verification.
+session-jwt-oauth, web-testing, authz-testing, verification
 ## Completion criteria
 Auth flows mapped and tested for invariant breaks with evidence; untestable external delivery documented.

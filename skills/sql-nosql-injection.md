@@ -35,6 +35,6 @@ Repeat baseline/control and covered payload forms; fixed if parameterization/all
 ## Relevant tools
 drift_test (sqli_scan/nosqli_scan/diff), drift_http, drift_recon (api_inventory), drift_coverage.
 ## Related playbooks
-ssti-command-injection, api-testing, injection-testing, verification.
+ssti-command-injection, api-testing, injection-testing, verification
 ## Completion criteria
 Each DB-backed input tested with stable controls; impact proven or false-positive reason documented.

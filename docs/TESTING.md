@@ -1,4 +1,4 @@
-# DRIFT v4 — Testing Guide
+# DRIFT v5 — Testing Guide
 
 ## Commands
 
@@ -13,7 +13,9 @@ node scripts/benchmark-v3.mjs --repeats 3 --out docs/BENCHMARK_V3.json  # histor
 # full v3 targeted suites (after npm run build):
 node --test --test-concurrency=1 dist/tests/v3-*.test.js dist/tests/v4-*.test.js
 npm run test:dashboard   # Playwright dashboard E2E (v1 flows + v2 pages/command palette/responsive)
-npm run test:wine        # optional real win32 Node under Wine (env required)
+npm run test:wine        # real win32 Node under Wine (env required)
+npm run test:v5          # v5 core/resilience/tools/benchmark/dashboard suites
+node scripts/benchmark-v5.mjs --repeats 1 --real-apps --out docs/BENCHMARK_V5.json  # v5 benchmark
 ```
 
 Environment hints:
@@ -57,6 +59,20 @@ Environment hints:
 - **Dashboard E2E:** launches system Chromium via `findBrowserExecutable()`; no browser download. Listeners fail the test on console errors, page errors or HTTP responses ≥ 400. Screenshots are real UI captures from the E2E run.
 - **Temporary artifacts:** v2 dashboard/webhook test starts a local HTTP receiver on an ephemeral port for real signed delivery; test dirs are cleaned after run. Dashboard screenshots go to `docs/screenshots/` only when requested.
 - **CLI hidden prompt:** exercised via `--key-stdin` and piped REPL; raw TTY hidden prompt is not automated.
+
+
+## v5 test suites
+
+| File | Type | Coverage |
+| --- | --- | --- |
+| `tests/v5-core.test.ts` | Unit/Integration/E2E | Persistent goals/hypotheses/intents, dedupe/closed-hypothesis reopen rules, claim/heartbeat/lease recovery/retry/fail, trigger replanning/cycles, finish gate; validator tool rules, mandatory triage quality-gate requirement, deterministic verification/retest evidence validation, hash tamper detection, orchestrator reject path; relation graph/multi-step ranked chains, complete-sequence fresh proof gate, multiple ranked impacts, demonstrated-only severity upgrade endpoint; 38-playbook validation, token-budget full retrieval/omitted/trimming, bundles, v5 role enhancements, FP lessons, load ledger, prompt evaluation/A-B APIs; Chat NLU unit + ChatService multi-intent/steer/coverage/target-isolation/retest integration |
+| `tests/v5-resilience-tools.test.ts` | Integration | Real nuclei/httpx/subfinder/katana/ffuf/semgrep availability + real scoped execution of httpx/nuclei/ffuf/katana/semgrep through confined adapters with artifacts/ledger; simulated v3→v5 and v4→v5 DB migration preserving data/creating tables+columns; provider outage failure with state preservation; browser session close/relaunch recovery; bounded large-evidence capture and hashes |
+| `tests/v5-benchmark.test.ts` | Benchmark | v5 development 12 scenarios, blind held-out 24/12 classes, v5 assurance (validator/evidence/FP/playbook/upgrade), autonomous mock pipeline (planner cycles, bounded dispatch, validator prompts, prompt eval/playbook loads), honest live/competitor status and real-app execution-or-explicit-unavailable |
+| `tests/v4-cli.test.ts` (extended) | CLI E2E | Adds `prompts eval`, `prompts ab`, `playbooks`, v5 settings display |
+| `tests/dashboard.test.ts` (updated) | Browser E2E | v5 version/38 playbooks plus updated task/prompt/chain/impact UI; existing v1–v4 flows remain green |
+| `tests/windows-wine.test.ts` | E2E (Wine win32 Node) | v5 version/38 playbooks/prompt validator CLI parity under real Windows Node runtime |
+
+v5 test suites are deterministic and local; optional live TokenRouter test remains skip-gated without `TOKENROUTER_API_KEY`. Real external binary tests use operator-installed binaries; adapter mock tests remain in `tests/v3-adapters.test.ts`.
 
 ## Recent test evidence
 

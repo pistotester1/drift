@@ -50,6 +50,9 @@ export interface FindingRow {
   policy_reason?: string;
   promoted_at?: string | null;
   chain_ids_json?: string;
+  triage_decision?: string;
+  triage_plan_json?: string;
+  triage_json?: string;
   created_at: string;
   updated_at: string;
   verified_at: string | null;
@@ -162,6 +165,9 @@ export interface FindingUpdate {
   policyReason?: string;
   promotedAt?: string | null;
   chainIds?: string[];
+  triageDecision?: string;
+  triagePlan?: string;
+  triage?: Record<string, unknown> | null;
 }
 
 export interface FindingListFilter {
@@ -224,6 +230,9 @@ const FINDING_UPDATE_COLUMNS: Record<string, { col: string; kind: 'plain' | 'jso
   policyReason: { col: 'policy_reason', kind: 'plain' },
   promotedAt: { col: 'promoted_at', kind: 'plain' },
   chainIds: { col: 'chain_ids_json', kind: 'json' },
+  triageDecision: { col: 'triage_decision', kind: 'plain' },
+  triagePlan: { col: 'triage_plan_json', kind: 'json' },
+  triage: { col: 'triage_json', kind: 'json' },
 };
 
 export class FindingRepo {
@@ -310,6 +319,9 @@ export class FindingRepo {
       qualityGate: safeParse<Finding['qualityGate']>(r.quality_gate_json, null),
       promotedAt: r.promoted_at ?? null,
       chainIds: safeParse<string[]>(r.chain_ids_json ?? '[]', []),
+      triageDecision: (r.triage_decision as Finding['triageDecision']) ?? '',
+      triagePlan: r.triage_plan_json ? String(safeParse(r.triage_plan_json, r.triage_plan_json)) : '',
+      triage: r.triage_json ? safeParse<Record<string, unknown> | null>(r.triage_json, null) : null,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       verifiedAt: r.verified_at,

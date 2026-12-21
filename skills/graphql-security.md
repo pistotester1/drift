@@ -34,6 +34,6 @@ Re-test affected query/mutation/nested path with fresh evidence; fixed requires 
 ## Relevant tools
 drift_recon (graphql), drift_http, drift_test (authz_matrix/diff), drift_coverage.
 ## Related playbooks
-api-testing, authz-testing, tenant-isolation-authz, verification.
+api-testing, authz-testing, tenant-isolation-authz, verification
 ## Completion criteria
 Schema-sensitive roots/nested paths mapped and tested with evidence; DoS/query-depth abuse left as limitations unless policy allows.

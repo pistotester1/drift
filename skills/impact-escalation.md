@@ -35,6 +35,6 @@ Re-run controlled escalation with fresh state/evidence; if not reproducible reco
 ## Relevant tools
 drift_impact, drift_get_finding, drift_http, drift_test, drift_browser, drift_traffic, drift_submit_impact.
 ## Related playbooks
-verification, chain-analysis, authz-testing, business-logic, reporting.
+verification, chain-analysis, authz-testing, business-logic, reporting
 ## Completion criteria
 All proposed impact assessments resolved with honest status, evidence and combined severity guidance.

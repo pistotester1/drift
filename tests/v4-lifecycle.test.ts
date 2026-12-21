@@ -52,14 +52,15 @@ function createCandidate(p: Platform, task: Task, n: number, opts: CandidateOpts
     cvssScore: opts.cvssScore,
   });
   if (opts.duplicateOf) p.findings.update(finding.id, { duplicateOf: opts.duplicateOf });
+  // v5 mandatory validator triage decision recorded before verification.
+  p.findings.update(finding.id, { triageDecision: 'proceed', triagePlan: 'Fresh verifier should reproduce the claimed class-specific behavior with baseline/negative controls and fresh traffic evidence.' });
   // Original assessment capture (machine evidence).
   const at = p.traffic.add({ taskId: task.id, role: 'assessment', method: 'GET', url: endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>raw <script>alert(1)</script> response</html>', responseTruncated: false, durationMs: 5, error: null });
   p.findings.addEvidence(finding.id, task.id, { kind: 'traffic', title: 'Assessment capture', trafficId: at.id, ...(opts.hashes === false ? {} : { sha256: sha256(formatTrafficEvidence(at)) }) });
 
   const vt = p.traffic.add({ taskId: task.id, role: 'verifier', method: 'GET', url: endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>fresh verifier raw <script>x</script></html>', responseTruncated: false, durationMs: 4, error: null });
   const vtId = vt.id;
-  const rt = p.traffic.add({ taskId: task.id, role: 'retest', method: 'GET', url: endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: opts.autoRetest === 'fixed' ? '<html>encoded &lt;script&gt;</html>' : '<html>fresh retest raw <script>x</script></html>', responseTruncated: false, durationMs: 4, error: null });
-  const rtId = rt.id;
+  let rtId = '';
 
   if (opts.verified !== false) {
     const evidence = {
@@ -77,6 +78,8 @@ function createCandidate(p: Platform, task: Task, n: number, opts: CandidateOpts
   if ((opts.autoRetest ?? 'still_present') !== 'none') {
     const f2 = p.findings.get(finding.id)!;
     const promo = p.lifecycle.beginPromotionRetest(task, f2);
+    const rt = p.traffic.add({ taskId: task.id, role: 'retest', method: 'GET', url: endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: opts.autoRetest === 'fixed' ? '<html>encoded &lt;script&gt;</html>' : '<html>fresh retest raw <script>x</script></html>', responseTruncated: false, durationMs: 4, error: null });
+    rtId = rt.id;
     const mode = opts.autoRetest ?? 'still_present';
     if (mode === 'failed') {
       p.lifecycle.failPromotionRetest(task, finding.id, promo, 'Retest session crashed before verdict');

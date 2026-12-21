@@ -1,7 +1,7 @@
 {
   "name": "drift-security",
-  "version": "4.0.0",
-  "description": "DRIFT v4 \u2014 autonomous, evidence-verified AI penetration testing platform with dual prompts, specialized agents, chat-to-hunt policy enforcement and strict finding lifecycle",
+  "version": "5.0.0",
+  "description": "DRIFT v5 \u2014 unified autonomous security research platform: continuous hybrid planner, evidence-verified agents, advanced chains/impact, intelligent Chat-to-Hunt and benchmarked security intelligence",
   "type": "module",
   "bin": {
     "drift": "bin/drift.js"
@@ -22,7 +22,9 @@
     "test:wine": "node --test --test-concurrency=1 dist/tests/windows-wine.test.js",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
     "benchmark:v4": "npm run build:server && node scripts/benchmark-v4.mjs --repeats 3 --out docs/BENCHMARK_V4.json",
-    "benchmark:v3": "npm run build:server && node scripts/benchmark-v3.mjs --repeats 3 --out docs/BENCHMARK_V3.json"
+    "benchmark:v3": "npm run build:server && node scripts/benchmark-v3.mjs --repeats 3 --out docs/BENCHMARK_V3.json",
+    "benchmark:v5": "npm run build:server && node scripts/benchmark-v5.mjs --repeats 1 --real-apps --out docs/BENCHMARK_V5.json",
+    "test:v5": "npm run build && node --test --test-concurrency=1 dist/tests/v5-*.test.js"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",

@@ -12,7 +12,7 @@ import { runRepl } from './repl.js';
 import { settingsSet, settingsShow } from './commands/settings.js';
 import { assetsDelete, assetsEdges, assetsList, assetsSummary, catalogView, integrationsAdd, integrationsDelete, integrationsList, integrationsTest, integrationsToggle, integrationsUpdate, knowledgeAdd, knowledgeDelete, knowledgeList, knowledgeUpdate, planAdd, planDelete, planShow, planUpdate, systemHealth } from './commands/ops.js';
 import { adaptersList, adaptersRun, evidenceCreate, evidenceList, evidenceShow, evidenceVerify, tasksArtifacts, tasksCoverage, tasksRuns, tasksTestRun, tasksToolRun, tasksTools, tasksTraffic } from './commands/v3.js';
-import { benchmarkView, candidatesList, candidatesShow, chainsGraph, chainsList, chainsPropose, chainsShow, conversationsCreate, conversationsDelete, conversationsList, conversationsSend, conversationsShow, explorationView, impactsList, impactsPropose, impactsShow, policiesAdd, policiesDelete, policiesDiscover, policiesList, policiesShow, policiesUpdate, promptsHistory, promptsList, promptsShow } from './commands/v4.js';
+import { benchmarkView, candidatesList, candidatesShow, chainsGraph, chainsList, chainsPropose, chainsShow, conversationsCreate, conversationsDelete, conversationsList, conversationsSend, conversationsShow, explorationView, impactsList, impactsPropose, impactsShow, playbooksList, policiesAdd, policiesDelete, policiesDiscover, policiesList, policiesShow, policiesUpdate, promptsAb, promptsEval, promptsHistory, promptsList, promptsShow } from './commands/v4.js';
 
 function collect(value: string, previous: string[]): string[] {
   return [...(previous ?? []), value];
@@ -699,6 +699,9 @@ export function buildProgram(): Command {
   promptsCmd.command('list').description('List role prompts and render usage').action(action(async (_o, cmd) => promptsList(await getClient(globals(cmd)), globals(cmd))));
   promptsCmd.command('show <idOrRole>').description('Show a role prompt definition or rendered prompt version').action(action(async (idOrRole, _o, cmd) => promptsShow(await getClient(globals(cmd)), idOrRole, globals(cmd))));
   promptsCmd.command('history').description('List rendered prompt versions').option('--task <id>').option('--role <role>').option('--limit <n>').action(action(async (opts, cmd) => promptsHistory(await getClient(globals(cmd)), { ...globals(cmd), task: opts.task, role: opts.role, limit: intOpt(opts.limit) })));
+  promptsCmd.command('eval').description('Deterministic prompt-quality evaluation over rendered prompts').option('--task <id>').option('--role <role>').action(action(async (opts, cmd) => promptsEval(await getClient(globals(cmd)), { ...globals(cmd), task: opts.task, role: opts.role })));
+  promptsCmd.command('ab').description('Compare two prompt version groups (rubric + observed outcome telemetry)').requiredOption('--role <role>').requiredOption('--a <version>').requiredOption('--b <version>').action(action(async (opts, cmd) => promptsAb(await getClient(globals(cmd)), { ...globals(cmd), role: opts.role, a: opts.a, b: opts.b })));
+  program.command('playbooks').description('List the structured security playbook library and preview budgeted retrieval').option('--role <role>').option('--query <q>').option('--budget <tokens>').action(action(async (opts, cmd) => playbooksList(await getClient(globals(cmd)), { ...globals(cmd), role: opts.role, query: opts.query, budget: intOpt(opts.budget) })));
 
   const explorationCmd = program.command('exploration').alias('planner').description('Exploration graph and coverage frontier');
   explorationCmd.command('show <task>').description('Show exploration graph and prioritized frontier').action(action(async (task, _o, cmd) => explorationView(await getClient(globals(cmd)), task, globals(cmd))));
@@ -773,6 +776,11 @@ export function buildProgram(): Command {
     .option('--reporter-model <model|default>', 'Model for reporter role')
     .option('--reporter-thinking <level>', 'Thinking level for reporter role')
     .addOption(new Option('--default-autonomy <mode>', 'Default autonomy mode for new tasks').choices(['guided', 'autonomous']))
+    .addOption(new Option('--plannerUseLlm <on|off>', 'Enable hybrid planner-model reasoning for autonomous tasks'))
+    .addOption(new Option('--plannerMaxCycles <n>', 'Maximum planner cycles per task (0 = unlimited)'))
+    .addOption(new Option('--maxParallelSpecialists <n>', 'Bounded parallel specialist dispatch (1-6)'))
+    .addOption(new Option('--promptTokenBudget <n>', 'Prompt token budget for retrieved playbooks/context'))
+    .addOption(new Option('--validatorMandatory <on|off>', 'Mandatory validator triage before verification'))
     .option('--autonomous-planning <on|off>', 'Enable planner-driven autonomous dispatch')
     .action(
       action(async (opts, cmd) => {

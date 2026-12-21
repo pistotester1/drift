@@ -16,6 +16,10 @@ DRIFT's original source code (everything in `src/`, `web/src/`, `tests/`, `bin/`
 | `acorn` | 8.x | MIT | JavaScript AST parsing for endpoint/parameter/GraphQL/source-map analysis (`src/server/tools/recon-intel.ts`) |
 | `acorn-walk` | 8.x | MIT | AST traversal for JavaScript analysis |
 
+## v5 dependency note
+
+DRIFT v5 adds **no new npm runtime dependencies** and vendors no ARTEX/Strix or other reference-project code/prompts. Optional external security binaries are **not bundled** with DRIFT; operators may install them separately and DRIFT executes them only through confined adapters. Versions verified in this environment: ProjectDiscovery nuclei v3.11.1 (MIT), httpx v1.13.1 (MIT), subfinder v2.17.0 (MIT), katana v1.9.0 (MIT), ffuf v2.3.0 (MIT), and Semgrep OSS 1.190.0 (LGPL-2.1 external process only). Nuclei templates downloaded from projectdiscovery/nuclei-templates (MIT) are used locally with a benign local template in tests; no template content is vendored into DRIFT source. See `docs/COMPARISON_V5.md` for clean-room statement.
+
 ## v4 dependency note
 
 DRIFT v4 adds **no new npm/runtime dependencies** and vendors no reference-project code. The existing dependencies and external adapter licenses above remain unchanged. Reference repositories (ARTEX, Strix, Shannon, PentAGI, CAI) were consulted for architecture/research ideas only; no source code was copied (see `docs/V4_RESEARCH_MATRIX.md`).

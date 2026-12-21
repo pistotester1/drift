@@ -148,6 +148,21 @@ test('CLI v4: chat/policy-expiry, candidates, prompts, exploration, chains, impa
   assert.equal(impactShow.id, impacts[0].id);
   assert.equal(impactShow.status, 'not_demonstrated');
 
+  // v5 prompt evaluation/A-B and playbook retrieval CLI parity.
+  const evalCli = await cliJson(['prompts', 'eval', '--task', taskId]);
+  assert.ok(evalCli.promptsEvaluated >= 4);
+  assert.ok(evalCli.averageScore > 50);
+  assert.ok(evalCli.byRole.some((r: any) => r.agentRole === 'lead'));
+  const abCli = await cliJson(['prompts', 'ab', '--role', 'lead', '--a', 'lead-2026.12-v5.1', '--b', 'lead-2026.12-v4.1']);
+  assert.equal(abCli.liveLlmAbExecuted, false);
+  assert.ok(abCli.rubric && abCli.outcomes?.a && abCli.outcomes?.b);
+  const pbCli = await cliJson(['playbooks', '--role', 'authz', '--query', 'tenant isolation idor', '--budget', '5000']);
+  assert.equal(pbCli.total, 38);
+  assert.ok(pbCli.retrieval.selected.length >= 1 && pbCli.retrieval.omitted.length >= 0);
+  const settingsCli = await cliJson(['settings', 'show']);
+  assert.equal(settingsCli.validatorMandatory, true);
+  assert.equal(settingsCli.plannerUseLlm, true);
+
   // Task steer + cancel via CLI on an active task (mock delay keeps it running).
   mock.state.delayMs = 500;
   const active = await cliJson(['tasks', 'create', '--project', done.projectId, '--title', 'CLI steer task', '--target', lab.url, '--authorized', '--authorization-note', 'Owned lab', '--allow-state-changes', '--max-turns', '10', '--autonomy', 'guided', '--start']);

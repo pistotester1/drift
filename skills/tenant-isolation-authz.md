@@ -34,6 +34,6 @@ Re-run matrix for fixed object with fresh data; fixed requires ownership/tenant 
 ## Relevant tools
 drift_test (authz_matrix), drift_http named sessions, drift_recon api_inventory/openapi/auth_surface, drift_coverage.
 ## Related playbooks
-authz-testing, api-testing, graphql-security, business-logic, verification.
+authz-testing, api-testing, graphql-security, business-logic, verification
 ## Completion criteria
 High-value objects/identities matrix tested with evidence; root causes deduplicated; gaps/blockers documented.

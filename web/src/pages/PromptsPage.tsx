@@ -8,14 +8,16 @@ import { fmtDate, timeAgo, titleCase, truncate } from '../format';
 export function PromptsPage() {
   const [data, setData] = useState<any | null>(null);
   const [history, setHistory] = useState<any[]>([]);
+  const [evaluation, setEvaluation] = useState<any | null>(null);
+  const [playbookLoads, setPlaybookLoads] = useState<any | null>(null);
   const [error, setError] = useState('');
   const [roleDetail, setRoleDetail] = useState<any | null>(null);
   const [promptDetail, setPromptDetail] = useState<any | null>(null);
   const [busy, setBusy] = useState('');
 
   const load = () => {
-    Promise.all([get<any>('/api/prompts'), get<any[]>('/api/prompts/history?limit=100')])
-      .then(([d, h]) => { setData(d); setHistory(h); setError(''); })
+    Promise.all([get<any>('/api/prompts'), get<any[]>('/api/prompts/history?limit=100'), get<any>('/api/prompts/evaluation?limit=200').catch(() => null), get<any>('/api/playbook-loads?limit=100').catch(() => null)])
+      .then(([d, h, ev, pl]) => { setData(d); setHistory(h); setEvaluation(ev); setPlaybookLoads(pl); setError(''); })
       .catch((e) => setError(errorMessage(e)));
   };
   useEffect(() => { load(); }, []);
@@ -38,7 +40,7 @@ export function PromptsPage() {
           <p className="page-sub">Dual prompt architecture: a shared global core prompt (scope, evidence, honesty, policy) composed dynamically with 17 versioned specialized role prompts plus live engagement context (target profile, phase, coverage, existing findings, plan, memory, selected playbooks, policy, model capabilities). Every rendered system prompt is versioned, hashed and persisted per run for traceability.</p>
         </div>
         <div className="header-actions">
-          <Link to="/tools" className="btn btn-secondary"><Icon name="knowledge" size={15} />26 playbooks</Link>
+          <Link to="/tools" className="btn btn-secondary"><Icon name="knowledge" size={15} />38 playbooks</Link>
           <button className="btn btn-secondary" onClick={load}><Icon name="refresh" size={15} />Refresh</button>
         </div>
       </div>
@@ -81,6 +83,33 @@ export function PromptsPage() {
               </table>
             </div>
           </div>
+
+          {evaluation && (
+            <div className="card card-pad mb-16">
+              <div className="between wrap">
+                <div className="section-title" style={{ margin: 0 }}><Icon name="activity" size={14} /> Prompt evaluation &amp; playbook-load trace</div>
+                <span className="badge badge-outline">deterministic rubric v5 · avg {evaluation.averageScore}/100 ({evaluation.promptsEvaluated} rendered)</span>
+              </div>
+              <div className="small muted mt-8">{evaluation.method}</div>
+              <div className="grid grid-2 mt-12" style={{ alignItems: 'start' }}>
+                <div>
+                  <div className="tiny muted mb-8">By role (latest rendered prompts)</div>
+                  {(evaluation.byRole ?? []).length === 0 ? <div className="small muted">No rendered prompts evaluated yet.</div> : (
+                    <div className="table-wrap"><table className="table"><thead><tr><th>Role</th><th>Renders</th><th>Avg</th><th>Playbook coverage</th></tr></thead><tbody>
+                      {evaluation.byRole.slice(0, 10).map((r: any) => <tr key={r.agentRole}><td className="mono small">{r.agentRole}</td><td className="mono">{r.count}</td><td className="mono">{r.averageScore}</td><td className="tiny muted">{Math.round((r.loadedPlaybookCoverage ?? 0) * 100)}%</td></tr>)}
+                    </tbody></table></div>
+                  )}
+                </div>
+                <div>
+                  <div className="tiny muted mb-8">Playbooks actually injected/loaded ({(playbookLoads?.loads ?? []).length} trace entries, {(playbookLoads?.summary ?? []).length} unique playbooks)</div>
+                  {(playbookLoads?.summary ?? []).length === 0 ? <div className="small muted">No playbook load entries recorded yet.</div> : (
+                    <div className="row wrap" style={{ gap: 6 }}>{playbookLoads.summary.slice(0, 12).map((x: any) => <span key={x.skillName} className="badge badge-outline mono">{x.skillName} · {x.count}× · {x.bytes}B</span>)}</div>
+                  )}
+                  {(evaluation.lowest ?? []).length > 0 && <div className="tiny muted mt-12">Lowest rubric prompts: {evaluation.lowest.slice(0, 3).map((x: any) => `${x.agentRole}:${x.score}`).join(' · ')}</div>}
+                </div>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-2" style={{ alignItems: 'start' }}>
             <div className="card card-pad">

@@ -35,6 +35,6 @@ Re-run sequence/abuse with fresh objects/accounts; fixed requires invariant enfo
 ## Relevant tools
 drift_http, drift_browser, drift_test (workflow/race/diff), drift_recon (api_inventory), drift_coverage.
 ## Related playbooks
-race-conditions, api-workflows-mass-assignment, authz-testing, verification, impact-escalation.
+race-conditions, api-workflows-mass-assignment, authz-testing, verification, impact-escalation
 ## Completion criteria
 Workflow invariants mapped/tested with evidence, financial/destructive risks avoided, remaining gaps/blockers documented.

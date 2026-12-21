@@ -34,6 +34,6 @@ Reports reflect latest retest state; fixed findings excluded from active finding
 ## Relevant tools
 drift_list_findings (promoted/internal view), drift_get_finding, drift_traffic, drift_memory, drift_skill, drift_note.
 ## Related playbooks
-verification, impact-escalation, chain-analysis.
+verification, impact-escalation, chain-analysis
 ## Completion criteria
 Report generated with only promoted findings, verified chains/impacts, honest limitations and redacted evidence.

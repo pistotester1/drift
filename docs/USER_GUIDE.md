@@ -1,4 +1,4 @@
-# DRIFT v4 — User Guide
+# DRIFT v5 — User Guide
 
 DRIFT is a local-first, authorization-gated security research platform. The dashboard, CLI and REPL are clients of the same REST API/SQLite database/SSE event stream. Start the server with `drift start` (default `http://127.0.0.1:4310`) or use `drift <command>`; loopback dashboard sessions authenticate automatically and the CLI reads `<dataDir>/api-token`. See [CLI.md](CLI.md) for full CLI reference and [API.md](API.md) for REST endpoints.
 
@@ -11,6 +11,18 @@ DRIFT is a local-first, authorization-gated security research platform. The dash
 3. **Mandatory automatic pre-promotion retest:** a fresh retester Pi session re-runs the reported behavior with fresh evidence. Only `still_present` advances; `fixed`, `partial`, `inconclusive` or failure stops promotion.
 4. **Deterministic quality gate:** checks verification fields, machine evidence + hashes, fresh retest evidence, scope eligibility, policy eligibility (status, included/excluded assets, categories), duplicate freedom, report completeness, concrete impact (hygiene rejected), recognized category, confidence and CWE/CVSS consistency.
 5. **Promoted:** only findings passing all checks are promoted into **Findings**, counts, reports and impact/chain inputs. Rejected/potential/inconclusive/falsified/duplicate/policy-ineligible items remain in the internal **Candidate verification queue** with full lifecycle events/quality-gate reasons/retest records.
+
+
+## v5 workflow additions
+
+1. **Intelligent Chat planning:** describe an authorized target in Chat; DRIFT parses structured intents/entities, resolves linked task/target/findings, checks verified policy or requires explicit manual scope/authorization, creates the engagement, and can assign an initial specialist/playbook plan. Multi-intent messages are supported (e.g. start + focus, focus + remaining coverage). Use “What coverage remains?” for a coverage/frontier/limitations explanation. A different origin in an existing conversation is refused (target isolation) — open a new conversation for a different target.
+2. **Continuous planning:** autonomous tasks run the optional planner model then deterministic scoring/dispatch; planner cycles, leases, claims, attempts and close/reopen reasons are visible in Task → Exploration. `drift_finish` is rejected while high-value actionable frontier remains unless the agent lists unresolved work explicitly.
+3. **Prompt/playbook transparency:** Task → Prompts shows rendered prompt versions plus playbook load ledger; Prompts page shows evaluation scores and playbook load trace. Playbooks contain actual full/truncated methodology content under token budget; unloaded recommendations are clearly marked.
+4. **Validation pipeline:** candidate → mandatory validator triage (proceed with validation plan / reject / needs_evidence) → independent verifier with fresh evidence + deterministic provenance/class-specific checks → mandatory automatic pre-promotion retest with fresh retest-owned evidence → deterministic quality gate → promoted only if all pass. Findings show triage, quality gates and false-positive lessons.
+5. **Chains and impact:** Chains show ranked relation paths and require complete-sequence fresh proof before verified. Impacts show multiple ranked hypotheses; only completed demonstrated assessments with fresh evidence can apply a severity upgrade (button/API/tool).
+6. **Benchmarks and settings:** Benchmarks page renders benchmark datasets; settings include v5 planner/prompt/validation flags; Prompts/Playbooks CLI commands provide evaluation and retrieval preview.
+7. **Migration:** starting v5 on an existing v3/v4 data directory automatically migrates schema to v5 additively; existing projects/tasks/findings are preserved (tested).
+
 
 ## 2. Dashboard tour
 

@@ -362,7 +362,7 @@ export default function driftExtension(pi) {
     makeTool(
       'drift_skill',
       'Security playbooks (skills)',
-      'List, recommend or load built-in security testing playbooks (26 structured methodology playbooks covering web/API/auth/authz/business logic/injection/browser/chains/impact/reporting/tech stacks). action=list (default) shows names/descriptions; action=recommend selects relevant playbooks from role, recon technologies, endpoints and findings; action=load/get accepts name or names[] to load multiple related playbooks. Load relevant playbooks before testing unfamiliar areas and cross-reference when a hypothesis crosses classes.',
+      'List, recommend or load built-in security testing playbooks (38 structured methodology playbooks covering web/API/auth/authz/business logic/injection/browser/chains/impact/reporting/tech stacks/advanced modern surfaces). action=recommend returns full selected playbook content within token budget and lists omitted playbooks; action=load records load-state traceability. action=list (default) shows names/descriptions; action=recommend selects relevant playbooks from role, recon technologies, endpoints and findings; action=load/get accepts name or names[] to load multiple related playbooks. Load relevant playbooks before testing unfamiliar areas and cross-reference when a hypothesis crosses classes.',
       Type.Object({
         action: Type.Optional(Type.String({ description: 'list (default) | recommend | load | get' })),
         name: Type.Optional(Type.String()),
@@ -379,7 +379,7 @@ export default function driftExtension(pi) {
       'Controlled vulnerability testing',
       'Run deterministic controlled security tests with baseline/negative controls and evidence capture. Actions: diff (baseline vs attack request), xss_scan (parameter reflected-XSS canaries/context), sqli_scan (error/boolean differential), nosqli_scan, ssti_scan (arithmetic evaluation), command_injection (harmless marker), path_traversal (sensitive file signature), open_redirect, cors (credentialed reflection), host_header, cache_probe, hpp, prototype_pollution, ssrf_probe (loopback callback listener or callback_url), authz_matrix (identities x endpoints response/content comparison — BOLA/BFLA), workflow (multi-step stateful business-logic sequence with variable extraction/expectations), race (concurrent burst anomaly). State-changing actions/methods require operator approval. Results are structured observations/leads with traffic IDs; save findings separately with drift_save_finding using those evidence IDs.',
       Type.Object({
-        action: Type.String({ description: 'diff | xss_scan | sqli_scan | nosqli_scan | ssti_scan | command_injection | path_traversal | open_redirect | cors | host_header | cache_probe | hpp | prototype_pollution | ssrf_probe | authz_matrix | workflow | race' }),
+        action: Type.String({ description: 'diff | xss_scan | sqli_scan | nosqli_scan | ssti_scan | command_injection | path_traversal | open_redirect | cors | host_header | cache_probe | hpp | prototype_pollution | ssrf_probe | authz_matrix | idor_scan | session_compare | tenant_compare | mass_assignment | workflow | race' }),
         url: Type.Optional(Type.String()),
         method: Type.Optional(Type.String()),
         parameter: Type.Optional(Type.String()),
@@ -411,6 +411,13 @@ export default function driftExtension(pi) {
         request: Type.Optional(Type.Any({ description: 'race: {method, url, headers?, body?, session?}' })),
         count: Type.Optional(Type.Number()),
         expected_success: Type.Optional(Type.Number()),
+        ids: Type.Optional(Type.Array(Type.String(), { description: 'idor_scan: alternate object IDs to compare against owner baseline' })),
+        objects: Type.Optional(Type.Any({ description: 'idor_scan: [{id, path?}] alternate objects' })),
+        fields: Type.Optional(Type.Array(Type.String(), { description: 'mass_assignment: privileged fields to over-post' })),
+        readback_url: Type.Optional(Type.String({ description: 'mass_assignment: GET URL to confirm persisted privileged field' })),
+        baseline_name: Type.Optional(Type.String()),
+        attack_name: Type.Optional(Type.String()),
+        baseline_identity: Type.Optional(Type.String()),
       }),
     ),
   );
@@ -451,9 +458,9 @@ export default function driftExtension(pi) {
     makeTool(
       'drift_planner',
       'Exploration graph & autonomous planning',
-      'Persistent exploration graph and coverage frontier for this engagement. action=summary (default), action=seed (create nodes from high-value coverage gaps/assets), action=frontier|next (prioritized hypotheses with scores/rationale/assignments), action=graph (nodes+edges), action=add (title, description, target, vuln_class, specialist, priority, expected_evidence), action=update|record (id, status open|in_progress|done|blocked|dead|superseded, notes, assigned_to). Use to avoid duplicate work and feed the planner with discoveries; do not blindly repeat completed checks.',
+      'Persistent exploration graph and coverage frontier for this engagement. action=summary (default), action=seed (create nodes from high-value coverage gaps/assets), action=frontier|next (prioritized hypotheses with scores/rationale/assignments), action=graph (nodes+edges), action=goal (persistent goal), action=hypothesis (create/close with close_reason, or reopen with new_evidence + reopen_reason), action=intent (falsifiable work item), action=claim (worker lease + claim_token), action=heartbeat (claim_token), action=complete|fail (claim_token, status/result/error), action=cycle|replan (trigger a deterministic planning cycle), action=cycles (cycle ledger), action=add, action=update|record (status open|in_progress|done|blocked|dead|superseded|closed|failed, notes, assigned_to). Use to avoid duplicate work and feed the planner with discoveries; do not blindly repeat completed checks.',
       Type.Object({
-        action: Type.Optional(Type.String({ description: 'summary | seed | frontier | next | graph | add | update | record' })),
+        action: Type.Optional(Type.String({ description: 'summary | seed | frontier | next | graph | goal | hypothesis | intent | claim | heartbeat | complete | fail | cycle | replan | cycles | add | update | record' })),
         id: Type.Optional(Type.String()),
         node_id: Type.Optional(Type.String()),
         title: Type.Optional(Type.String()),
@@ -471,6 +478,24 @@ export default function driftExtension(pi) {
         seed: Type.Optional(Type.Boolean()),
         limit: Type.Optional(Type.Number()),
         metadata: Type.Optional(Type.Any()),
+        hypothesis: Type.Optional(Type.String()),
+        direction: Type.Optional(Type.String()),
+        close_reason: Type.Optional(Type.String()),
+        new_evidence: Type.Optional(Type.String()),
+        reopen_reason: Type.Optional(Type.String()),
+        hypothesis_id: Type.Optional(Type.String()),
+        objective: Type.Optional(Type.String()),
+        completion_condition: Type.Optional(Type.String()),
+        parent_ids: Type.Optional(Type.Array(Type.String())),
+        worker: Type.Optional(Type.String()),
+        claim_token: Type.Optional(Type.String()),
+        lease_ms: Type.Optional(Type.Number()),
+        result: Type.Optional(Type.String()),
+        error: Type.Optional(Type.String()),
+        trigger: Type.Optional(Type.String()),
+        detail: Type.Optional(Type.Any()),
+        max_dispatch: Type.Optional(Type.Number()),
+        max_cycles: Type.Optional(Type.Number()),
       }),
     ),
   );
@@ -495,7 +520,7 @@ export default function driftExtension(pi) {
     makeTool(
       'drift_chain',
       'Vulnerability chain analysis',
-      'Inspect proposed vulnerability chains linking independently verified findings. action=list (status?), action=get (id) shows chain hypothesis/prerequisites/sequence/component findings, action=graph shows finding relationship graph, action=propose (lead/planner) derives rule-based proposals from promoted findings. Chains are proposals until independently tested with fresh evidence via drift_submit_chain.',
+      'Inspect proposed vulnerability chains linking independently verified findings. action=list (status?), action=get (id) shows chain hypothesis/prerequisites/sequence/rank/rationale/relations/component findings, action=graph shows application/trust/asset/identity/flow relation graph, action=propose (lead/planner) derives ranked multi-step graph proposals from promoted findings. Verified chains require complete-sequence fresh proof covering each step. Chains are proposals until independently tested with fresh evidence via drift_submit_chain.',
       Type.Object({
         action: Type.Optional(Type.String({ description: 'list (default) | get | graph | propose' })),
         id: Type.Optional(Type.String()),
@@ -529,7 +554,7 @@ export default function driftExtension(pi) {
     makeTool(
       'drift_impact',
       'Impact & escalation assessments',
-      'Inspect proposed impact/escalation assessments for promoted findings. action=list (status?), action=get (id) shows finding and hypothesis, action=propose generates category-aware controlled escalation hypotheses. Submit findings with drift_submit_impact after controlled testing.',
+      'Inspect proposed impact/escalation assessments for promoted findings. action=list (status?), action=get (id) shows finding and ranked hypotheses/rationale, action=propose generates multiple ranked category-aware controlled escalation hypotheses, action=apply_upgrade (finding_id, assessment_id?) applies severity upgrade ONLY from a completed demonstrated assessment with fresh evidence (hypothetical/not_demonstrated can never upgrade). Submit results with drift_submit_impact after controlled testing.',
       Type.Object({
         action: Type.Optional(Type.String({ description: 'list (default) | get | propose' })),
         id: Type.Optional(Type.String()),
@@ -562,7 +587,7 @@ export default function driftExtension(pi) {
     makeTool(
       'drift_validate',
       'Validator triage decision',
-      'Vulnerability Validator only: pre-verification triage of a candidate finding. decision=proceed requires a concrete validation_plan (>=15 chars) for the independent verifier; reject or needs_evidence with reasons. You do not confirm or falsify findings yourself; the independent verifier runs next. Recorded in lifecycle events and collaboration for audit.',
+      'Vulnerability Validator only: pre-verification triage of a candidate finding. decision=proceed requires a concrete vulnerability-class-specific validation_plan (>=15 chars) with baseline/negative controls, identities and expected evidence for the independent verifier; reject or needs_evidence with precise reasons. You do not confirm or falsify findings yourself; the independent verifier runs next. Recorded in lifecycle events and collaboration for audit.',
       Type.Object({
         finding_id: Type.String(),
         decision: Type.String({ description: 'proceed | reject | needs_evidence' }),

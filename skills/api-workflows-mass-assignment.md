@@ -35,6 +35,6 @@ Re-test exact endpoint/version/field with fresh object; fixed requires allowlist
 ## Relevant tools
 drift_recon (openapi/api_inventory/parameters), drift_http, drift_test (diff/authz_matrix/workflow), drift_coverage.
 ## Related playbooks
-api-testing, authz-testing, business-logic, verification.
+api-testing, authz-testing, business-logic, verification
 ## Completion criteria
 High-value endpoints with object/state effects tested across methods/versions/fields; results evidence-backed.

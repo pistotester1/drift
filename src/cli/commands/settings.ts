@@ -17,7 +17,8 @@ export async function settingsShow(client: ApiClient, opts: CliOptions): Promise
   }
   process.stdout.write(`\n${pc.bold('Workflow & safety')}\n`);
   process.stdout.write(`  autoVerify=${s.autoVerify}  autoReportOnComplete=${s.autoReportOnComplete}  requireApprovalForStateChanges=${s.requireApprovalForStateChanges}\n`);
-  process.stdout.write(`  defaultAutonomy=${s.defaultAutonomy ?? 'guided'}  autonomousPlanning=${s.autonomousPlanning ?? true}\n`);
+  process.stdout.write(`  defaultAutonomy=${s.defaultAutonomy ?? 'guided'}  autonomousPlanning=${s.autonomousPlanning ?? true}  validatorMandatory=${s.validatorMandatory ?? true}\n`);
+  process.stdout.write(`  plannerUseLlm=${s.plannerUseLlm ?? true}  plannerMaxCycles=${s.plannerMaxCycles ?? 24}  maxParallelSpecialists=${s.maxParallelSpecialists ?? 2}  promptTokenBudget=${s.promptTokenBudget ?? 24000}\n`);
   process.stdout.write(`  defaultAllowStateChanges=${s.defaultAllowStateChanges}  browserEnabled=${s.browserEnabled}\n`);
   process.stdout.write(`  approvalTimeoutSeconds=${s.approvalTimeoutSeconds}  stopGraceSeconds=${s.stopGraceSeconds}\n`);
   process.stdout.write(`\n${pc.bold('Resource limits (per task)')}\n`);
@@ -45,6 +46,9 @@ export async function settingsSet(client: ApiClient, opts: CliOptions & Record<s
   num('defaultTimeoutSeconds', 'timeout');
   num('approvalTimeoutSeconds', 'approvalTimeout');
   num('stopGraceSeconds', 'stopGrace');
+  num('plannerMaxCycles', 'plannerMaxCycles');
+  num('maxParallelSpecialists', 'maxParallelSpecialists');
+  num('promptTokenBudget', 'promptTokenBudget');
   const limitMap: Array<[keyof AppSettings['limits'], string]> = [
     ['maxRequestsPerTask', 'maxRequestsPerTask'], ['maxRequestsPerHost', 'maxRequestsPerHost'], ['maxConcurrentPerHost', 'maxConcurrentPerHost'],
     ['requestsPerSecond', 'requestsPerSecond'], ['burstRequests', 'burstRequests'], ['maxResponseBytes', 'maxResponseBytes'], ['maxDecompressedBytes', 'maxDecompressedBytes'],
@@ -65,7 +69,7 @@ export async function settingsSet(client: ApiClient, opts: CliOptions & Record<s
   for (const [key, opt] of [['autoVerify', 'autoVerify'], ['autoReportOnComplete', 'autoReport'], ['requireApprovalForStateChanges', 'requireApproval'], ['browserEnabled', 'browser'], ['defaultAllowStateChanges', 'defaultAllowStateChanges']] as const) {
     if (opts[opt] !== undefined) body[key] = parseOnOff(opt, opts[opt]!);
   }
-  for (const [key, opt] of [['autonomousPlanning', 'autonomousPlanning']] as const) {
+  for (const [key, opt] of [['autonomousPlanning', 'autonomousPlanning'], ['plannerUseLlm', 'plannerUseLlm'], ['validatorMandatory', 'validatorMandatory']] as const) {
     if (opts[opt] !== undefined) body[key] = parseOnOff(opt, opts[opt]!);
   }
   if (opts.defaultAutonomy !== undefined) {

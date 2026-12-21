@@ -1,6 +1,21 @@
-# DRIFT v4 — Security Model & Operational Safety
+# DRIFT v5 — Security Model & Operational Safety
 
 DRIFT is an offensive security platform. This document describes the controls enforced by the software, their limits, and how to operate DRIFT responsibly. See [AUDIT_V4.md](AUDIT_V4.md) and [AUDIT_V3.md](AUDIT_V3.md) for audit findings and test evidence.
+
+
+## v5 safety and integrity additions
+
+- **Mandatory validator triage** in the default assessment lifecycle: candidates cannot reach the verifier without a `proceed` decision and concrete validation plan; reject/needs_evidence are excluded with lifecycle events. Operators can disable only via explicit `validatorMandatory=false` setting.
+- **Deterministic evidence verification gate**: verifier/retest evidence must exist, belong to the task and the independent role/session, postdate the finding (and retest attempt), not reuse earlier-stage evidence, hash-validate, and be consistent with the vulnerability class (e.g. raw executable XSS rather than encoded reflection). Quality gate requires validator proceed, fresh independent verification evidence, class-specific validation, mandatory automatic retest with fresh retest-owned evidence, and demonstrated impact.
+- **Demonstrated-only severity upgrade**: `/api/impact-assessments/:id/apply-upgrade` and `drift_impact action=apply_upgrade` accept only completed `demonstrated` assessments with fresh evidence and a higher advisory severity; `not_demonstrated`/hypothetical assessments return an error and never modify findings.
+- **False-positive intelligence**: only curated internal patterns + DRIFT lifecycle outcomes are used as lesson text; untrusted target content is never ingested as instructions or lessons.
+- **Chat target isolation**: structured intent parsing cannot silently retarget an existing engagement to a different origin; mismatch is refused and requires a new conversation. Authorization still requires verified official policy or explicit operator manual scope/authorization.
+- **Planner safety**: closed hypotheses require reasons and reopen requires new evidence; work claims use random tokens and bounded retries; premature finish is blocked while actionable high-value frontier remains unless unresolved work is explicitly acknowledged.
+- **External tools**: only the confined `drift_tool` adapters execute installed binaries (fixed argv, no shell, isolated workdir, scrubbed env, egress proxy + pre/post scope filtering, bounded output, timeout/process-tree cancellation, raw artifact/ledger). Adapter matches are leads only, never confirmed findings. `subfinder` requires explicit passive-OSINT opt-in.
+- **Prompt-injection resistance** retained and tested: target/policy content remains untrusted data; scope/policy exclusions override scope; non-gateway tools blocked.
+- **Migration**: schema v5 changes are additive/idempotent; v3/v4 fixture migration preserves data.
+
+See [AUDIT_V5.md](AUDIT_V5.md) and [V5_DEVLOG.md](V5_DEVLOG.md) for audit remediation and residual limitations.
 
 ## 1. Authorization & engagement boundaries
 

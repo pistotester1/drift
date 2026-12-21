@@ -25,11 +25,12 @@ export class PromotionRetestRepo {
   getByTask(taskId: string): PromotionRetest | undefined { const r = this.db.get<Row>(`SELECT * FROM promotion_retests WHERE task_id = ? ORDER BY created_at DESC LIMIT 1`, taskId); return r ? map(r) : undefined; }
   listForFinding(findingId: string): PromotionRetest[] { return this.db.all<Row>(`SELECT * FROM promotion_retests WHERE finding_id = ? ORDER BY attempt DESC`, findingId).map(map); }
   listForTask(taskId: string): PromotionRetest[] { return this.db.all<Row>(`SELECT * FROM promotion_retests WHERE task_id = ? ORDER BY created_at DESC LIMIT 500`, taskId).map(map); }
-  update(id: string, patch: { status?: PromotionRetest['status']; verdict?: RetestVerdict | null; summary?: string; reasoning?: string; evidence?: Record<string, unknown>; comparison?: Record<string, unknown> | null; error?: string; completedAt?: string | null }): PromotionRetest | undefined {
+  update(id: string, patch: { status?: PromotionRetest['status']; verdict?: RetestVerdict | null; summary?: string; reasoning?: string; evidence?: Record<string, unknown>; comparison?: Record<string, unknown> | null; error?: string; completedAt?: string | null; sessionId?: string | null }): PromotionRetest | undefined {
     const cur = this.get(id); if (!cur) return undefined;
-    const n = { ...cur, ...patch };
-    this.db.run(`UPDATE promotion_retests SET status = ?, verdict = ?, summary = ?, reasoning = ?, evidence_json = ?, comparison_json = ?, error = ?, completed_at = ? WHERE id = ?`,
-      n.status, n.verdict, n.summary, n.reasoning, JSON.stringify(n.evidence ?? {}), n.comparison ? JSON.stringify(n.comparison) : null, n.error, n.completedAt ?? (n.status === 'running' ? null : nowIso()), id);
+    const n = { ...cur };
+    for (const [k, v] of Object.entries(patch)) if (v !== undefined) (n as unknown as Record<string, unknown>)[k] = v;
+    this.db.run(`UPDATE promotion_retests SET status = ?, verdict = ?, summary = ?, reasoning = ?, evidence_json = ?, comparison_json = ?, error = ?, completed_at = ?, session_id = ? WHERE id = ?`,
+      n.status, n.verdict, n.summary, n.reasoning, JSON.stringify(n.evidence ?? {}), n.comparison ? JSON.stringify(n.comparison) : null, n.error, n.completedAt ?? (n.status === 'running' ? null : nowIso()), n.sessionId ?? null, id);
     return this.get(id);
   }
 }

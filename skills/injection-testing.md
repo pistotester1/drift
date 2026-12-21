@@ -35,6 +35,6 @@ Repeat exact payload/control with fresh evidence; fixed requires parser/validati
 ## Relevant tools
 drift_test (xss/sqli/nosqli/ssti/command/traversal/ssrf/diff), drift_http, drift_browser, drift_coverage.
 ## Related playbooks
-xss, sql-nosql-injection, ssti-command-injection, xxe-ssrf, file-upload-traversal-lfi, verification.
+xss, sql-nosql-injection, ssti-command-injection, xxe-ssrf, file-upload-traversal-lfi, verification
 ## Completion criteria
 Injection sinks tested with stable controls and harm-minimized proof; false positives recorded; remaining blockers explicit.

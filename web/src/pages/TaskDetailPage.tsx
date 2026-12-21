@@ -8,7 +8,7 @@ import { useLiveState, useToast } from '../live';
 import { bytes, clock, fmtDate, formatDuration, timeAgo, titleCase, truncate, tryPrettyJson } from '../format';
 
 interface Checkpoint { id: number; kind: string; state: Record<string, unknown>; createdAt: string }
-interface TaskDetail extends Task { checkpoints?: Checkpoint[]; artifacts?: TaskArtifact[]; trafficCount?: number; plan?: PlanItem[]; planCounts?: { total: number; pending: number; inProgress: number; done: number; skipped: number }; runs?: TaskRun[]; coverage?: CoverageSummary; coverageEntries?: CoverageEntry[]; toolExecutions?: ToolExecution[]; resource?: ResourceStats; candidates?: { total: number; byLifecycle: Record<string, number>; items: Finding[] }; chains?: any[]; impacts?: any[]; exploration?: { nodes: any[]; edges: any[] }; promptVersions?: Array<{ id: string; agentRole: string; version: string; hash: string; runId: string | null; createdAt: string }> }
+interface TaskDetail extends Task { checkpoints?: Checkpoint[]; artifacts?: TaskArtifact[]; trafficCount?: number; plan?: PlanItem[]; planCounts?: { total: number; pending: number; inProgress: number; done: number; skipped: number }; runs?: TaskRun[]; coverage?: CoverageSummary; coverageEntries?: CoverageEntry[]; toolExecutions?: ToolExecution[]; resource?: ResourceStats; candidates?: { total: number; byLifecycle: Record<string, number>; items: Finding[] }; chains?: any[]; impacts?: any[]; exploration?: { nodes: any[]; edges: any[] }; promptVersions?: Array<{ id: string; agentRole: string; version: string; hash: string; runId: string | null; createdAt: string }>; plannerCycles?: Array<{ id: string; round: number; trigger: string; mode: string; summary: string; selected: any[]; scores: any[]; decisions: any[]; durationMs: number; createdAt: string }>; playbookLoads?: Array<{ skillName: string; count: number; sessions: number; bytes: number; lastLoadedAt: string }> }
 interface TrafficSummary { id: string; taskId: string; role: string; agentName?: string; sessionId?: string | null; runId?: string | null; toolName?: string; method: string; url: string; status: number | null; durationMs: number; error: string | null; ts: string; hasRequestBody: boolean; hasResponseBody: boolean; responseTruncated: boolean }
 
 const TERMINAL: TaskStatus[] = ['completed', 'failed', 'canceled', 'stopped'];
@@ -672,15 +672,29 @@ export function TaskDetailPage({ id }: { id: string }) {
                 <div className="section-title" style={{ margin: 0 }}><Icon name="target" size={14} /> Exploration graph — {task.exploration?.nodes?.length ?? 0} node(s), {task.exploration?.edges?.length ?? 0} edge(s)</div>
                 <button className="btn btn-secondary btn-sm" onClick={async () => { setBusy('seed'); try { const r = await post<any>(`/api/tasks/${encodeURIComponent(id)}/exploration`, { action: 'seed' }); toast.push(`Planner seeded ${r.created?.length ?? 0} node(s)`, 'success'); await loadAll({ silent: true }); } catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusy(''); } }} disabled={busy === 'seed'}>{busy === 'seed' ? <span className="spinner" /> : <Icon name="zap" size={13} />}Seed from coverage gaps</button>
               </div>
+              {(task.plannerCycles?.length ?? 0) > 0 && (
+                <div className="card card-pad">
+                  <div className="section-title" style={{ marginTop: 0 }}><Icon name="activity" size={14} /> Planner cycles &amp; rationale ({task.plannerCycles!.length})</div>
+                  <div className="stack">
+                    {task.plannerCycles!.slice(0, 6).map((c) => (
+                      <div key={c.id} className="small">
+                        <span className="badge badge-outline">round {c.round}</span> <span className="badge badge-neutral">{c.mode}</span> <span className="mono tiny muted">trigger={c.trigger} · {c.durationMs}ms</span>
+                        <div className="mt-4">{c.summary}</div>
+                        {(c.selected ?? []).length > 0 && <div className="tiny muted mt-4">Selected: {(c.selected as any[]).map((s) => `${s.specialist || 'lead'}:${truncate(String(s.title ?? s.nodeId ?? ''), 42)}`).join(' · ')}</div>}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {(task.exploration?.nodes?.length ?? 0) === 0 ? <EmptyState icon="target" title="No exploration nodes yet" description="Planner nodes are seeded after the lead finishes or via drift_planner/seed. Each node captures hypothesis, target, specialist assignment, priority, status and expected evidence." /> : (
                 <div className="table-wrap">
                   <table className="table">
-                    <thead><tr><th>Node</th><th>Status</th><th>Priority</th><th>Specialist</th><th>Target</th><th>Vuln class</th></tr></thead>
+                    <thead><tr><th>Node</th><th>Status / lease</th><th>Priority</th><th>Specialist</th><th>Target</th><th>Vuln class</th></tr></thead>
                     <tbody>
                       {(task.exploration?.nodes ?? []).map((n: any) => (
                         <tr key={n.id}>
-                          <td><div className="cell-title small">{truncate(n.title, 62)}</div><div className="cell-sub mono">{n.id} · {n.kind}</div></td>
-                          <td><span className={`badge badge-${n.status === 'done' ? 'confirmed' : n.status === 'blocked' || n.status === 'dead' ? 'high' : n.status === 'in_progress' ? 'running' : 'neutral'}`}>{n.status}</span></td>
+                          <td><div className="cell-title small">{truncate(n.title, 62)}</div><div className="cell-sub mono">{n.id} · {n.kind}{n.claimedBy ? ` · claimed ${n.claimedBy}` : ''}{n.attempts ? ` · attempts ${n.attempts}/${n.maxAttempts}` : ''}</div></td>
+                          <td><span className={`badge badge-${n.status === 'done' ? 'confirmed' : n.status === 'blocked' || n.status === 'dead' || n.status === 'failed' ? 'high' : n.status === 'in_progress' || n.status === 'claimed' ? 'running' : 'neutral'}`}>{n.status}</span>{n.leaseExpiresAt && <div className="tiny muted mono mt-4">lease {fmtDate(n.leaseExpiresAt, true)}</div>}{n.closeReason && <div className="tiny muted mt-4">closed: {truncate(n.closeReason, 50)}</div>}</td>
                           <td className="mono small">P{n.priority}</td>
                           <td className="small">{n.specialist || 'lead'}</td>
                           <td className="tiny mono break">{truncate(n.target || '—', 40)}</td>
@@ -754,6 +768,13 @@ export function TaskDetailPage({ id }: { id: string }) {
                 <div className="section-title" style={{ margin: 0 }}><Icon name="prompts" size={14} /> Rendered prompt versions ({task.promptVersions?.length ?? 0})</div>
                 <Link to="/prompts" className="btn btn-ghost btn-sm">Prompt system overview →</Link>
               </div>
+              {(task.playbookLoads?.length ?? 0) > 0 && (
+                <div className="card card-pad">
+                  <div className="section-title" style={{ marginTop: 0 }}><Icon name="knowledge" size={14} /> Playbook load ledger ({task.playbookLoads!.length})</div>
+                  <div className="row wrap" style={{ gap: 6 }}>{task.playbookLoads!.map((p) => <span key={p.skillName} className="badge badge-outline mono">{p.skillName} · {p.count}× · {p.sessions} session(s)</span>)}</div>
+                  <div className="tiny muted mt-8">Includes both prompt-injected retrieved content and explicit drift_skill loads, with hashes recorded per load.</div>
+                </div>
+              )}
               {(task.promptVersions?.length ?? 0) === 0 ? <EmptyState icon="prompts" title="No prompt versions recorded" description="Every lead, specialist, planner, validator, verifier, automatic retest, chain analyst, impact escalation and reporter run records its rendered system prompt version/hash here." /> : (
                 <div className="table-wrap">
                   <table className="table">

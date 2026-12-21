@@ -8,6 +8,7 @@ import { ChainRepo } from '../repositories/chains.js';
 import { ChainEngine } from './chains.js';
 import { ExplorationRepo } from '../repositories/exploration.js';
 import { PlannerService } from './planner.js';
+import type { CoverageRepo } from '../repositories/coverage.js';
 import { PolicyDiscoveryService, policySummary, policyTargetAuthorized, assetMatchesRule } from './policy.js';
 import { Orchestrator } from '../agent/orchestrator.js';
 import { AuditRepo, SettingsRepo } from '../repositories/settings.js';
@@ -15,6 +16,7 @@ import { EventBus } from '../events.js';
 import { HttpError } from '../repositories/approvals.js';
 import { newId, nowIso, redactText } from '../crypto.js';
 import type { PolicyRecord as PolicyT } from '../../shared/types.js';
+import { ChatIntentEngine, remainingCoverageExplanation, type ChatParseResult } from './chat-intents.js';
 
 export interface ChatDeps {
   conversations: ConversationRepo;
@@ -31,6 +33,7 @@ export interface ChatDeps {
   audit: AuditRepo;
   bus: EventBus;
   settings: SettingsRepo;
+  coverage?: CoverageRepo;
 }
 
 function hostOf(endpoint: string): string {
@@ -136,7 +139,17 @@ export class ChatService {
       findings: promoted.map((f) => ({ id: f.id, title: f.title, category: f.category, severity: f.severity, confidence: f.confidence, verificationStatus: f.verificationStatus, lifecycle: f.lifecycle, endpoint: f.endpoint, impact: f.impact, promotedAt: f.promotedAt })),
       candidates: candidates.slice(0, 30).map((f) => ({ id: f.id, title: f.title, category: f.category, severity: f.severity, lifecycle: f.lifecycle, verificationStatus: f.verificationStatus, policyEligible: f.policyEligible, gateDecision: f.qualityGate?.decision, gateReasons: f.qualityGate?.reasons })),
       chains: chains.map((c) => ({ id: c.id, title: c.title, status: c.status, severity: c.severity, confidence: c.confidence, componentFindingIds: c.componentFindingIds, combinedImpact: c.combinedImpact })),
-      exploration: task ? { frontier: this.deps.planner.frontier(task).slice(0, 8).map((x) => ({ nodeId: x.node.id, title: x.node.title, specialist: x.node.specialist, score: x.score })), summary: this.deps.planner.graphSummary(task) } : null,
+      exploration: task ? { frontier: this.deps.planner.frontier(task).slice(0, 8).map((x) => ({ nodeId: x.node.id, title: x.node.title, specialist: x.node.specialist, target: x.node.target, score: x.score, reason: x.reason })), summary: this.deps.planner.graphSummary(task) } : null,
+      remainingCoverage: task ? (() => {
+        try {
+          const cov = this.deps.coverage?.summary(task.id);
+          const frontier = this.deps.planner.frontier(task).slice(0, 10).map((x) => ({ node: { id: x.node.id, title: x.node.title, status: x.node.status, specialist: x.node.specialist, target: x.node.target }, score: x.score, reason: x.reason }));
+          return { coverage: cov ?? { total: 0, byStatus: {}, byClass: {}, gaps: [] }, frontier, graphSummary: this.deps.planner.graphSummary(task), limitations: Array.isArray(task.runState?.limitations) ? task.runState.limitations : [] };
+        } catch { return null; }
+      })() : null,
+      lastIntent: context.lastIntent ?? null,
+      lastEntities: context.lastEntities ?? null,
+      lastTaskPlan: context.lastTaskPlan ?? null,
       preferences: context.preferences ?? {},
       workspace: { target: context.target ?? task?.target ?? '', completed: task?.finishSummary ?? '', limitations: task?.runState?.limitations ?? [] },
     };
@@ -174,10 +187,11 @@ export class ChatService {
     }
     if (!policy.projectId) this.deps.policyRepo.update(policy.id, { projectId });
     const scopeEntries = scopeEntriesForPolicy(policy.rules, target);
-    const allowState = /allow (?:state[- ]changes?|writes?)|pre-?approve(?:d)? (?:state|writes)|allow destructive/i.test(text) || Boolean(settings.defaultAllowStateChanges);
+    const parsedHunt = new ChatIntentEngine().parse(text, { conversationTarget: target, pendingTarget: target });
     const lower = text.toLowerCase();
-    const profile: Task['profile'] = /\bapi\b|graphql|rest api/.test(lower) ? 'api' : /\brecon(?:naissance)? only\b/.test(lower) ? 'recon' : /\bweb app|web application|xss|csrf/.test(lower) ? 'web' : 'full';
-    const autonomy: Task['autonomy'] = /guided mode|autonomy guided/.test(lower) ? 'guided' : 'autonomous';
+    const allowState = parsedHunt.entities.allowStateChanges !== undefined ? parsedHunt.entities.allowStateChanges : (/allow (?:state[- ]changes?|writes?)|pre-?approve(?:d)? (?:state|writes)|allow destructive/i.test(text) || Boolean(settings.defaultAllowStateChanges));
+    const profile: Task['profile'] = parsedHunt.entities.profile ?? 'full';
+    const autonomy: Task['autonomy'] = parsedHunt.entities.autonomy ?? (/guided mode|autonomy guided/.test(lower) ? 'guided' : 'autonomous');
     const title = `Chat hunt: ${hostOf(target)}` + (/\bdeep|full\b/.test(lower) ? ' (deep assessment)' : '');
     const instructions = `Originated from Chat conversation ${conv.id}. Operator request:\n${text.slice(0, 6000)}\n\nFollow the verified policy ${policy.id}; policy exclusions override scope. Use planner/exploration, specialists, controlled tests, and report only promoted verified findings.`;
     const authNote = policy.sourceType === 'manual'
@@ -190,7 +204,7 @@ export class ChatService {
     let task = await this.deps.orchestrator.createTask(input, actor);
     let startError = '';
     try { task = await this.deps.orchestrator.startTask(task.id, actor); } catch (err) { startError = (err as Error).message; task = this.deps.tasks.get(task.id) ?? task; }
-    this.deps.conversations.update(conv.id, { projectId, taskId: task.id, policyId: policy.id, title: title.slice(0, 200), status: startError ? 'task_start_failed' : 'task_running', context: { target, policyId: policy.id, projectId, taskId: task.id, autonomy, profile, pendingIntent: null, preferences: { ...(conv.context.preferences as object ?? {}), focus: extractFocus(text) || null } } });
+    this.deps.conversations.update(conv.id, { projectId, taskId: task.id, policyId: policy.id, title: title.slice(0, 200), status: startError ? 'task_start_failed' : 'task_running', context: { target, policyId: policy.id, projectId, taskId: task.id, autonomy, profile, pendingIntent: null, lastIntent: 'start_hunt', lastEntities: parsedHunt.entities, lastTaskPlan: parsedHunt.taskPlan, preferences: { ...(conv.context.preferences as object ?? {}), focus: parsedHunt.entities.focus ?? extractFocus(text) ?? null, specialist: parsedHunt.entities.specialist ?? null, skillBundle: parsedHunt.entities.skillBundle ?? [] } } });
     this.deps.audit.add(actor, 'chat.engagement_started', 'task', task.id, { conversationId: conv.id, target, policyId: policy.id, autonomy, profile });
     this.deps.bus.emit('conversation.updated', { conversationId: conv.id, taskId: task.id });
     const scopeText = scopeEntries.map((s) => `${s.type} ${s.value}${s.allowSubdomains ? ' (subdomains)' : ''}`).join('; ');
@@ -201,9 +215,11 @@ export class ChatService {
       `Policy: ${policy.id} (${policy.sourceType}, status ${policy.status}, version ${policy.version})${policy.sourceUrl ? ` — ${policy.sourceUrl}` : ''}`,
       policySummary(policy),
       `Profile: ${profile}. Autonomy: ${autonomy}. State-changing actions: ${allowState ? 'pre-approved' : 'require operator approval'}.`,
+      parsedHunt.entities.specialist || parsedHunt.entities.skillBundle?.length ? `Initial specialist/playbook plan: ${parsedHunt.entities.specialist ?? 'lead'}${parsedHunt.entities.skillBundle?.length ? ` · playbooks: ${parsedHunt.entities.skillBundle.join(', ')}` : ''}${parsedHunt.entities.focus ? ` · focus: ${parsedHunt.entities.focus}` : ''}` : '',
+      parsedHunt.taskPlan.length ? `Task plan:\n${parsedHunt.taskPlan.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : '',
       `I will coordinate planning, specialists, controlled testing, independent verification, automatic retest before promotion, quality gate, chain analysis and impact assessment. Trusted findings will appear here as they are promoted; failed/duplicate candidates stay in the internal queue.`,
-    ].join('\n\n');
-    return { reply, data: { status: startError ? 'task_start_failed' : 'task_started', taskId: task.id, task, projectId, policyId: policy.id, policy, scope: scopeEntries, autonomy, profile, startError: startError || undefined } };
+    ].filter(Boolean).join('\n\n');
+    return { reply, data: { status: startError ? 'task_start_failed' : 'task_started', taskId: task.id, task, projectId, policyId: policy.id, policy, scope: scopeEntries, autonomy, profile, startError: startError || undefined, parsedIntent: { intent: parsedHunt.primary.intent, confidence: parsedHunt.confidence, entities: parsedHunt.entities, taskPlan: parsedHunt.taskPlan } } };
   }
 
   private findingSummaryText(conv: Conversation): string {
@@ -216,6 +232,11 @@ export class ChatService {
     if (s.candidates.length) lines.push(`Internal candidate queue: ${s.candidates.length} item(s) — ${s.candidates.slice(0, 8).map((c: any) => `${c.id}[${c.lifecycle}]`).join(', ')}`);
     if (s.chains.length) lines.push(`Chains: ${s.chains.map((c: any) => `${c.id} [${c.status}] ${c.title}`).join('; ')}`);
     if (s.exploration?.frontier?.length) lines.push(`Open exploration frontier: ${s.exploration.frontier.slice(0, 5).map((x: any) => x.title).join(' · ')}`);
+    if (s.remainingCoverage?.coverage) {
+      const c = s.remainingCoverage.coverage;
+      const open = (s.remainingCoverage.frontier ?? []).filter((x: any) => ['open', 'failed', 'claimed', 'in_progress'].includes(x.node.status));
+      lines.push(`Coverage cells: ${c.total}; gaps: ${(c.gaps ?? []).length}; actionable frontier: ${open.length}${c.gaps?.length ? ` (top: ${c.gaps.slice(0, 3).map((g: any) => `${g.method} ${g.endpoint} missing ${g.missingClasses.slice(0, 2).join('/')}`).join('; ')})` : ''}`);
+    }
     if (s.task.error) lines.push(`Task error: ${s.task.error}`);
     return lines.join('\n');
   }
@@ -264,18 +285,42 @@ export class ChatService {
     let taskForMsg = conv.taskId;
     try {
       const task = conv.taskId ? this.deps.tasks.resolve(conv.taskId) : undefined;
-      const retestMatch = text.match(/\bretest\b(?:\s+finding)?\s*`?(fnd_[a-f0-9]{16})`?/i);
-      const chainIntent = /\bchain(?:ed|ing)?\b|\bcombine\b|\btogether\b|\bsequence\b/i.test(lower) && (/\bcheck\b|\bcan\b|\banaly[sz]e\b|\bwhether\b|\btest\b/i.test(lower) || /fnd_/.test(text));
-      const stopCancel = /\b(?:cancel|abort)\b/.test(lower) && (!task || /\b(?:task|assessment|hunt|stop|it)\b/.test(lower) || lower.length < 30);
-      const stopGrace = /\bstop\b/.test(lower) && !chainIntent;
-      const pause = /\bpause\b/.test(lower);
-      const resume = /\b(?:resume|continue|keep going|carry on)\b/.test(lower);
-      const restart = /\brestart\b/.test(lower);
       const pending = conv.context.pendingIntent as { target?: string } | undefined;
-      const authReply = Boolean(!task && pending && /\b(?:authoriz\w*|owned|scope|permission|yes|allow|proceed|lab)\b/i.test(lower));
-      const statusIntent = /\b(?:status|progress|what did you find|what have you found|findings?|summary|where are we|report|results?)\b/i.test(lower) && !authReply && !/\bstart\b.*\bhunt\b/.test(lower) && !chainIntent && !retestMatch;
-      const startIntent = /\b(?:start|hunt|assess|assessment|scan|pentest|perform.*(?:security|deep)|security review)\b/i.test(lower) || Boolean(extractTarget(text) && !task);
-      const target = extractTarget(text) || (pending?.target && !statusIntent && !retestMatch && !chainIntent ? pending.target : '');
+      const lastFinding = task ? this.deps.findings.list({ taskId: task.id, limit: 5 }).find((f) => f.lifecycle === 'promoted') : undefined;
+      const lastFindingId = String(conv.context.lastFindingId ?? lastFinding?.id ?? '');
+      const parsed = new ChatIntentEngine().parse(text, {
+        conversationTarget: conv.context.target ? String(conv.context.target) : undefined,
+        taskTarget: task?.target, taskStatus: task?.status, taskId: task?.id,
+        pendingTarget: pending?.target, lastFindingId, lastChainId: conv.context.lastChainId ? String(conv.context.lastChainId) : undefined,
+        policyId: conv.policyId ?? undefined, hasPolicy: Boolean(conv.policyId),
+      });
+      const intentNames = parsed.intents.map((x) => x.intent);
+      const primaryIntent = parsed.primary.intent;
+      // Conversation/target isolation: never silently retarget an existing engagement.
+      if (parsed.entities.targetMismatch && task) {
+        reply = `I did not retarget the existing engagement (task ${task.id}, target ${task.target}). ${parsed.entities.targetMismatch}`;
+        data = { status: 'target_mismatch', mismatch: parsed.entities.targetMismatch, parsedIntent: { intents: parsed.intents.map((x) => ({ intent: x.intent, confidence: x.confidence })), contextResolution: parsed.contextResolution }, task };
+        const assistantMsg = this.deps.conversations.addMessage(conv.id, { role: 'assistant', content: reply, data, taskId: task.id });
+        this.deps.bus.emit('conversation.message', { conversationId: conv.id, message: assistantMsg });
+        return { conversation: this.deps.conversations.get(conv.id)!, userMessage: userMsg, assistantMessage: assistantMsg, messages: this.deps.conversations.messages(conv.id, 300), context: this.engagementSummary(this.deps.conversations.get(conv.id)!), ...data };
+      }
+      const retestMatch: RegExpMatchArray | null = parsed.entities.findingIds.length && primaryIntent === 'retest' ? ([text, parsed.entities.findingIds[0]!] as unknown as RegExpMatchArray) : null;
+      const chainIntent = intentNames.includes('chain');
+      const stopCancel = intentNames.includes('cancel');
+      const stopGrace = intentNames.includes('stop') && !chainIntent;
+      const pause = intentNames.includes('pause');
+      const resume = intentNames.includes('resume');
+      const restart = intentNames.includes('restart');
+      const coverageIntent = intentNames.includes('coverage');
+      const authReply = Boolean(!task && pending && (intentNames.includes('authorize') || /\b(?:authoriz\w*|owned|scope|permission|yes|allow|proceed|lab)\b/i.test(lower)));
+      const statusIntent = intentNames.includes('status') && !authReply && !chainIntent && !retestMatch && primaryIntent !== 'start_hunt' && primaryIntent !== 'coverage';
+      const startIntent = intentNames.includes('start_hunt');
+      const target = parsed.entities.targets[0] || (pending?.target && !statusIntent && !retestMatch && !chainIntent && !coverageIntent ? pending.target : '');
+      const parsedPublic = { intents: parsed.intents.map((x) => ({ intent: x.intent, confidence: x.confidence, reason: x.reason, plan: x.plan })), entities: parsed.entities, taskPlan: parsed.taskPlan, contextResolution: parsed.contextResolution, confidence: parsed.confidence };
+      data.parsedIntent = parsedPublic;
+      const storeIntentContext = (extra: Record<string, unknown> = {}) => {
+        this.deps.conversations.update(conv.id, { context: { ...(this.deps.conversations.get(conv.id)!.context ?? {}), lastIntent: primaryIntent, lastEntities: parsed.entities, lastTaskPlan: parsed.taskPlan, ...extra } });
+      };
       if (retestMatch) {
         if (!task) { reply = 'No engagement is linked to run a retest. Start a hunt first.'; data = { status: 'no_task' }; }
         else {
@@ -285,13 +330,15 @@ export class ChatService {
           else {
             const notes = text.replace(retestMatch[0], '').replace(/^[\s:,-]+/, '').trim();
             const res = await this.deps.orchestrator.requestRetest(finding.id, { notes: notes || `Requested from chat conversation ${conv.id}`, start: true, requestedBy: `chat:${actor}` });
-            data = { status: 'retest_started', retestId: res.retest.id, findingId: finding.id, taskId: res.task.id, task: res.task };
+            data = { ...parsedPublic, status: 'retest_started', retestId: res.retest.id, findingId: finding.id, taskId: res.task.id, task: res.task };
+            storeIntentContext({ lastFindingId: finding.id });
             reply = `Retest requested for finding ${finding.id} (${finding.title}): attempt ${res.retest.attempt}, task ${res.task.id} (${res.task.status}). The retester will use fresh evidence and record fixed/still_present/partial/inconclusive.\n\nLink: /tasks/${res.task.id}`;
           }
         }
       } else if (chainIntent) {
         const res = await this.handleChainRequest(conv, text, actor);
-        reply = res.reply; data = res.data;
+        reply = res.reply; data = { ...parsedPublic, ...res.data };
+        if (res.data.chain && typeof res.data.chain === 'object') storeIntentContext({ lastChainId: (res.data.chain as { id?: string }).id ?? null });
       } else if (task && (stopCancel || stopGrace || pause || resume || restart)) {
         if (stopCancel) {
           const t = await this.deps.orchestrator.cancelTask(task.id, `chat:${actor}`);
@@ -320,25 +367,37 @@ export class ChatService {
             reply = `Task ${task.id} is waiting for operator approval; approve/deny it from the task panel or "drift approvals approve <id>".`; data = { status: 'waiting_approval', task };
           } else { reply = `Task ${task.id} is already ${task.status} (${task.phase}).`; data = { status: 'already_active', task }; }
         }
+      } else if (coverageIntent || (intentNames.includes('status') && /\b(?:remaining|untested|gaps?|coverage|left to test)\b/i.test(lower))) {
+        if (!task) { reply = 'No engagement task is linked yet, so there is no coverage ledger or frontier to explain. Start a hunt first.'; data = { status: 'coverage_no_task' }; }
+        else {
+          const cov = this.deps.coverage?.summary(task.id) ?? { total: 0, byStatus: {}, byClass: {}, gaps: [] };
+          const frontier = this.deps.planner.frontier(task).slice(0, 20).map((x) => ({ node: { id: x.node.id, title: x.node.title, status: x.node.status, specialist: x.node.specialist, target: x.node.target }, score: x.score, reason: x.reason }));
+          const explanation = remainingCoverageExplanation({ taskId: task.id, coverageSummary: cov, graphSummary: this.deps.planner.graphSummary(task), frontier, limitations: Array.isArray(task.runState?.limitations) ? task.runState.limitations : [] });
+          reply = explanation;
+          data = { ...data, status: 'coverage', taskId: task.id, coverage: cov, frontier: frontier.slice(0, 8), explanation };
+        }
       } else if (statusIntent) {
-        reply = this.findingSummaryText(conv); data = { status: 'summary', ...(this.engagementSummary(conv) as object) };
+        reply = this.findingSummaryText(conv); data = { ...data, status: 'summary', ...(this.engagementSummary(conv) as object) };
       } else if (startIntent && target) {
         const res = await this.startHunt(conv, text, target, actor);
         reply = res.reply; data = res.data;
         taskForMsg = (res.data.taskId as string | undefined) ?? conv.taskId;
-      } else if (task && /\b(?:focus|investigat|look (?:at|into|deeper)|deeper|prioriti[sz]e|also check|more on|check (?:the )?|test (?:the )?|emphasi[sz]e|steer|try)\b/i.test(lower)) {
-        const focus = extractFocus(text) || text.slice(0, 120);
+      } else if (task && (intentNames.includes('steer') || /\b(?:focus|investigat|look (?:at|into|deeper)|deeper|prioriti[sz]e|also check|more on|check (?:the )?|test (?:the )?|emphasi[sz]e|steer|try)\b/i.test(lower))) {
+        const focus = parsed.entities.focus ?? (extractFocus(text) || text.slice(0, 120));
         const t = await this.deps.orchestrator.steerTask(task.id, text, `chat:${actor}`);
+        let focusNodeId: string | undefined;
+        const specialist = parsed.entities.specialist ?? 'web';
         if (this.deps.exploration) {
           try {
-            const specialist = /\bapi\b|graphql/i.test(text) ? 'api' : /auth(?:entication)?\s+more|login|session|jwt|oauth/i.test(text) ? 'auth' : /authz|idor|bola|bfla|tenant/i.test(text) ? 'authz' : /business|workflow|payment|checkout|race/i.test(text) ? 'business-logic' : /xss|sqli|injection|ssrf|ssti/i.test(text) ? 'injection' : 'web';
-            const node = this.deps.exploration.create({ taskId: task.id, kind: 'operator_focus', title: `Operator focus: ${focus}`.slice(0, 240), description: text.slice(0, 2000), priority: 1, target: t.target, specialist, expectedEvidence: 'Evidence-backed coverage/result aligned with operator focus; false positives documented honestly.', metadata: { fromConversation: conv.id, operatorSteer: true }, createdBy: `operator:${actor}` });
+            const node = this.deps.exploration.create({ taskId: task.id, kind: 'operator_focus', title: `Operator focus: ${focus}`.slice(0, 240), description: text.slice(0, 2000), priority: 1, target: t.target, specialist, skillNames: parsed.entities.skillBundle ?? [], expectedEvidence: 'Evidence-backed coverage/result aligned with operator focus; false positives documented honestly.', metadata: { fromConversation: conv.id, operatorSteer: true, specialist, skillBundle: parsed.entities.skillBundle ?? [], chatPlan: parsed.taskPlan }, createdBy: `operator:${actor}` });
+            focusNodeId = node.id;
             this.deps.bus.emit('exploration.updated', { taskId: task.id, nodeId: node.id });
           } catch { /* best effort */ }
         }
-        data = { status: 'steered', task: t, focus };
-        reply = `Instruction delivered to task ${task.id} (${t.status}) and persisted: "${text.slice(0, 300)}". I added a priority exploration focus in the planner graph. Note: state-changing or disruptive escalation steps still follow the approval policy and scope.`;
-      } else if (!task && (pending?.target || conv.context.target) && /authoriz|owned|scope|permission|yes|allow|proceed|lab/i.test(lower)) {
+        storeIntentContext({ lastFocus: focus, lastSpecialist: specialist, lastFocusNodeId: focusNodeId });
+        data = { ...data, status: 'steered', task: t, focus, specialist, skillBundle: parsed.entities.skillBundle ?? [], focusNodeId, taskPlan: parsed.taskPlan };
+        reply = `Instruction delivered to task ${task.id} (${t.status}) and persisted: "${text.slice(0, 300)}". I added a priority exploration focus in the planner graph assigned to specialist ${specialist}${parsed.entities.skillBundle?.length ? ` with playbook bundle: ${parsed.entities.skillBundle.slice(0, 5).join(', ')}` : ''}.${parsed.taskPlan.length ? `\nPlan: ${parsed.taskPlan.join(' → ')}` : ''} Note: state-changing or disruptive escalation steps still follow the approval policy and scope.`;
+      } else if (!task && (pending?.target || conv.context.target) && (intentNames.includes('authorize') || /authoriz|owned|scope|permission|yes|allow|proceed|lab/i.test(lower))) {
         const t = (pending?.target ?? conv.context.target) as string;
         const res = await this.startHunt(conv, `${text}\nTarget: ${t}\nScope includes: ${t}`, t, actor);
         reply = res.reply; data = res.data; taskForMsg = (res.data.taskId as string | undefined) ?? conv.taskId;
@@ -348,6 +407,35 @@ export class ChatService {
       } else {
         reply = `I can run an authorized security assessment from this conversation. Try:\n- "Start hunting on <target>" (I will check security.txt/program policy; I will ask for scope if no verified authorization exists)\n- "Start hunting on <target>. Scope includes <target>. This is my authorized lab." (manual policy)\n- When a task is linked: "Focus more on API security", "Check whether findings fnd_1 and fnd_2 can be chained", "Retest finding fnd_x", "Pause", "Continue where you stopped", "Stop this assessment".\nCurrent context: ${task ? `task ${task.id} (${task.status})` : 'no active task'}.`;
         data = { status: 'help' };
+      }
+      // Multi-intent secondary processing (e.g. "Focus on API and show remaining coverage", "Start hunting on X and focus on auth").
+      const secondary = parsed.intents.filter((x) => x.intent !== primaryIntent && ['steer', 'coverage', 'status'].includes(x.intent));
+      if (secondary.length) {
+        const secondaryResults: Array<Record<string, unknown>> = [];
+        const activeTask = taskForMsg ? this.deps.tasks.get(taskForMsg) : task;
+        for (const extra of secondary) {
+          if (extra.intent === 'steer' && activeTask) {
+            const focus = extra.entities?.focus ?? parsed.entities.focus ?? parsed.entities.scopeIncludes?.[0] ?? 'operator focus';
+            const specialist = extra.entities?.specialist ?? parsed.entities.specialist ?? 'web';
+            try {
+              if (activeTask.status === 'running') await this.deps.orchestrator.steerTask(activeTask.id, parsed.text, `chat:${actor}`);
+              const node = this.deps.exploration.create({ taskId: activeTask.id, kind: 'operator_focus', title: `Operator focus: ${focus}`.slice(0, 240), description: parsed.text.slice(0, 2000), priority: 1, target: activeTask.target, specialist, skillNames: parsed.entities.skillBundle ?? [], expectedEvidence: 'Evidence-backed result aligned with operator focus.', metadata: { fromConversation: conv.id, operatorSteer: true, multiIntent: true, specialist }, createdBy: `operator:${actor}` });
+              this.deps.bus.emit('exploration.updated', { taskId: activeTask.id, nodeId: node.id });
+              reply += `\n\nSecondary intent — focus assigned to specialist ${specialist}: "${focus}" (node ${node.id}).`;
+              secondaryResults.push({ intent: 'steer', ok: true, specialist, focus, focusNodeId: node.id });
+            } catch (err) { secondaryResults.push({ intent: 'steer', ok: false, error: (err as Error).message }); }
+          } else if (extra.intent === 'coverage' && activeTask) {
+            const cov = this.deps.coverage?.summary(activeTask.id) ?? { total: 0, byStatus: {}, byClass: {}, gaps: [] };
+            const frontier = this.deps.planner.frontier(activeTask).slice(0, 20).map((x) => ({ node: { id: x.node.id, title: x.node.title, status: x.node.status, specialist: x.node.specialist, target: x.node.target }, score: x.score, reason: x.reason }));
+            const expl = remainingCoverageExplanation({ taskId: activeTask.id, coverageSummary: cov, graphSummary: this.deps.planner.graphSummary(activeTask), frontier, limitations: Array.isArray(activeTask.runState?.limitations) ? activeTask.runState.limitations : [] });
+            reply += `\n\n${expl}`;
+            secondaryResults.push({ intent: 'coverage', ok: true, coverage: cov });
+          } else if (extra.intent === 'status') {
+            reply += `\n\n${this.findingSummaryText(this.deps.conversations.get(conv.id)!)}`;
+            secondaryResults.push({ intent: 'status', ok: true });
+          }
+        }
+        data.secondaryIntentResults = secondaryResults;
       }
     } catch (err) {
       reply = `I could not complete that action: ${redactText((err as Error).message)}`;

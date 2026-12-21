@@ -83,6 +83,7 @@ export function ChainsPage() {
                   <span className={`badge badge-${STATUS_COLOR[c.status] ?? 'neutral'}`}>{titleCase(c.status)}</span>
                   <SeverityBadge severity={c.severity} />
                   <span className="badge badge-outline">confidence {c.confidence}</span>
+                  {c.rankScore !== undefined && <span className="badge badge-outline">rank {c.rankScore}</span>}
                 </div>
                 <span className="tiny muted">{timeAgo(c.updatedAt)}</span>
               </div>
@@ -107,6 +108,8 @@ export function ChainsPage() {
                 <span className="badge badge-outline">confidence {selected.chain.confidence}</span>
                 <span className="tiny mono muted">{selected.chain.id}</span>
               </div>
+              {selected.chain.rankScore !== undefined && <div className="small muted mt-8">Rank score <b>{selected.chain.rankScore}</b> — {truncate((selected.chain.rationale ?? []).join(' · '), 260)}</div>}
+              {(selected.chain.relations ?? []).length > 0 && <><div className="section-title mt-16"><Icon name="chain" size={14} /> Relationship path</div><div className="stack">{(selected.chain.relations ?? []).map((r: any, i: number) => <div key={i} className="small"><span className="badge badge-kind">{r.relation}</span> <span className="badge badge-outline">{r.relationClass}</span> <span className="tiny mono muted">{r.fromFindingId} → {r.toFindingId}</span><div className="tiny muted mt-4">{r.rationale}</div></div>)}</div></>}
               <div className="section-title mt-16"><Icon name="info" size={14} /> Hypothesis</div>
               <div className="small">{selected.chain.hypothesis}</div>
               <div className="section-title mt-16"><Icon name="target" size={14} /> Combined impact</div>

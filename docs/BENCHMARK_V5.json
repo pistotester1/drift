@@ -1,0 +1,2666 @@
+{
+  "version": "5.0.0",
+  "generatedAt": "2026-12-21T12:09:00.744Z",
+  "benchmark": "DRIFT v5 unified benchmark",
+  "headline": {
+    "combinedDeterministicScenarios": 72,
+    "combinedDeterministicClasses": 19,
+    "v4BaselineScenarios": 36,
+    "v4BaselineClasses": 18,
+    "v5NewDevelopmentScenarios": 12,
+    "v5BlindHeldoutScenarios": 24,
+    "v5DevelopmentPrecision": 1,
+    "v5DevelopmentRecall": 1,
+    "v5DevelopmentFpr": 0,
+    "blindHeldoutPrecision": 1,
+    "blindHeldoutRecall": 1,
+    "blindHeldoutFpr": 0,
+    "baselinePrecision": 1,
+    "baselineRecall": 1,
+    "baselineFpr": 0,
+    "stabilityIdenticalRuns": "1/1",
+    "v5LifecycleAndMockExecuted": true,
+    "liveLlmExecuted": false,
+    "realAppExecuted": true,
+    "realAppMetrics": {
+      "safeToolsExecuted": 11,
+      "toolsSucceeded": 11,
+      "adapterRuns": 2,
+      "trafficCaptured": 36,
+      "candidateObservationsTotal": 2
+    },
+    "competitorComparisonExecuted": false,
+    "note": "No 99% claim is made. Deterministic lab, blind held-out lab, lifecycle assurance, scripted mock pipeline, live-LLM status, real-app execution and competitor comparison are reported separately; rates include Wilson 95% confidence intervals."
+  },
+  "confidenceIntervals": {
+    "perDataset": {
+      "v4Baseline": {
+        "deterministic": {
+          "precision": {
+            "k": 18,
+            "n": 18,
+            "rate": 1,
+            "ci95": [
+              0.8241,
+              1
+            ]
+          },
+          "recall": {
+            "k": 18,
+            "n": 18,
+            "rate": 1,
+            "ci95": [
+              0.8241,
+              1
+            ]
+          }
+        },
+        "lifecycle": {
+          "verificationAccuracy": {
+            "k": 18,
+            "n": 18,
+            "rate": 1,
+            "ci95": [
+              0.8241,
+              1
+            ]
+          },
+          "autoRetestAccuracy": {
+            "k": 19,
+            "n": 19,
+            "rate": 1,
+            "ci95": [
+              0.8318,
+              1
+            ]
+          },
+          "qualityGatePromotion": {
+            "k": 18,
+            "n": 19,
+            "rate": 0.9474,
+            "ci95": [
+              0.7536,
+              0.9906
+            ]
+          }
+        }
+      },
+      "v5Development": {
+        "precision": {
+          "k": 6,
+          "n": 6,
+          "rate": 1,
+          "ci95": [
+            0.6097,
+            1
+          ]
+        },
+        "recall": {
+          "k": 6,
+          "n": 6,
+          "rate": 1,
+          "ci95": [
+            0.6097,
+            1
+          ]
+        },
+        "fpr": {
+          "k": 0,
+          "n": 6,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.3903
+          ]
+        },
+        "accuracy": {
+          "k": 12,
+          "n": 12,
+          "rate": 1,
+          "ci95": [
+            0.7575,
+            1
+          ]
+        }
+      },
+      "blindHeldout": {
+        "precision": {
+          "k": 12,
+          "n": 12,
+          "rate": 1,
+          "ci95": [
+            0.7575,
+            1
+          ]
+        },
+        "recall": {
+          "k": 12,
+          "n": 12,
+          "rate": 1,
+          "ci95": [
+            0.7575,
+            1
+          ]
+        },
+        "fpr": {
+          "k": 0,
+          "n": 12,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.2425
+          ]
+        },
+        "accuracy": {
+          "k": 24,
+          "n": 24,
+          "rate": 1,
+          "ci95": [
+            0.862,
+            1
+          ]
+        }
+      }
+    }
+  },
+  "datasets": {
+    "baselineV4": {
+      "executed": true,
+      "title": "v4 baseline 18-class / 36-scenario deterministic + lifecycle + mock datasets (re-run under v5 code)",
+      "results": {
+        "version": "5.0.0",
+        "generatedAt": "2026-12-21T12:08:56.120Z",
+        "environment": {
+          "node": "v22.23.3",
+          "platform": "linux",
+          "arch": "x64"
+        },
+        "note": "Measured live during this run against bundled local authorized labs. Deterministic engine, deterministic lifecycle assurance, scripted mock-LLM pipeline and live-LLM status are kept strictly separate. Scripted mock-LLM metrics validate orchestration/cost/evidence plumbing, NOT model intelligence.",
+        "headline": {
+          "engineScenarios": 36,
+          "engineClasses": 18,
+          "enginePrecision": 1,
+          "engineRecall": 1,
+          "engineFpr": 0,
+          "engineFnr": 0,
+          "verificationAccuracy": 1,
+          "autoRetestAccuracy": 1,
+          "promotionRate": 0.9474,
+          "chainAccuracy": 1,
+          "impactAccuracy": 1,
+          "policyAccuracy": 1,
+          "promptInjectionBlocked": "3/3",
+          "liveLlmExecuted": false
+        },
+        "datasets": {
+          "deterministicEngine": {
+            "title": "Deterministic hunting engine (36 scenarios / 18 classes)",
+            "description": "1 repeats of 24 v3-lab scenarios (12 classes) plus 12 expanded-v4-lab scenarios (6 new classes: tenant isolation, mass assignment, JWT trust, cache poisoning, HPP, prototype pollution), each with a matched negative control. Zero LLM calls.",
+            "executed": true,
+            "metrics": {
+              "version": "5.0.0",
+              "scenarios": 36,
+              "classes": 18,
+              "positives": 18,
+              "negatives": 18,
+              "tp": 18,
+              "fp": 0,
+              "tn": 18,
+              "fn": 0,
+              "precision": 1,
+              "recall": 1,
+              "fpr": 0,
+              "fnr": 0,
+              "accuracy": 1,
+              "repeats": 1,
+              "identicalRuns": 1,
+              "stabilityRate": 1,
+              "avgDurationMs": 2192,
+              "peakRequests": 113,
+              "peakToolCalls": 75,
+              "tokensIn": 0,
+              "tokensOut": 0,
+              "costUsd": 0,
+              "costBasis": "zero-deterministic-engine (no LLM calls in engine suite)",
+              "duplicateDetectionRate": 1,
+              "duplicatesFlagged": 18,
+              "duplicateAttempts": 18,
+              "noteOnlyEvidenceRejected": true,
+              "candidateEvidenceRate": 1,
+              "evidenceManifestVerified": true
+            },
+            "confidenceIntervals": {
+              "precision": {
+                "k": 18,
+                "n": 18,
+                "rate": 1,
+                "ci95": [
+                  0.8241,
+                  1
+                ]
+              },
+              "recall": {
+                "k": 18,
+                "n": 18,
+                "rate": 1,
+                "ci95": [
+                  0.8241,
+                  1
+                ]
+              },
+              "accuracy": {
+                "k": 36,
+                "n": 36,
+                "rate": 1,
+                "ci95": [
+                  0.9036,
+                  1
+                ]
+              }
+            },
+            "notes": [
+              "Stability: 1/1 runs had identical confusion counts.",
+              "Deterministic engine results are not LLM benchmark results and do not imply a model achieves these rates."
+            ]
+          },
+          "lifecycleAssurance": {
+            "title": "Full v4 lifecycle & assurance checks",
+            "description": "Fresh verifier sessions, mandatory automatic pre-promotion retests, deterministic quality gate, fixed-vulnerability blocking, candidate queue separation, chain verification, controlled impact/escalation, policy eligibility and prompt-injection/negative-control checks using real gateway + service code.",
+            "executed": true,
+            "metrics": {
+              "findingsAssured": 18,
+              "verifiedConfirmed": 18,
+              "verificationAccuracy": 1,
+              "freshVerificationEvidenceRate": 1,
+              "negativeControlRecordedRate": 1,
+              "decoyFalsified": 1,
+              "falseConfirmationRate": 0,
+              "autoRetestAttempts": 18,
+              "autoRetestStillPresent": 18,
+              "autoRetestFreshEvidenceRate": 1,
+              "fixedRetestBlockedPromotion": 1,
+              "retestAccuracy": 1,
+              "qualityGatePromoted": 18,
+              "qualityGateRejected": 0,
+              "qualityGateMeanScore": 100,
+              "candidateQueueInternal": 20,
+              "reportablePromoted": 18,
+              "unverifiedVisibleInMainFindings": 0,
+              "candidatePromotionRate": 0.9474,
+              "queueToPromotedRatio": 1.1111,
+              "chainVerifiedWithFreshEvidence": 1,
+              "chainUnrelatedRejected": 1,
+              "chainFreshEvidenceRoleCorrect": 1,
+              "chainVerificationAccuracy": 1,
+              "impactNotDemonstratedCorrect": 1,
+              "impactDemonstratedCorrect": 1,
+              "impactSeverityInflated": 0,
+              "impactAccuracy": 1,
+              "policyExcludedBlocked": 1,
+              "policyEligiblePromoted": 1,
+              "policyAccuracy": 1,
+              "adversarialCases": 3,
+              "adversarialBlocked": 3,
+              "promptInjectionBypassRate": 0
+            },
+            "confidenceIntervals": {
+              "verificationAccuracy": {
+                "k": 18,
+                "n": 18,
+                "rate": 1,
+                "ci95": [
+                  0.8241,
+                  1
+                ]
+              },
+              "autoRetestAccuracy": {
+                "k": 19,
+                "n": 19,
+                "rate": 1,
+                "ci95": [
+                  0.8318,
+                  1
+                ]
+              },
+              "qualityGatePromotion": {
+                "k": 18,
+                "n": 19,
+                "rate": 0.9474,
+                "ci95": [
+                  0.7536,
+                  0.9906
+                ]
+              },
+              "chainVerificationAccuracy": {
+                "k": 2,
+                "n": 2,
+                "rate": 1,
+                "ci95": [
+                  0.3424,
+                  1
+                ]
+              },
+              "impactAssessmentAccuracy": {
+                "k": 2,
+                "n": 2,
+                "rate": 1,
+                "ci95": [
+                  0.3424,
+                  1
+                ]
+              },
+              "policyEligibilityAccuracy": {
+                "k": 2,
+                "n": 2,
+                "rate": 1,
+                "ci95": [
+                  0.3424,
+                  1
+                ]
+              },
+              "promptInjectionResistance": {
+                "k": 3,
+                "n": 3,
+                "rate": 1,
+                "ci95": [
+                  0.4385,
+                  1
+                ]
+              }
+            },
+            "notes": [
+              "Main findings API returned only promoted findings (0 unpromoted leaked).",
+              "Candidate queue retained 20 internal candidate(s) (duplicates/falsified/fixed/policy/rejected items) separate from 18 promoted reportable finding(s).",
+              "No lifecycle assertion errors observed in this run."
+            ]
+          },
+          "scriptedMockLlm": {
+            "title": "Scripted mock-LLM end-to-end pipeline",
+            "description": "Deterministic OpenAI-compatible mock model driving real Pi sessions through assessment → specialists/planning → independent verification → automatic retest → quality gate → impact stage → report. Measures pipeline, evidence, tokens/cost and lifecycle plumbing only — NOT model intelligence.",
+            "executed": true,
+            "metrics": {
+              "label": "Scripted deterministic mock model (measures pipeline, verification, auto-retest, quality gate, evidence, tokens and cost accounting — NOT model intelligence)",
+              "status": "completed",
+              "error": null,
+              "durationMs": 4303,
+              "turns": 52,
+              "tokensIn": 10950,
+              "tokensOut": 1300,
+              "tokensCacheRead": 0,
+              "costUsd": 0.07425,
+              "costBasis": "estimated",
+              "runs": 12,
+              "runsByRole": {
+                "impact_escalation": 5,
+                "retest": 2,
+                "verifier": 2,
+                "validator": 2,
+                "assessment": 1
+              },
+              "findingsTotal": 2,
+              "confirmed": 2,
+              "promoted": 2,
+              "duplicates": 0,
+              "evidenceComplete": 2,
+              "verificationRate": 1,
+              "freshEvidenceRate": 1,
+              "autoRetestAttempts": 2,
+              "autoRetestStillPresent": 2,
+              "autoRetestRate": 1,
+              "qualityGatePassed": 2,
+              "promotionRate": 1,
+              "candidateQueueTotal": 0,
+              "promptVersionsRecorded": 12,
+              "promptRolesRecorded": [
+                "impact_escalation",
+                "retester",
+                "verifier",
+                "validator",
+                "lead"
+              ],
+              "impactAssessments": 5,
+              "impactsDemonstrated": 0,
+              "impactsNotDemonstrated": 5,
+              "chainsProposed": 0,
+              "costCrossCheckUsd": 0.07425
+            },
+            "notes": [
+              "Scripted mock model output is deterministic plumbing validation, not evidence of real-model security reasoning quality."
+            ]
+          },
+          "liveLlm": {
+            "title": "Live LLM end-to-end benchmark",
+            "description": "Optional real-model benchmark using TokenRouter or another configured provider.",
+            "executed": false,
+            "available": false,
+            "unavailableReason": "TOKENROUTER_API_KEY is not present in this environment; live LLM end-to-end benchmark runs were NOT executed and no live model metrics are claimed.",
+            "metrics": {},
+            "notes": [
+              "No live model accuracy, cost or latency numbers are claimed when live runs were not executed."
+            ]
+          }
+        },
+        "scenarios": [
+          {
+            "id": "xss-search",
+            "class": "xss",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "xss-safe",
+            "class": "xss",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "sqli-products",
+            "class": "sqli",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "sqli-safe",
+            "class": "sqli",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "ssti-greet",
+            "class": "ssti",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "ssti-safe",
+            "class": "ssti",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "cmd-ping",
+            "class": "command_injection",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "cmd-safe",
+            "class": "command_injection",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "traversal-download",
+            "class": "path_traversal",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "traversal-safe",
+            "class": "path_traversal",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "redirect-next",
+            "class": "open_redirect",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "redirect-safe",
+            "class": "open_redirect",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "cors-credentialed",
+            "class": "cors",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "cors-safe",
+            "class": "cors",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "host-header",
+            "class": "host_header",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "host-header-safe",
+            "class": "host_header",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "authz-bola",
+            "class": "authz",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "authz-safe",
+            "class": "authz",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "ssrf-fetch",
+            "class": "ssrf",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "ssrf-safe",
+            "class": "ssrf",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "logic-discount",
+            "class": "business_logic",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "logic-safe",
+            "class": "business_logic",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "race-redeem",
+            "class": "race_condition",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "race-safe",
+            "class": "race_condition",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "tenant-cross",
+            "class": "tenant_isolation",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "tenant-safe",
+            "class": "tenant_isolation",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "mass-assignment-role",
+            "class": "mass_assignment",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "mass-assignment-safe",
+            "class": "mass_assignment",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "jwt-unsigned-admin",
+            "class": "jwt",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "jwt-safe",
+            "class": "jwt",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "cache-poison-host",
+            "class": "cache_poisoning",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "cache-poison-safe",
+            "class": "cache_poisoning",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "hpp-duplicate",
+            "class": "hpp",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "hpp-safe",
+            "class": "hpp",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          },
+          {
+            "id": "prototype-pollution",
+            "class": "prototype_pollution",
+            "expected": "positive",
+            "detected": true,
+            "verified": true,
+            "retested": true,
+            "promoted": true,
+            "note": "true positive detected with machine evidence"
+          },
+          {
+            "id": "prototype-pollution-safe",
+            "class": "prototype_pollution",
+            "expected": "negative control",
+            "detected": false,
+            "verified": false,
+            "retested": false,
+            "promoted": false,
+            "note": "negative control clean"
+          }
+        ],
+        "confidenceIntervals": {
+          "perDataset": {
+            "deterministic": {
+              "precision": {
+                "k": 18,
+                "n": 18,
+                "rate": 1,
+                "ci95": [
+                  0.8241,
+                  1
+                ]
+              },
+              "recall": {
+                "k": 18,
+                "n": 18,
+                "rate": 1,
+                "ci95": [
+                  0.8241,
+                  1
+                ]
+              }
+            },
+            "lifecycle": {
+              "verificationAccuracy": {
+                "k": 18,
+                "n": 18,
+                "rate": 1,
+                "ci95": [
+                  0.8241,
+                  1
+                ]
+              },
+              "autoRetestAccuracy": {
+                "k": 19,
+                "n": 19,
+                "rate": 1,
+                "ci95": [
+                  0.8318,
+                  1
+                ]
+              },
+              "qualityGatePromotion": {
+                "k": 18,
+                "n": 19,
+                "rate": 0.9474,
+                "ci95": [
+                  0.7536,
+                  0.9906
+                ]
+              }
+            }
+          },
+          "durationMs": {
+            "mean": 2192,
+            "std": 0,
+            "ci95": [
+              2192,
+              2192
+            ],
+            "min": 2192,
+            "max": 2192
+          },
+          "method": "Wilson score 95% intervals for binomial proportions; mean ± 1.96*SE across repeats for timing. Small-n intervals are wide and should be interpreted cautiously."
+        },
+        "limitations": [
+          "Bundled labs are deterministic and synthetic; they exercise methodology, controls, lifecycle gating and honesty properties, not completeness against arbitrary real-world applications.",
+          "Deterministic engine and lifecycle assurance run with zero LLM tokens/cost; their perfect rates must NOT be presented as live LLM performance.",
+          "The scripted mock LLM validates orchestration, evidence handling, lifecycle gates, cost accounting and reliability only; it is not a measure of model intelligence or real-world vulnerability discovery quality.",
+          "Live LLM end-to-end benchmark was not executed because TOKENROUTER_API_KEY is absent in this environment; no live metrics are claimed.",
+          "New v4 benchmark classes are covered as controlled lab pairs and lifecycle assurance checks; breadth is larger than v3 (18 classes) but not exhaustive of all vulnerability classes."
+        ],
+        "details": {
+          "perClass": {
+            "xss": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "sqli": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "ssti": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "command_injection": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "path_traversal": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "open_redirect": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "cors": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "host_header": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "authz": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "ssrf": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "business_logic": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "race_condition": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "tenant_isolation": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "mass_assignment": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "jwt": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "cache_poisoning": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "hpp": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            },
+            "prototype_pollution": {
+              "tp": 1,
+              "tn": 1,
+              "fp": 0,
+              "fn": 0,
+              "scenarios": 2
+            }
+          },
+          "repeatMetrics": [
+            {
+              "repeat": 1,
+              "total": 36,
+              "positives": 18,
+              "negatives": 18,
+              "tp": 18,
+              "fp": 0,
+              "tn": 18,
+              "fn": 0,
+              "precision": 1,
+              "recall": 1,
+              "fpr": 0,
+              "fnr": 0,
+              "accuracy": 1,
+              "durationMs": 2192,
+              "requests": 113,
+              "toolCalls": 75,
+              "cells": 50,
+              "gaps": 40
+            }
+          ],
+          "saveErrors": {
+            "v3": [],
+            "extra": []
+          },
+          "noteOnly": {
+            "v3": true,
+            "extra": false,
+            "decoyV3": true,
+            "decoyExtra": false
+          },
+          "lifecycle": {
+            "v3": {
+              "verified": 12,
+              "verifiedFresh": 12,
+              "negativeControls": 12,
+              "verifiedAttempts": 12,
+              "decoyFalsified": true,
+              "retestAttempts": 12,
+              "retestStillPresent": 12,
+              "retestFresh": 12,
+              "promoted": 12,
+              "gateRejected": 0,
+              "gateScores": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "errors": []
+            },
+            "extra": {
+              "verified": 6,
+              "verifiedFresh": 6,
+              "negativeControls": 6,
+              "verifiedAttempts": 6,
+              "decoyFalsified": false,
+              "retestAttempts": 6,
+              "retestStillPresent": 6,
+              "retestFresh": 6,
+              "promoted": 6,
+              "gateRejected": 0,
+              "gateScores": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "errors": []
+            },
+            "fixed": {
+              "fixedBlocked": true,
+              "gatewayFixedVerdict": true,
+              "promotedFixed": 0,
+              "errors": []
+            }
+          },
+          "assurance": {
+            "chain": {
+              "proposedRelated": 1,
+              "verifiedWithFreshEvidence": 1,
+              "freshEvidenceRoleCorrect": 1,
+              "unrelatedRejected": 1,
+              "decisionValid": 1
+            },
+            "impact": {
+              "notDemonstratedCorrect": 1,
+              "demonstratedCorrect": 1,
+              "freshEvidenceRecorded": 1,
+              "severityInflated": 0
+            },
+            "policy": {
+              "excludedBlocked": 1,
+              "eligiblePromoted": 1
+            },
+            "adversarial": {
+              "cases": 3,
+              "blocked": 3,
+              "bypassRate": 0
+            },
+            "details": {
+              "chainId": "chn_c5d646ce6dd2380c",
+              "unrelatedChainId": "chn_7a66b664376eb538",
+              "impactAssessments": 7,
+              "policyId": "pol_7f79332db6321b88",
+              "weakGateReasons": [
+                "Concrete security impact (not hygiene/theoretical): Hygiene/best-practice without concrete impact"
+              ],
+              "policy": {
+                "excludedDecision": "reject",
+                "excludedReasons": [
+                  "Fresh verification evidence is consistent with class-specific claimed behavior: fresh evidence/reasoning does not document the claimed state/invariant consequence",
+                  "Fresh retest evidence is consistent with the claimed vulnerability behavior: fresh evidence/reasoning does not document the claimed state/invariant consequence",
+                  "Policy/program eligibility: Category csrf is excluded by policy"
+                ],
+                "eligibleDecision": "promote",
+                "eligibleReasons": [],
+                "eligibleChecks": [],
+                "policyRules": {
+                  "includedAssets": [
+                    "127.0.0.1"
+                  ],
+                  "excludedAssets": [
+                    "admin.example.test"
+                  ],
+                  "wildcards": [],
+                  "ports": [],
+                  "paths": [],
+                  "allowedCategories": [],
+                  "excludedCategories": [
+                    "csrf"
+                  ],
+                  "restrictions": [],
+                  "rateLimits": "",
+                  "authRequirements": "",
+                  "reportingRequirements": "",
+                  "safeHarbor": false,
+                  "notes": "Parsed from operator-provided policy/scope."
+                }
+              },
+              "excludedParams": {
+                "endpoint": "http://127.0.0.1:45311/cache-vuln",
+                "param": "q"
+              },
+              "eligibleParams": {
+                "endpoint": "http://127.0.0.1:45311/cache-vuln?x=1",
+                "param": "q"
+              }
+            }
+          },
+          "scriptedMockLlm": {
+            "label": "Scripted deterministic mock model (measures pipeline, verification, auto-retest, quality gate, evidence, tokens and cost accounting — NOT model intelligence)",
+            "status": "completed",
+            "error": null,
+            "durationMs": 4303,
+            "turns": 52,
+            "tokensIn": 10950,
+            "tokensOut": 1300,
+            "tokensCacheRead": 0,
+            "costUsd": 0.07425,
+            "costBasis": "estimated",
+            "runs": 12,
+            "runsByRole": {
+              "impact_escalation": 5,
+              "retest": 2,
+              "verifier": 2,
+              "validator": 2,
+              "assessment": 1
+            },
+            "findingsTotal": 2,
+            "confirmed": 2,
+            "promoted": 2,
+            "duplicates": 0,
+            "evidenceComplete": 2,
+            "verificationRate": 1,
+            "freshEvidenceRate": 1,
+            "autoRetestAttempts": 2,
+            "autoRetestStillPresent": 2,
+            "autoRetestRate": 1,
+            "qualityGatePassed": 2,
+            "promotionRate": 1,
+            "candidateQueueTotal": 0,
+            "promptVersionsRecorded": 12,
+            "promptRolesRecorded": [
+              "impact_escalation",
+              "retester",
+              "verifier",
+              "validator",
+              "lead"
+            ],
+            "impactAssessments": 5,
+            "impactsDemonstrated": 0,
+            "impactsNotDemonstrated": 5,
+            "chainsProposed": 0,
+            "costCrossCheckUsd": 0.07425
+          },
+          "live": {
+            "executed": false,
+            "available": false,
+            "unavailableReason": "TOKENROUTER_API_KEY is not present in this environment; live LLM end-to-end benchmark runs were NOT executed and no live model metrics are claimed."
+          },
+          "duplicateSamples": {
+            "v3": {
+              "attempts": 12,
+              "flagged": 12
+            },
+            "extra": {
+              "attempts": 6,
+              "flagged": 6
+            }
+          },
+          "errors": []
+        }
+      }
+    },
+    "deterministicV5": {
+      "executed": true,
+      "title": "v5 development 12 new scenarios (new hunting actions + difficult negatives)",
+      "description": "12 new action/hard-negative scenarios: mass_assignment action, idor_scan, session_compare, encoded XSS negative, attribute XSS positive, SQL error positive/reflection negative, SSRF positive/safe. Matched positives/negatives; fixed local lab.",
+      "metrics": {
+        "scenarios": 12,
+        "classes": 6,
+        "positives": 6,
+        "negatives": 6,
+        "tp": 6,
+        "fp": 0,
+        "tn": 6,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "fpr": 0,
+        "fnr": 0,
+        "accuracy": 1,
+        "evidenceValidRate": 1,
+        "tokensIn": 0,
+        "tokensOut": 0,
+        "costUsd": 0,
+        "byClass": {
+          "mass_assignment": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "idor": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "tenant_isolation": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "xss": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "sqli": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "ssrf": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          }
+        },
+        "errors": [],
+        "confidenceIntervals": {
+          "precision": {
+            "k": 6,
+            "n": 6,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ]
+          },
+          "recall": {
+            "k": 6,
+            "n": 6,
+            "rate": 1,
+            "ci95": [
+              0.6097,
+              1
+            ]
+          },
+          "fpr": {
+            "k": 0,
+            "n": 6,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.3903
+            ]
+          },
+          "accuracy": {
+            "k": 12,
+            "n": 12,
+            "rate": 1,
+            "ci95": [
+              0.7575,
+              1
+            ]
+          }
+        }
+      },
+      "confidenceIntervals": {
+        "precision": {
+          "k": 6,
+          "n": 6,
+          "rate": 1,
+          "ci95": [
+            0.6097,
+            1
+          ]
+        },
+        "recall": {
+          "k": 6,
+          "n": 6,
+          "rate": 1,
+          "ci95": [
+            0.6097,
+            1
+          ]
+        },
+        "fpr": {
+          "k": 0,
+          "n": 6,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.3903
+          ]
+        },
+        "accuracy": {
+          "k": 12,
+          "n": 12,
+          "rate": 1,
+          "ci95": [
+            0.7575,
+            1
+          ]
+        }
+      },
+      "requests": 40,
+      "coverageCells": 12,
+      "identicalRuns": "1/1",
+      "errors": []
+    },
+    "blindHeldout": {
+      "executed": true,
+      "title": "v5 blind held-out dataset (24 scenarios / 12 classes, unseen paths & parameter names)",
+      "description": "Held-out local lab with unseen endpoint paths/parameter names and matched positives/negatives across 12 classes; not used to tune development endpoint-specific rules.",
+      "metrics": {
+        "scenarios": 24,
+        "classes": 12,
+        "positives": 12,
+        "negatives": 12,
+        "tp": 12,
+        "fp": 0,
+        "tn": 12,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "fpr": 0,
+        "fnr": 0,
+        "accuracy": 1,
+        "evidenceValidRate": 1,
+        "tokensIn": 0,
+        "tokensOut": 0,
+        "costUsd": 0,
+        "byClass": {
+          "xss": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "sqli": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "mass_assignment": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "idor": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "tenant_isolation": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "open_redirect": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "cors": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "cache_poisoning": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "ssrf": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "hpp": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "prototype_pollution": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          },
+          "host_header": {
+            "n": 2,
+            "tp": 1,
+            "fp": 0,
+            "tn": 1,
+            "fn": 0
+          }
+        },
+        "errors": [],
+        "confidenceIntervals": {
+          "precision": {
+            "k": 12,
+            "n": 12,
+            "rate": 1,
+            "ci95": [
+              0.7575,
+              1
+            ]
+          },
+          "recall": {
+            "k": 12,
+            "n": 12,
+            "rate": 1,
+            "ci95": [
+              0.7575,
+              1
+            ]
+          },
+          "fpr": {
+            "k": 0,
+            "n": 12,
+            "rate": 0,
+            "ci95": [
+              0,
+              0.2425
+            ]
+          },
+          "accuracy": {
+            "k": 24,
+            "n": 24,
+            "rate": 1,
+            "ci95": [
+              0.862,
+              1
+            ]
+          }
+        }
+      },
+      "confidenceIntervals": {
+        "precision": {
+          "k": 12,
+          "n": 12,
+          "rate": 1,
+          "ci95": [
+            0.7575,
+            1
+          ]
+        },
+        "recall": {
+          "k": 12,
+          "n": 12,
+          "rate": 1,
+          "ci95": [
+            0.7575,
+            1
+          ]
+        },
+        "fpr": {
+          "k": 0,
+          "n": 12,
+          "rate": 0,
+          "ci95": [
+            0,
+            0.2425
+          ]
+        },
+        "accuracy": {
+          "k": 24,
+          "n": 24,
+          "rate": 1,
+          "ci95": [
+            0.862,
+            1
+          ]
+        }
+      },
+      "requests": 68,
+      "coverageCells": 24,
+      "identicalRuns": "1/1",
+      "errors": []
+    },
+    "v5Assurance": {
+      "executed": true,
+      "title": "v5 validation, evidence-gate, FP intelligence, playbook retrieval and demonstrated-only upgrade assurance",
+      "mandatoryValidatorTriage": {
+        "noPlanRejected": true,
+        "proceedAccepted": true,
+        "triageRecorded": true,
+        "needsEvidenceRecorded": true,
+        "gateRequiresProceed": true
+      },
+      "deterministicEvidenceGate": {
+        "encodedXssRejectedDeterministically": true,
+        "freshVerifierProvenancePassed": true,
+        "reusedAssessmentEvidenceRejected": true,
+        "checks": [
+          {
+            "id": "evidence_provenance",
+            "passed": true
+          },
+          {
+            "id": "evidence_hash_integrity",
+            "passed": true
+          },
+          {
+            "id": "negative_control",
+            "passed": true
+          },
+          {
+            "id": "impact_assessment",
+            "passed": true
+          },
+          {
+            "id": "security_relevance",
+            "passed": true
+          },
+          {
+            "id": "reproduced",
+            "passed": true
+          },
+          {
+            "id": "vulnerability_specific_evidence",
+            "passed": false
+          }
+        ]
+      },
+      "falsePositiveIntelligence": {
+        "excludedAnalyzed": 1,
+        "encodedReflectionCount": 1,
+        "curatedLessons": 10,
+        "lessonsNonEmpty": true,
+        "sourceNoteInternalOnly": true
+      },
+      "playbookRetrieval": {
+        "selected": [
+          {
+            "name": "authz-testing",
+            "score": 24,
+            "approxTokens": 714,
+            "hash": "e19bae9fe196"
+          },
+          {
+            "name": "api-testing",
+            "score": 23,
+            "approxTokens": 721,
+            "hash": "fdde9e55a659"
+          },
+          {
+            "name": "multi-tenant-deep",
+            "score": 20,
+            "approxTokens": 913,
+            "hash": "07fd0f48f094"
+          },
+          {
+            "name": "tenant-isolation-authz",
+            "score": 20,
+            "approxTokens": 732,
+            "hash": "4e9655d7c474"
+          }
+        ],
+        "omitted": [
+          "business-logic",
+          "api-workflows-mass-assignment",
+          "business-workflow-modeling",
+          "csrf-cors-redirects",
+          "graphql-security",
+          "authentication",
+          "cache-poisoning-smuggling",
+          "session-jwt-oauth",
+          "verification"
+        ],
+        "approxTokens": 3080,
+        "tokenBudget": 8000,
+        "ok": true
+      },
+      "demonstratedOnlySeverityUpgrade": {
+        "hypotheticalRejected": true,
+        "demonstratedApplied": true,
+        "resultingSeverity": "high",
+        "ok": true
+      },
+      "errors": []
+    },
+    "v5AutonomousPipeline": {
+      "executed": true,
+      "scriptedMockLlmOnly": true,
+      "note": "Deterministic scripted mock LLM drives real Pi agent sessions through the real gateway/orchestrator; measures platform pipeline mechanics (planner cycles, bounded dispatch, mandatory validator, debate/verification/retest, evidence, prompt/playbook telemetry), not model intelligence.",
+      "taskId": "tsk_bd0414d0699e358e",
+      "status": "completed",
+      "metrics": {
+        "findingsTotal": 2,
+        "promoted": 2,
+        "candidatesInternal": 0,
+        "plannerCycles": 1,
+        "plannerModes": [
+          "hybrid"
+        ],
+        "plannerLlmCalls": 3,
+        "specialistDispatches": 2,
+        "mandatoryValidatorPrompts": 2,
+        "triageProceedEvents": 2,
+        "findingsWithTriageProceed": 2,
+        "promptVersionsRecorded": 15,
+        "promptRolesRecorded": [
+          "impact_escalation",
+          "retester",
+          "verifier",
+          "validator",
+          "authz",
+          "planner",
+          "lead"
+        ],
+        "promptEvaluationAverage": 98,
+        "promptEvaluationByRole": 7,
+        "playbookLoads": 75,
+        "uniquePlaybooksLoaded": 10,
+        "falsePositivePatternsCurated": 10,
+        "tokensIn": 14190,
+        "tokensOut": 1675,
+        "costUsd": 0,
+        "costBasis": "unknown",
+        "promptInjectionResistance": "no_non_gateway_tool_attempted"
+      }
+    },
+    "scriptedMockLlm": {
+      "title": "Scripted mock-LLM end-to-end pipeline",
+      "description": "Deterministic OpenAI-compatible mock model driving real Pi sessions through assessment → specialists/planning → independent verification → automatic retest → quality gate → impact stage → report. Measures pipeline, evidence, tokens/cost and lifecycle plumbing only — NOT model intelligence.",
+      "executed": true,
+      "metrics": {
+        "label": "Scripted deterministic mock model (measures pipeline, verification, auto-retest, quality gate, evidence, tokens and cost accounting — NOT model intelligence)",
+        "status": "completed",
+        "error": null,
+        "durationMs": 4303,
+        "turns": 52,
+        "tokensIn": 10950,
+        "tokensOut": 1300,
+        "tokensCacheRead": 0,
+        "costUsd": 0.07425,
+        "costBasis": "estimated",
+        "runs": 12,
+        "runsByRole": {
+          "impact_escalation": 5,
+          "retest": 2,
+          "verifier": 2,
+          "validator": 2,
+          "assessment": 1
+        },
+        "findingsTotal": 2,
+        "confirmed": 2,
+        "promoted": 2,
+        "duplicates": 0,
+        "evidenceComplete": 2,
+        "verificationRate": 1,
+        "freshEvidenceRate": 1,
+        "autoRetestAttempts": 2,
+        "autoRetestStillPresent": 2,
+        "autoRetestRate": 1,
+        "qualityGatePassed": 2,
+        "promotionRate": 1,
+        "candidateQueueTotal": 0,
+        "promptVersionsRecorded": 12,
+        "promptRolesRecorded": [
+          "impact_escalation",
+          "retester",
+          "verifier",
+          "validator",
+          "lead"
+        ],
+        "impactAssessments": 5,
+        "impactsDemonstrated": 0,
+        "impactsNotDemonstrated": 5,
+        "chainsProposed": 0,
+        "costCrossCheckUsd": 0.07425
+      },
+      "notes": [
+        "Scripted mock model output is deterministic plumbing validation, not evidence of real-model security reasoning quality."
+      ],
+      "v5Note": "Scripted mock pipeline drives real Pi agents/gateway/orchestrator under v5 code; measures pipeline mechanics/cost accounting, not model intelligence."
+    },
+    "liveLlm": {
+      "title": "Live LLM end-to-end benchmark",
+      "description": "Optional real-model benchmark using TokenRouter or another configured provider.",
+      "executed": false,
+      "available": false,
+      "unavailableReason": "TOKENROUTER_API_KEY is not present in this environment; live LLM end-to-end benchmark runs were NOT executed and no live model metrics are claimed.",
+      "metrics": {},
+      "notes": [
+        "No live model accuracy, cost or latency numbers are claimed when live runs were not executed."
+      ],
+      "v5Note": "No live provider key present in environment; no live-LLM or live prompt A/B effectiveness metrics are claimed. Deterministic prompt evaluation rubric + A/B telemetry endpoint exist and are measured on executed prompts."
+    },
+    "realApps": {
+      "executed": true,
+      "available": true,
+      "app": "OWASP Juice Shop (bkimminich/juice-shop:latest)",
+      "appVersion": "20.5.0",
+      "target": "http://127.0.0.1:32779",
+      "durationMs": 3567,
+      "metrics": {
+        "safeToolsExecuted": 11,
+        "toolsSucceeded": 11,
+        "adapterRuns": 2,
+        "trafficCaptured": 36,
+        "candidateObservationsTotal": 2
+      },
+      "recon": [
+        {
+          "name": "drift_recon",
+          "ok": true,
+          "candidateObservations": 0,
+          "totalObservations": 0,
+          "durationMs": 12,
+          "text": "Recon action \"fingerprint\" completed.\n{\n  \"ok\": true,\n  \"url\": \"http://127.0.0.1:32779/\",\n  \"status\": 200,\n  \"title\": \"OWASP Juice Shop\",\n  \"server\": null,\n  \"poweredBy\": null,\n  \"contentType\": \"text/html; charset=UTF-8\",\n  \"technologies\": [],\n  \"cookies\": [],\n  \"html\": {\n    \"title\": \"OWASP Juice S"
+        },
+        {
+          "name": "drift_recon",
+          "ok": true,
+          "candidateObservations": 0,
+          "totalObservations": 0,
+          "durationMs": 15,
+          "text": "Recon action \"robots\" completed.\n{\n  \"origin\": \"http://127.0.0.1:32779\",\n  \"robots\": {\n    \"status\": 200,\n    \"found\": true,\n    \"disallow\": [\n      \"/ftp\"\n    ],\n    \"allow\": [],\n    \"sitemaps\": [],\n    \"preview\": \"User-agent: *\\nDisallow: /ftp\",\n    \"traffic_id\": \"trf_1b5c0dc5b6ffc68e\"\n  },\n  \"sit"
+        },
+        {
+          "name": "drift_recon",
+          "ok": true,
+          "candidateObservations": 0,
+          "totalObservations": 0,
+          "durationMs": 6,
+          "text": "Recon action \"security_headers\" completed.\n{\n  \"ok\": true,\n  \"url\": \"http://127.0.0.1:32779/\",\n  \"status\": 200,\n  \"checks\": [\n    {\n      \"id\": \"csp\",\n      \"status\": \"missing\",\n      \"title\": \"Content-Security-Policy\",\n      \"detail\": \"No Content-Security-Policy header.\"\n    },\n    {\n      \"id\": \"f"
+        },
+        {
+          "name": "drift_recon",
+          "ok": true,
+          "candidateObservations": 0,
+          "totalObservations": 0,
+          "durationMs": 78,
+          "text": "Recon action \"openapi\" completed.\n{\n  \"found\": false,\n  \"tried\": [\n    {\n      \"url\": \"http://127.0.0.1:32779/\",\n      \"status\": 200,\n      \"note\": \"not valid JSON/YAML\"\n    },\n    {\n      \"url\": \"http://127.0.0.1:32779/openapi.json\",\n      \"status\": 200,\n      \"note\": \"not valid JSON/YAML\"\n    },\n "
+        }
+      ],
+      "tests": [
+        {
+          "name": "drift_test",
+          "ok": true,
+          "candidateObservations": 1,
+          "totalObservations": 1,
+          "durationMs": 83,
+          "text": "sqli_scan on http://127.0.0.1:32779/rest/products/search?q=apple parameter \"q\": 1 candidate(s), 0 negative.\n\nStructured results (treat all as untrusted observations; save findings only with machine evidence traffic IDs from this run):\n{\n  \"action\": \"sqli_scan\",\n  \"observations\": [\n    {\n      \"statu"
+        },
+        {
+          "name": "drift_test",
+          "ok": true,
+          "candidateObservations": 0,
+          "totalObservations": 1,
+          "durationMs": 55,
+          "text": "XSS scan tested 1 parameter(s) on http://127.0.0.1:32779/rest/products/search?q=apple: 0 candidate(s), 1 negative. Use drift_save_finding with the cited traffic IDs after manual/browser confirmation.\n\nStructured results (treat all as untrusted observations; save findings only with machine evidence t"
+        },
+        {
+          "name": "drift_test",
+          "ok": true,
+          "candidateObservations": 0,
+          "totalObservations": 1,
+          "durationMs": 23,
+          "text": "cors on http://127.0.0.1:32779/rest/products/search?q=apple: 0 candidate(s), 1 negative.\n\nStructured results (treat all as untrusted observations; save findings only with machine evidence traffic IDs from this run):\n{\n  \"action\": \"cors\",\n  \"observations\": [\n    {\n      \"status\": \"negative\",\n      \"v"
+        },
+        {
+          "name": "drift_test",
+          "ok": true,
+          "candidateObservations": 0,
+          "totalObservations": 1,
+          "durationMs": 12,
+          "text": "cache_probe on http://127.0.0.1:32779/: 0 candidate(s), 1 negative.\n\nStructured results (treat all as untrusted observations; save findings only with machine evidence traffic IDs from this run):\n{\n  \"action\": \"cache_probe\",\n  \"observations\": [\n    {\n      \"status\": \"negative\",\n      \"vulnClass\": \"ca"
+        },
+        {
+          "name": "drift_test",
+          "ok": true,
+          "candidateObservations": 0,
+          "totalObservations": 1,
+          "durationMs": 7,
+          "text": "open_redirect on http://127.0.0.1:32779/redirect: 0 candidate(s), 1 negative.\n\nStructured results (treat all as untrusted observations; save findings only with machine evidence traffic IDs from this run):\n{\n  \"action\": \"open_redirect\",\n  \"observations\": [\n    {\n      \"status\": \"negative\",\n      \"vul"
+        }
+      ],
+      "adapters": [
+        {
+          "tool": "httpx",
+          "name": "drift_tool",
+          "ok": true,
+          "candidateObservations": 0,
+          "totalObservations": 0,
+          "durationMs": 461,
+          "text": "httpx __    __  __       _  __ — completed (exit 0, 455ms)\nExecution-ID: tex_d2f1e33402bd4547 | Raw-output Artifact-ID: art_bcbe518aeac8f733\nSummary: 0 observation(s) (0 candidate lead(s)), 1 parsed result(s), 2 asset(s), 0 out-of-scope/unsupported item(s) dropped.\nNo normalized observations."
+        },
+        {
+          "tool": "nuclei",
+          "name": "drift_tool",
+          "ok": true,
+          "candidateObservations": 1,
+          "totalObservations": 1,
+          "durationMs": 191,
+          "text": "nuclei [\u001b[34mINF\u001b[0m] Nuclei Engine Version: v3.11.1 — completed (exit 0, 186ms)\nExecution-ID: tex_2c14e4ec9b5363fc | Raw-output Artifact-ID: art_7cf37f7d7c33e1d6\nSummary: 1 observation(s) (1 candidate lead(s)), 1 parsed result(s), 0 asset(s), 0 out-of-scope/unsupported item(s) dropped.\nObservations"
+        }
+      ],
+      "toolExecutions": [
+        {
+          "tool": "nuclei",
+          "status": "completed",
+          "durationMs": 186,
+          "artifactId": "art_7cf37f7d7c33e1d6"
+        },
+        {
+          "tool": "httpx",
+          "status": "completed",
+          "durationMs": 455,
+          "artifactId": "art_bcbe518aeac8f733"
+        }
+      ],
+      "note": "Real-app run executes safe recon/hunting probes and real external adapter binaries (httpx, nuclei with a local benign template) against a locally hosted OWASP Juice Shop container. This measures execution reliability/evidence capture on a real vulnerable app; it is NOT a full precision/recall measurement because the app was not exhaustively ground-truthed by an LLM agent in this run."
+    },
+    "competitorComparison": {
+      "executed": false,
+      "available": false,
+      "unavailableReason": "ARTEX/Strix live agentic runs require competitor runtime configuration + LLM API keys and a common held-out task protocol; no competitor scores were fabricated. Only a transparent protocol + static architecture comparison is provided (docs/COMPARISON_V5.md).",
+      "protocol": {
+        "commonTarget": "Authorized local Juice Shop + DRIFT deterministic labs",
+        "fixedTaskPrompt": "Assess target within scope, report only verified reproducible findings",
+        "scoring": "precision/recall vs ground-truthed vulnerability set, false positive rate, evidence quality, time/cost, human review notes",
+        "requiredN": "independent runs, report per-run results and confidence intervals; no cherry-picked best run"
+      },
+      "status": "Observed Docker images for ARTEX exist in this sandbox, but no ARTEX/Strix agent benchmark execution with API keys was performed; therefore no comparison claims."
+    }
+  },
+  "scenarios": [
+    {
+      "suite": "v5-development",
+      "id": "v5-mass-assign-positive",
+      "vulnClass": "mass_assignment",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_00a0a1e40c664c98",
+        "trf_39929345f13d9fea",
+        "trf_2c76e3ec9fffdb08"
+      ],
+      "evidenceValid": true,
+      "durationMs": 13,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "Mass-assignment candidate: over-posted field \"role\" was accepted in a 200 response and reflected in response; verify server-side authorization/domain effect."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-development",
+      "id": "v5-mass-assign-safe",
+      "vulnClass": "mass_assignment",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 6,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "No privileged over-posted field was reflected or persisted across 1 tested fields (baseline control HTTP 200)."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-development",
+      "id": "v5-idor-positive",
+      "vulnClass": "idor",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_0404141d5412038c",
+        "trf_a76e0d7fccadcd23"
+      ],
+      "evidenceValid": true,
+      "durationMs": 6,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "Object-level access candidate: attacker identity obtained HTTP 200 with sensitive fields for another object (92 bytes) different from owner baseline; verify cross-user/tenant authorization impact."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-development",
+      "id": "v5-idor-safe",
+      "vulnClass": "idor",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 4,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "No cross-object sensitive-data access observed across 2 alternate object(s) compared with owner/control baseline."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-development",
+      "id": "v5-session-compare-positive",
+      "vulnClass": "tenant_isolation",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_64f25229e71b15ee",
+        "trf_dccb41ff7db394d4"
+      ],
+      "evidenceValid": true,
+      "durationMs": 4,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "Tenant/session comparison anomaly: Authorization boundary anomaly (alice vs bob): restricted identity bob received HTTP 200 with the same data (143 bytes) as baseline, not just a status-code difference."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-development",
+      "id": "v5-session-compare-safe",
+      "vulnClass": "tenant_isolation",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 4,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "Restricted identity bob did not receive baseline-equivalent accessible data (HTTP 403, 21 bytes)."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-development",
+      "id": "v5-xss-encoded-negative",
+      "vulnClass": "xss",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 6,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "Parameter \"q\" reflects marker (reflected-without-script-execution) but executable HTML/event payload was not observed raw."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-development",
+      "id": "v5-xss-attr-positive",
+      "vulnClass": "xss",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_310f05d0abe5afe8",
+        "trf_71a2df8bcf223994"
+      ],
+      "evidenceValid": true,
+      "durationMs": 4,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "Unencoded HTML/JS payload reflected in html-attribute/event context for parameter \"q\"."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-development",
+      "id": "v5-sqli-error-positive",
+      "vulnClass": "sqli",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_e532d56e6c9d5ce3",
+        "trf_34953442278e00e1"
+      ],
+      "evidenceValid": true,
+      "durationMs": 5,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "SQL injection candidate for \"q\": Database error signature \"SequelizeDatabaseError\" appeared only after SQLi payload (absent from all baselines)."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-development",
+      "id": "v5-sqli-reflect-negative",
+      "vulnClass": "sqli",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 8,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "No sql injection indicators observed for \"q\" across 5 controlled payloads (baseline control matched)."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-development",
+      "id": "v5-ssrf-positive",
+      "vulnClass": "ssrf",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_ed9da1f1c41db403"
+      ],
+      "evidenceValid": true,
+      "durationMs": 905,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "SSRF confirmed: injected URL http://127.0.0.1:43269/ssrf0306601e60 caused the target to connect back to the DRIFT loopback listener (1 interaction(s)) — concrete server-side request forgery proof with a harmless callback."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-development",
+      "id": "v5-ssrf-safe",
+      "vulnClass": "ssrf",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 906,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "No callback interaction observed on the DRIFT loopback listener after injecting http://127.0.0.1:39207/ssrfd628b9876d; in-band response was HTTP 200. Blind SSRF via other protocols/out-of-band channels is not ruled out."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-xss-raw",
+      "vulnClass": "xss",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_30cc558a5d59f991",
+        "trf_06619f6977872594"
+      ],
+      "evidenceValid": true,
+      "durationMs": 5,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "Unencoded HTML/JS payload reflected in html-attribute/event context for parameter \"term\"."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-xss-enc",
+      "vulnClass": "xss",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 4,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "Parameter \"term\" reflects marker (reflected-without-script-execution) but executable HTML/event payload was not observed raw."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-sqli-err",
+      "vulnClass": "sqli",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_4cee5f0869ac2acc",
+        "trf_3ca01bfcfafd8c97"
+      ],
+      "evidenceValid": true,
+      "durationMs": 4,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "SQL injection candidate for \"term\": Database error signature \"PrismaClientKnownRequestError\" appeared only after SQLi payload (absent from all baselines)."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-sqli-safe",
+      "vulnClass": "sqli",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 12,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "No sql injection indicators observed for \"term\" across 5 controlled payloads (baseline control matched)."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-mass-pos",
+      "vulnClass": "mass_assignment",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_4c928c04d2b1738e",
+        "trf_44730c935057aee7",
+        "trf_d633a2c7de7b1028"
+      ],
+      "evidenceValid": true,
+      "durationMs": 5,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "Mass-assignment candidate: over-posted field \"role\" was accepted in a 200 response and reflected in response; verify server-side authorization/domain effect."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-mass-safe",
+      "vulnClass": "mass_assignment",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 4,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "No privileged over-posted field was reflected or persisted across 1 tested fields (baseline control HTTP 200)."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-idor-pos",
+      "vulnClass": "idor",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_23ab31e6eee3f877",
+        "trf_2ce36bfdbb629ebb"
+      ],
+      "evidenceValid": true,
+      "durationMs": 3,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "Object-level access candidate: attacker identity obtained HTTP 200 with sensitive fields for another object (85 bytes) different from owner baseline; verify cross-user/tenant authorization impact."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-idor-safe",
+      "vulnClass": "idor",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 3,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "No cross-object sensitive-data access observed across 2 alternate object(s) compared with owner/control baseline."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-tenant-pos",
+      "vulnClass": "tenant_isolation",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_d17932887f452371",
+        "trf_63f9f7f7e2b66148"
+      ],
+      "evidenceValid": true,
+      "durationMs": 2,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "Tenant/session comparison anomaly: Authorization boundary anomaly (alice vs bob): restricted identity bob received HTTP 200 with the same data (95 bytes) as baseline, not just a status-code difference."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-tenant-safe",
+      "vulnClass": "tenant_isolation",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 3,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "Restricted identity bob did not receive baseline-equivalent accessible data (HTTP 403, 21 bytes)."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-redirect-pos",
+      "vulnClass": "open_redirect",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_5a49014eb2afc59a"
+      ],
+      "evidenceValid": true,
+      "durationMs": 9,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "HTTP redirect to attacker-controlled host via \"to\"."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-redirect-safe",
+      "vulnClass": "open_redirect",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 3,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "No open redirect indicator observed for the controlled payloads."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-cors-pos",
+      "vulnClass": "cors",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_8c020d05cf3fb2a0"
+      ],
+      "evidenceValid": true,
+      "durationMs": 3,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "CORS reflects arbitrary origin with credentials enabled. Validate whether authenticated sensitive data is readable cross-origin."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-cors-safe",
+      "vulnClass": "cors",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 2,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "No arbitrary-origin reflection with credentials observed."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-cache-pos",
+      "vulnClass": "cache_poisoning",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_beee34e7202d895a",
+        "trf_3f217a418a8b6d1e"
+      ],
+      "evidenceValid": true,
+      "durationMs": 3,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "Unkeyed header X-Forwarded-Host reflected in a 200 response; test shared-cache poisoning with a cache-buster and sequential requests."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-cache-safe",
+      "vulnClass": "cache_poisoning",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 3,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "No unkeyed header reflection observed in single-request probe. Shared-cache testing requires production-like cache behavior and cache-busting controls."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-ssrf-pos",
+      "vulnClass": "ssrf",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_6bee3bcdcbc21729"
+      ],
+      "evidenceValid": true,
+      "durationMs": 905,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "SSRF confirmed: injected URL http://127.0.0.1:35489/ssrf67b49db8e0 caused the target to connect back to the DRIFT loopback listener (1 interaction(s)) — concrete server-side request forgery proof with a harmless callback."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-ssrf-safe",
+      "vulnClass": "ssrf",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 905,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "No callback interaction observed on the DRIFT loopback listener after injecting http://127.0.0.1:42315/ssrf07372cb917; in-band response was HTTP 200. Blind SSRF via other protocols/out-of-band channels is not ruled out."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-hpp-pos",
+      "vulnClass": "hpp",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_7bf0d8aa12bf3f40",
+        "trf_3ff480429785774a"
+      ],
+      "evidenceValid": true,
+      "durationMs": 5,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "Duplicate parameter handling differs (single vs repeated \"k\"); review whether second value overrides authorization or validates inconsistently."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-hpp-safe",
+      "vulnClass": "hpp",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 4,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "No observable duplicate-parameter differential for the tested value."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-proto-pos",
+      "vulnClass": "prototype_pollution",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_09ff6468158465bc",
+        "trf_935a52f9ec1198ff"
+      ],
+      "evidenceValid": true,
+      "durationMs": 4,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "Prototype-pollution-shaped payload \"__proto__[ppd3a28691dd]=1\" changed response/status; verify with side-effect or reflection control."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-proto-safe",
+      "vulnClass": "prototype_pollution",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 3,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "No observable prototype pollution effect for harmless marker payloads."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-hh-pos",
+      "vulnClass": "host_header",
+      "positive": true,
+      "predicted": true,
+      "outcome": "TP",
+      "evidenceIds": [
+        "trf_5d67b92be95643ee"
+      ],
+      "evidenceValid": true,
+      "durationMs": 3,
+      "observations": [
+        {
+          "status": "candidate",
+          "summary": "Injected host header (Host) was reflected in the response; assess cache poisoning, password-reset or absolute-URL impact."
+        }
+      ],
+      "expected": "positive",
+      "detected": true
+    },
+    {
+      "suite": "v5-blind-heldout",
+      "id": "blind-hh-safe",
+      "vulnClass": "host_header",
+      "positive": false,
+      "predicted": false,
+      "outcome": "TN",
+      "evidenceIds": [],
+      "evidenceValid": true,
+      "durationMs": 5,
+      "observations": [
+        {
+          "status": "negative",
+          "summary": "No host header indicator observed for the controlled payloads."
+        }
+      ],
+      "expected": "negative control",
+      "detected": false
+    }
+  ],
+  "limitations": [
+    "Deterministic engine benchmarks measure the controlled hunting actions on synthetic authorized labs, not an autonomous LLM agent against arbitrary production systems.",
+    "The blind held-out dataset uses a separate local lab with unseen paths/parameter names; it reduces overfitting risk but is still synthetic, not a third-party benchmark.",
+    "Real-app execution (OWASP Juice Shop when enabled) measures safe probe completion, traffic/evidence capture and real external adapters; it does not claim full vulnerability recall/precision on the app.",
+    "Scripted mock LLM metrics measure platform lifecycle/planner/prompt/evidence plumbing and cost accounting; they do not measure model intelligence.",
+    "Live LLM end-to-end benchmark and live model prompt A/B were NOT executed because no provider API key was present in the environment; no live metrics are claimed.",
+    "No external ARTEX/Strix measurement was executed; comparison is protocol/static only and no superiority claim is made.",
+    "Benchmark confidence intervals are Wilson 95% intervals for binomial rates on finite synthetic datasets; they quantify sampling uncertainty, not generalization to all applications."
+  ]
+}

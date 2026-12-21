@@ -35,6 +35,6 @@ Retest exact context/payload with fresh response/browser; confirm encoding/strip
 ## Relevant tools
 drift_test (xss_scan), drift_http, drift_browser, drift_recon (js_analysis/crawl), drift_coverage.
 ## Related playbooks
-web-testing, csrf-cors-redirects, browser-testing, verification, chain-analysis.
+web-testing, csrf-cors-redirects, browser-testing, verification, chain-analysis
 ## Completion criteria
 Each candidate reflection/DOM sink tested for execution and impact with evidence; false positives recorded as negative/dead ends.

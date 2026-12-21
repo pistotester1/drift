@@ -44,12 +44,12 @@ async function tool(taskId: string, role: string, token: string, name: string, a
 
 test('v2 catalog: identity, tools, specialists, skills and optional external tools are exposed', async () => {
   const cat = await t.api('GET', '/api/catalog');
-  assert.deepEqual(cat.app, { name: 'DRIFT', version: '4.0.0' });
+  assert.deepEqual(cat.app, { name: 'DRIFT', version: '5.0.0' });
   const names = cat.tools.map((x: any) => x.name);
   for (const n of ['drift_delegate', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_http', 'drift_submit_verdict']) assert.ok(names.includes(n), n);
   assert.equal(cat.tools.find((x: any) => x.name === 'drift_delegate').roles.join(','), 'assessment');
   assert.deepEqual(cat.specialists.map((s: any) => s.id).sort(), ['api', 'auth', 'authz', 'browser', 'business-logic', 'chain-analyst', 'impact-escalation', 'injection', 'planner', 'recon', 'reporter', 'review', 'validator', 'web']);
-  assert.equal(cat.skills.length, 26);
+  assert.equal(cat.skills.length, 38);
   assert.ok(cat.skills.some((s: any) => s.name === 'authz-testing' && s.tags.includes('idor')));
   assert.ok(Array.isArray(cat.externalTools));
   assert.deepEqual(cat.reportFormats, ['markdown', 'html', 'json', 'sarif']);
@@ -179,7 +179,7 @@ test('v2 knowledge/memory + engagement plan: agents read/write, verifier is read
   assert.equal(skill.ok, true);
   assert.match(skill.text, /Access-Control|Authorization|Access Control/i);
   const skills = await tool(taskId, 'verifier', vtok, 'drift_skill', { action: 'list' });
-  assert.equal(skills.data.length, 26);
+  assert.equal(skills.data.length, 38);
 
   // Specialist sessions can read/write memory, read plans, load playbooks, but cannot delegate or finish.
   const stok = randomToken(24);
@@ -335,7 +335,7 @@ test('v2 evidence integrity, SARIF export, webhooks notifications and system hea
   // System health + audit coverage
   const health = await t.api('GET', '/api/system/health');
   assert.equal(health.ok, health.checks.every((c: any) => c.status !== 'fail'));
-  assert.equal(health.version, '4.0.0');
+  assert.equal(health.version, '5.0.0');
   const dbCheck = health.checks.find((c: any) => c.id === 'database');
   assert.equal(dbCheck.status, 'ok');
   assert.ok(health.checks.find((c: any) => c.id === 'storage'));

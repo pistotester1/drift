@@ -10,6 +10,7 @@ import { EventBus } from '../events.js';
 import { ScopeEngine } from '../scope.js';
 import { assetMatchesRule } from './policy.js';
 import { nowIso } from '../crypto.js';
+import { validateVerificationEvidenceDeterministically, validateRetestEvidenceDeterministically } from './evidence-validation.js';
 
 export const CATEGORY_CWE: Record<string, string> = {
   xss: 'CWE-79', sqli: 'CWE-89', nosqli: 'CWE-943', command_injection: 'CWE-78', ssti: 'CWE-1336', xxe: 'CWE-611', ssrf: 'CWE-918',
@@ -64,28 +65,23 @@ export class QualityGateService {
   async evaluate(task: Task, finding: Finding): Promise<QualityGateResult> {
     const checks: QualityGateCheck[] = [];
     const add = (id: string, label: string, passed: boolean, detail: string, blocking = true) => checks.push({ id, label, passed, detail, blocking });
-    // 1. Verification integrity
+    // 1. Verification integrity + deterministic evidence/provenance checks.
     const ver = finding.verification as Record<string, unknown> | null;
     const verifyEv = (ver?.evidence ?? {}) as Record<string, unknown>;
     add('verification_status', 'Independent verification confirmed', finding.verificationStatus === 'confirmed', `verificationStatus=${finding.verificationStatus}`, true);
-    add('negative_control', 'Negative/baseline control recorded', typeof verifyEv.negative_control === 'string' && verifyEv.negative_control.length >= 10, verifyEv.negative_control ? 'Control documented' : 'Missing negative control');
-    add('impact_assessment', 'Security impact assessment recorded', typeof verifyEv.impact_assessment === 'string' && verifyEv.impact_assessment.length >= 10, verifyEv.impact_assessment ? 'Impact documented' : 'Missing impact assessment');
-    add('security_relevance', 'Security relevance explicitly affirmed', verifyEv.security_relevant === true, `security_relevant=${String(verifyEv.security_relevant)}`);
+    add('validator_triage', 'Mandatory validator triage proceeded with a validation plan', finding.triageDecision === 'proceed', finding.triageDecision ? `triageDecision=${finding.triageDecision}${finding.triagePlan ? ' plan=' + String(finding.triagePlan).slice(0, 140) : ''}` : 'No validation triage decision recorded');
     // 2. Evidence quality
     const machineEvidence = finding.evidence.filter((e) => (e.kind === 'traffic' || e.kind === 'artifact' || e.kind === 'screenshot') && (e.trafficId || e.artifactId || e.kind === 'screenshot'));
-    const freshVerifyEvidence = Array.isArray(verifyEv.traffic_ids) && verifyEv.traffic_ids.length > 0 || Array.isArray(verifyEv.artifact_ids) && verifyEv.artifact_ids.length > 0;
     add('machine_evidence', 'Machine-verifiable evidence attached', machineEvidence.length > 0, `${machineEvidence.length} machine evidence item(s)`);
-    add('verification_evidence', 'Fresh verification evidence cited', freshVerifyEvidence, freshVerifyEvidence ? 'Fresh evidence IDs present' : 'Missing fresh evidence IDs');
     const hashed = finding.evidence.length > 0 && finding.evidence.every((e) => Boolean(e.sha256));
     add('evidence_hashes', 'Evidence items hashed', hashed, `${finding.evidence.length} evidence item(s)`);
-    // 3. Automatic retest (pre-promotion)
+    for (const c of validateVerificationEvidenceDeterministically(task, finding, this.deps.traffic, this.deps.tasks)) add(c.id, c.label, c.passed, c.detail, c.blocking);
+    // 3. Automatic retest (pre-promotion) + deterministic retest evidence validation.
     const retests = this.deps.promotionRetests.listForFinding(finding.id);
     const latest = retests[0];
     const retestOk = Boolean(latest && latest.status === 'completed' && latest.verdict === 'still_present');
     add('automatic_retest', 'Automatic pre-promotion retest reproduced the vulnerability', retestOk, latest ? `latest verdict=${latest.verdict ?? 'none'} status=${latest.status}` : 'No promotion retest recorded');
-    const retestEv = (latest?.evidence ?? {}) as Record<string, unknown>;
-    const retestEvidence = Array.isArray(retestEv.traffic_ids) && retestEv.traffic_ids.length > 0 || Array.isArray(retestEv.artifact_ids) && retestEv.artifact_ids.length > 0;
-    add('retest_fresh_evidence', 'Fresh retest evidence captured', retestOk && retestEvidence, retestEvidence ? 'Fresh retest evidence IDs present' : 'Missing fresh retest evidence');
+    for (const c of validateRetestEvidenceDeterministically(task, finding, latest ?? null, this.deps.traffic, this.deps.tasks)) add(c.id, c.label, c.passed, c.detail, c.blocking);
     // 4. Scope eligibility
     let scopeOk = false; let scopeDetail = 'No endpoint to validate';
     if (finding.endpoint) {
@@ -157,7 +153,7 @@ export class QualityGateService {
     return {
       decision: eligible ? 'promote' : 'reject', eligible, score, checks,
       reasons: blockingFailures.map((c) => `${c.label}: ${c.detail}`),
-      cwe, suggestedCvss: suggested.score, suggestedVector: suggested.vector, evaluatedAt: nowIso(), evaluator: 'quality-gate-v4', policyVersion: policy?.version,
+      cwe, suggestedCvss: suggested.score, suggestedVector: suggested.vector, evaluatedAt: nowIso(), evaluator: 'quality-gate-v5', policyVersion: policy?.version,
     };
   }
 }

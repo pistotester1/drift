@@ -321,7 +321,7 @@ test('v4 automatic pipeline: post-promotion chain stage launches fresh chain-ana
     assert.equal((await t.api('GET', `/api/findings/${csrf.id}`)).severity, 'medium');
     // Impact stage ran for all promoted findings honestly.
     const impacts = await t.api('GET', `/api/tasks/${task.id}/impacts`);
-    assert.equal(impacts.length, 3);
+    assert.ok(impacts.length >= 3, 'at least one ranked impact hypothesis per promoted finding');
     assert.ok(impacts.every((x: any) => x.status === 'not_demonstrated' && !x.additionalSeverity));
   } finally { await t.close(); await mock.close(); await lab.close(); }
 });

@@ -1,6 +1,24 @@
-# DRIFT v4 — HTTP API Reference
+# DRIFT v5 — HTTP API Reference
 
 Base URL defaults to `http://127.0.0.1:4310`. Responses are JSON unless noted. Errors use `{"error":{"code":"...","message":"...","details":...}}` with standard 4xx/5xx status. IDs may be full IDs (`tsk_…`, `fnd_…`, …) or unambiguous prefixes on most `/:id` routes.
+
+
+## v5 endpoints (additive)
+
+| Method | Path | Description |
+| --- | --- | --- |
+| GET | `/api/prompts/evaluation` | Deterministic rubric v5 evaluation summary over rendered prompts (`task_id?`, `agent_role?`, `limit?`) |
+| GET | `/api/prompts/ab` | Prompt A/B comparison (`agent_role`, `version_a`, `version_b`) with rubric delta, observed outcome telemetry and honest `liveLlmAbExecuted=false` status |
+| GET | `/api/playbooks` | 38-playbook catalogue plus token-budget retrieval preview (`agent_role?`, `q?`, `token_budget?`, `max_skills?`) — selected metadata/hashes and omitted reasons |
+| GET | `/api/playbook-loads` | Playbook load ledger entries and per-skill summary (`task_id?`, `role?`, `skill?`, `limit?`) |
+| GET | `/api/planner-cycles` | Planner cycle ledger for a task (`task_id`, `limit?`) |
+| GET | `/api/false-positive-intelligence` | Curated false-positive patterns + counts derived only from internal lifecycle outcomes (never target content) |
+| POST | `/api/impact-assessments/:id/apply-upgrade` | Apply severity upgrade ONLY from a completed `demonstrated` assessment with fresh evidence and higher advisory severity; hypothetical/`not_demonstrated` returns 400 |
+| GET/POST/PATCH | `/api/tasks/:id/exploration` | Existing exploration API now exposes v5 lease/hypothesis fields (claim/heartbeat via agent tool `drift_planner`; cycle via tool too) |
+| GET | `/api/tasks/:id` | Response adds `plannerCycles` and `playbookLoads` summaries alongside existing fields |
+| PUT | `/api/settings` | Adds `plannerUseLlm`, `plannerMaxCycles`, `maxParallelSpecialists`, `promptTokenBudget`, `validatorMandatory` |
+
+Agent gateway (`drift_planner`) action additions: `goal`, `hypothesis` (create/close/reopen with rules), `intent`, `claim`, `heartbeat`, `complete`, `fail`, `cycle`, `replan`, `cycles`; `drift_impact` adds `apply_upgrade`; `drift_chain` expose rank/rationale/relations; `drift_validate` persists triage plan/checks; `drift_skill action=load/recommend` records load ledger and returns full playbook content/hash.
 
 ## Authentication & security
 

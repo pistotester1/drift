@@ -241,6 +241,42 @@ export async function promptsHistory(client: ApiClient, opts: CliOptions & { tas
   process.stdout.write(table(['ID', 'Task', 'Role', 'Version', 'Hash', 'Chars', 'Created'], list.map((p) => [p.id, p.taskId ?? '—', p.agentRole, p.version, p.hash.slice(0, 12), p.approxChars, fmtDate(p.createdAt)]), { maxWidth: 44 }) + '\n');
 }
 
+
+export async function promptsEval(client: ApiClient, opts: CliOptions & { task?: string; role?: string }): Promise<void> {
+  const qs = new URLSearchParams();
+  if (opts.task) qs.set('task_id', opts.task);
+  if (opts.role) qs.set('agent_role', opts.role);
+  const d = await client.get<any>(`/api/prompts/evaluation?${qs.toString()}`);
+  if (opts.json) { printJson(d); return; }
+  process.stdout.write(`\n${pc.bold('Prompt evaluation')} — ${d.promptsEvaluated} rendered prompt(s), average score ${d.averageScore}/100 (${d.method})\n`);
+  if (d.byRole?.length) process.stdout.write(table(['Role', 'Renders', 'Avg score', 'Latest version', 'Playbook coverage'], d.byRole.map((r: any) => [r.agentRole, r.count, r.averageScore, r.latestVersion, r.loadedPlaybookCoverage]), { maxWidth: 60 }) + '\n');
+  if (d.lowest?.length) process.stdout.write('\nLowest-scoring prompts:\n' + d.lowest.map((x: any) => `  - ${x.promptId} ${x.agentRole} ${x.score}/100 gaps=${x.gaps.join(', ') || 'none'}`).join('\n') + '\n');
+}
+
+export async function promptsAb(client: ApiClient, opts: CliOptions & { role: string; a: string; b: string }): Promise<void> {
+  const qs = new URLSearchParams({ agent_role: opts.role, version_a: opts.a, version_b: opts.b });
+  const d = await client.get<any>(`/api/prompts/ab?${qs.toString()}`);
+  if (opts.json) { printJson(d); return; }
+  process.stdout.write(`\n${pc.bold('Prompt A/B evaluation')} role=${d.agentRole}\n`);
+  process.stdout.write(`Rubric: A=${d.rubric.a} B=${d.rubric.b} delta=${d.rubric.delta} (prompts compared=${d.promptsCompared})\n`);
+  process.stdout.write(`Outcomes A: tasks=${d.outcomes.a.tasks} promoted=${d.outcomes.a.promoted} rejected=${d.outcomes.a.rejected}\n`);
+  process.stdout.write(`Outcomes B: tasks=${d.outcomes.b.tasks} promoted=${d.outcomes.b.promoted} rejected=${d.outcomes.b.rejected}\n`);
+  process.stdout.write(`${d.conclusion}\n${pc.dim(d.liveNote)}\n`);
+}
+
+export async function playbooksList(client: ApiClient, opts: CliOptions & { role?: string; query?: string; budget?: number }): Promise<void> {
+  const qs = new URLSearchParams();
+  if (opts.role) qs.set('agent_role', opts.role);
+  if (opts.query) qs.set('q', opts.query);
+  if (opts.budget) qs.set('token_budget', String(opts.budget));
+  const d = await client.get<any>(`/api/playbooks?${qs.toString()}`);
+  if (opts.json) { printJson(d); return; }
+  process.stdout.write(`\n${pc.bold('Playbook library')} — ${d.total} playbooks; retrieval selected ${d.retrieval.selected.length} within ${d.retrieval.tokenBudget} tokens (used ≈${d.retrieval.approxTokens})\n`);
+  for (const pb of d.playbooks) process.stdout.write(`  - ${pb.name.padEnd(34)} ${Math.round(pb.bytes / 1024)}KB  ${pb.description}\n`);
+  if (d.retrieval.selected.length) process.stdout.write('\nRetrieved for query/role:\n' + d.retrieval.selected.map((x: any) => `  - ${x.name} score=${x.score} tokens≈${x.approxTokens}${x.truncated ? ' truncated' : ''} hash=${x.hash.slice(0, 12)}`).join('\n') + '\n');
+  if (d.retrieval.omitted.length) process.stdout.write('\nOmitted/not loaded:\n' + d.retrieval.omitted.map((x: any) => `  - ${x.name}: ${x.reason}`).join('\n') + '\n');
+}
+
 /* ------------------------------- Planner / exploration ------------------------------- */
 export async function explorationView(client: ApiClient, taskId: string, opts: CliOptions & { action?: string; seed?: boolean; node?: string; status?: string }): Promise<void> {
   if (opts.action === 'seed' || opts.seed) {

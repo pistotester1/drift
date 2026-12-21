@@ -34,6 +34,6 @@ Re-execute complete chain with fresh state/evidence; partial if some steps mitig
 ## Relevant tools
 drift_chain, drift_get_finding, drift_http, drift_browser, drift_test, drift_traffic, drift_submit_chain.
 ## Related playbooks
-verification, impact-escalation, authz-testing, business-logic, xss, ssrf.
+verification, impact-escalation, authz-testing, business-logic, xss, ssrf
 ## Completion criteria
 Every proposed chain resolved verified/rejected/inconclusive with reasoning and fresh evidence; chains visible in UI/API/reports.

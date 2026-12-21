@@ -11,7 +11,8 @@ import { normalizeScopeEntry } from '../repositories/projects.js';
 import { webDistDir, packageRoot } from '../config.js';
 import { constantTimeEqual, nowIso, redactText, sha256, maskKeyHint } from '../crypto.js';
 import { formatTrafficEvidence } from '../repositories/findings.js';
-import { detectExternalTools, listSkills, SPECIALISTS, TOOL_CATALOG } from '../catalog.js';
+import { detectExternalTools, listSkills, retrievePlaybooks, SPECIALISTS, TOOL_CATALOG } from '../catalog.js';
+import { CORE_PROMPT_VERSION } from '../agent/prompting/core.js';
 import { WEBHOOK_EVENTS } from '../repositories/webhooks.js';
 import { NotificationService } from '../services/notifications.js';
 import { rolePromptMeta, getAgentPromptRole } from '../agent/prompting/composer.js';
@@ -207,7 +208,7 @@ export async function startServer(platform: Platform, opts: StartServerOptions):
 }
 
 function createRequestHandler(platform: Platform, opts: StartServerOptions): (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> {
-  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, toolExecutions, evidence, adapters, prompts, exploration, collab, chains, impact, conversations, policies, lifecycle, planner, chainEngine, impactEngine, policyDiscovery, chat, promotionRetests, lifecycleEvents } = platform;
+  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, toolExecutions, evidence, adapters, prompts, exploration, collab, chains, impact, conversations, policies, lifecycle, planner, chainEngine, impactEngine, policyDiscovery, chat, promotionRetests, lifecycleEvents, promptEval, plannerCycles, playbookLoads, falsePositive } = platform;
   const webDist = webDistDir();
   const sessionExpected = sessionCookieValue(platform.apiToken);
 
@@ -736,6 +737,9 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           ['defaultTimeoutSeconds', 30, 86400],
           ['approvalTimeoutSeconds', 5, 3600],
           ['stopGraceSeconds', 5, 600],
+          ['plannerMaxCycles', 0, 500],
+          ['maxParallelSpecialists', 1, 6],
+          ['promptTokenBudget', 4000, 160000],
         ];
         for (const [key, min, max] of numFields) {
           if (body[key] !== undefined) {
@@ -744,7 +748,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
             patch[key] = Math.min(max, Math.max(min, Math.round(n)));
           }
         }
-        for (const key of ['autoVerify', 'autoReportOnComplete', 'requireApprovalForStateChanges', 'browserEnabled', 'defaultAllowStateChanges', 'autonomousPlanning']) {
+        for (const key of ['autoVerify', 'autoReportOnComplete', 'requireApprovalForStateChanges', 'browserEnabled', 'defaultAllowStateChanges', 'autonomousPlanning', 'plannerUseLlm', 'validatorMandatory']) {
           if (body[key] !== undefined) patch[key] = Boolean(body[key]);
         }
         if (body.defaultAutonomy !== undefined) {
@@ -1007,7 +1011,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         if (method === 'GET') {
           const task = orchestrator.resolveTask(id);
           const detail = tasks.get(task.id)!;
-          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id), candidates: lifecycle.candidateQueue({ taskId: task.id, limit: 500 }), chains: chains.list({ taskId: task.id, limit: 100 }), impacts: impact.list({ taskId: task.id, limit: 200 }), exploration: exploration.graph(task.id), promptVersions: prompts.list({ taskId: task.id, limit: 30 }).map((p) => ({ id: p.id, agentRole: p.agentRole, version: p.version, hash: p.hash, runId: p.runId, createdAt: p.createdAt })) });
+          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id), candidates: lifecycle.candidateQueue({ taskId: task.id, limit: 500 }), chains: chains.list({ taskId: task.id, limit: 100 }), impacts: impact.list({ taskId: task.id, limit: 200 }), exploration: exploration.graph(task.id), promptVersions: prompts.list({ taskId: task.id, limit: 30 }).map((p) => ({ id: p.id, agentRole: p.agentRole, version: p.version, hash: p.hash, runId: p.runId, createdAt: p.createdAt })), plannerCycles: plannerCycles.list(task.id, 50), playbookLoads: playbookLoads.summary(task.id) });
           return;
         }
         if (method === 'PATCH') {
@@ -1262,12 +1266,26 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
       // ---- v4: prompts, exploration graph, collaboration, chains, impact, policies, chat ----
       if (pathname === '/api/prompts' && method === 'GET') {
         sendJson(res, 200, {
-          core: { version: 'core-2026.12-v4.1', systemPrompt: AGENT_PROMPT_ROLES ? undefined : undefined },
+          core: { version: CORE_PROMPT_VERSION },
           roles: rolePromptMeta(),
           definitions: Object.values(AGENT_PROMPT_ROLES).map((r) => ({ id: r.id, title: r.title, baseRole: r.baseRole, version: r.version, identity: r.identity, responsibilities: r.responsibilities, methodology: r.methodology, knowledge: r.knowledge, tools: r.tools, workflow: r.workflow, evidence: r.evidence, output: r.output, quality: r.quality, completion: r.completion, defaultSkills: r.defaultSkills })),
           usage: prompts.stats(),
           note: 'Dynamic prompts compose global core + specialized role + target/phase/coverage/findings/policy/playbook/model context. Every rendered prompt is versioned/hashed and persisted per run.',
         });
+        return;
+      }
+      if (pathname === '/api/prompts/evaluation' && method === 'GET') {
+        const taskRef = queryOne(url, 'task_id');
+        const task = taskRef ? orchestrator.resolveTask(taskRef) : undefined;
+        sendJson(res, 200, promptEval.summary({ taskId: task?.id, agentRole: queryOne(url, 'agent_role'), limit: toInt(queryOne(url, 'limit'), 200) }));
+        return;
+      }
+      if (pathname === '/api/prompts/ab' && method === 'GET') {
+        const role = queryOne(url, 'agent_role') ?? 'lead';
+        const a = queryOne(url, 'version_a') ?? '';
+        const b = queryOne(url, 'version_b') ?? '';
+        if (!a || !b) throw new HttpError(400, 'version_a and version_b are required');
+        sendJson(res, 200, promptEval.ab(role, a, b));
         return;
       }
       if (pathname === '/api/prompts/history' && method === 'GET') {
@@ -1288,6 +1306,30 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
       if (m && method === 'GET') {
         const task = orchestrator.resolveTask(decodeURIComponent(m[1]));
         sendJson(res, 200, prompts.list({ taskId: task.id, limit: toInt(queryOne(url, 'limit'), 100) }).map((p) => ({ id: p.id, runId: p.runId, agentRole: p.agentRole, version: p.version, hash: p.hash, createdAt: p.createdAt, approxChars: p.systemPrompt.length })));
+        return;
+      }
+      if (pathname === '/api/playbooks' && method === 'GET') {
+        const roleId = queryOne(url, 'agent_role') ?? 'lead';
+        const query = queryOne(url, 'q') ?? queryOne(url, 'query') ?? '';
+        const budget = toInt(queryOne(url, 'token_budget'), Number(settings.get().promptTokenBudget ?? 12000));
+        const retrieval = retrievePlaybooks({ roleId, query, keywords: query ? [query] : [], tokenBudget: budget, maxSkills: toInt(queryOne(url, 'max_skills'), 5) });
+        sendJson(res, 200, { total: listSkills().length, playbooks: listSkills().map((sk) => ({ name: sk.name, title: sk.title, description: sk.description, tags: sk.tags, roles: sk.roles, bytes: sk.bytes })), retrieval: { selected: retrieval.selected.map((x) => ({ name: x.name, title: x.title, hash: x.hash, score: x.score, reasons: x.reasons, approxTokens: x.approxTokens, truncated: x.truncated })), omitted: retrieval.omitted, approxTokens: retrieval.approxTokens, tokenBudget: retrieval.tokenBudget } });
+        return;
+      }
+      if (pathname === '/api/playbook-loads' && method === 'GET') {
+        const taskRef = queryOne(url, 'task_id');
+        const task = taskRef ? orchestrator.resolveTask(taskRef) : undefined;
+        sendJson(res, 200, { loads: playbookLoads.list({ taskId: task?.id, role: queryOne(url, 'role'), skillName: queryOne(url, 'skill'), limit: toInt(queryOne(url, 'limit'), 100) }), summary: task ? playbookLoads.summary(task.id) : [] });
+        return;
+      }
+      if (pathname === '/api/planner-cycles' && method === 'GET') {
+        const taskRef = queryOne(url, 'task_id');
+        const task = taskRef ? orchestrator.resolveTask(taskRef) : undefined;
+        sendJson(res, 200, task ? plannerCycles.list(task.id, toInt(queryOne(url, 'limit'), 50)) : []);
+        return;
+      }
+      if (pathname === '/api/false-positive-intelligence' && method === 'GET') {
+        sendJson(res, 200, falsePositive.summary());
         return;
       }
       m = pathname.match(/^\/api\/tasks\/([^/]+)\/exploration(?:\/([^/]+))?$/);
@@ -1366,6 +1408,21 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         const chain = chains.resolve('', decodeURIComponent(m[1]));
         if (!chain) throw new HttpError(404, 'Chain not found');
         sendJson(res, 200, { chain, components: chains.componentsDetailed(chain.id).map((c) => ({ ...c, finding: findings.get(c.findingId) })) });
+        return;
+      }
+      m = pathname.match(/^\/api\/impact-assessments\/([^/]+)\/apply-upgrade$/);
+      if (m && method === 'POST') {
+        const item = impact.get(decodeURIComponent(m[1])) ?? impact.resolve('', decodeURIComponent(m[1]));
+        if (!item) throw new HttpError(404, 'Impact assessment not found');
+        const task = tasks.get(item.taskId);
+        if (!task) throw new HttpError(404, 'Task not found');
+        const before = findings.get(item.findingId);
+        const upgrade = impactEngine.applyDemonstratedUpgrade(task, item.findingId, item.id);
+        if (!upgrade.ok || !upgrade.finding) throw new HttpError(400, upgrade.error ?? 'Severity upgrade not allowed');
+        audit.add(actor, 'impact.severity_upgrade_applied', 'finding', upgrade.finding.id, { assessmentId: item.id, fromSeverity: before?.severity ?? null, toSeverity: upgrade.finding.severity });
+        lifecycleEvents.add({ findingId: upgrade.finding.id, taskId: task.id, stage: 'impact_severity_upgrade', decision: 'applied', details: { assessmentId: item.id, demonstratedImpact: item.demonstratedImpact.slice(0, 1000), toSeverity: upgrade.finding.severity }, actor });
+        bus.emit('finding.updated', { findingId: upgrade.finding.id, taskId: task.id, projectId: upgrade.finding.projectId, severity: upgrade.finding.severity });
+        sendJson(res, 200, { finding: upgrade.finding, assessment: upgrade.assessment });
         return;
       }
       m = pathname.match(/^\/api\/impact-assessments\/([^/]+)$/);

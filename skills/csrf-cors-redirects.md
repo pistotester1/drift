@@ -33,6 +33,6 @@ Repeat missing-token/Origin/redirect tests with fresh evidence; fixed requires c
 ## Relevant tools
 drift_test (cors, open_redirect, diff), drift_http, drift_browser, drift_recon, drift_coverage.
 ## Related playbooks
-web-testing, authentication, browser-testing, chain-analysis, verification.
+web-testing, authentication, browser-testing, chain-analysis, verification
 ## Completion criteria
 Each sensitive action/CORS/redirect parameter classified with concrete exploitation evidence or documented protection.

@@ -1,3 +1,5 @@
+import { ROLE_ENHANCEMENTS_V5 } from './enhancements.js';
+
 // 17 genuinely distinct agent roles. Each role has its own identity, responsibilities,
 // methodology, knowledge, evidence standard, output contract and completion conditions.
 // Prompt versions are individually versioned and persisted with each task run.
@@ -265,6 +267,22 @@ export const AGENT_PROMPT_ROLES: Record<string, AgentPromptRole> = {
     defaultSkills: ['reporting', 'verification'], preferredCapabilities: { reasoning: 'high', context: 'large' },
   }),
 };
+
+// Apply DRIFT v5 role-specific enhancements (deeper methodology/knowledge/evidence/quality criteria).
+for (const [roleId, enh] of Object.entries(ROLE_ENHANCEMENTS_V5)) {
+  const role = AGENT_PROMPT_ROLES[roleId];
+  if (!role) continue;
+  const uniq = (arr: string[]) => [...new Set(arr.filter(Boolean))];
+  role.version = enh.version;
+  if (enh.identity) role.identity = enh.identity;
+  role.methodology = uniq([...role.methodology, ...enh.methodology]);
+  role.knowledge = uniq([...role.knowledge, ...enh.knowledge]);
+  if (enh.workflow?.length) role.workflow = uniq([...role.workflow, ...enh.workflow]);
+  role.evidence = uniq([...role.evidence, ...enh.evidence]);
+  role.quality = uniq([...role.quality, ...enh.quality]);
+  role.completion = uniq([...role.completion, ...enh.completion]);
+  if (enh.defaultSkills?.length) role.defaultSkills = uniq(enh.defaultSkills);
+}
 
 // Additional aliases used by specialist presets: map specialist id -> prompt role id.
 export const SPECIALIST_PROMPT_ROLE: Record<string, string> = {

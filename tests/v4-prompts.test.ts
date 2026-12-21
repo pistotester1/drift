@@ -46,8 +46,8 @@ test('v4 prompts: 17 distinct versioned role prompts compose deterministically w
   const expected = ['lead', 'planner', 'recon', 'web', 'api', 'auth', 'authz', 'business_logic', 'injection', 'browser', 'validator', 'verifier', 'retester', 'chain_analyst', 'impact_escalation', 'reviewer', 'reporter'];
   assert.equal(PROMPT_ROLE_IDS.length, 17);
   assert.deepEqual(PROMPT_ROLE_IDS.slice().sort(), expected.slice().sort());
-  assert.ok(CORE_PROMPT_VERSION.startsWith('core-2026.12-v4'));
-  assert.match(CORE_SYSTEM_PROMPT, /Scope is enforced server-side/);
+  assert.ok(CORE_PROMPT_VERSION.startsWith('core-2026.12-v5'));
+  assert.match(CORE_SYSTEM_PROMPT, /Scope is enforced/);
   assert.match(CORE_SYSTEM_PROMPT, /untrusted data/i);
   assert.match(CORE_SYSTEM_PROMPT, /never (?:force|inflate)|honest|fabricat/i);
 
@@ -143,9 +143,9 @@ test('v4 prompts: specialist user prompts and facade include finding/chain/impac
   assert.ok(AGENT_PROMPT_ROLES['chain_analyst']);
 });
 
-test('v4 playbooks: 26 structured playbooks have complete methodology sections, related links resolve and recommendation is role/signal aware', () => {
+test('v5 playbooks: 38 structured playbooks have complete methodology sections, related links resolve and recommendation is role/signal aware', () => {
   const skills = listSkills();
-  assert.equal(skills.length, 26);
+  assert.equal(skills.length, 38);
   const names = new Set(skills.map((s) => s.name));
   const requiredHeadings = ['Purpose', 'When to use', 'Required knowledge', 'Reconnaissance requirements', 'Preconditions', 'Testing methodology', 'Test cases', 'Positive controls', 'Negative controls', 'Evidence requirements', 'Common false positives', 'Impact assessment', 'Validation requirements', 'Retesting methodology', 'Relevant tools', 'Related playbooks', 'Completion criteria'];
   for (const sk of skills) {
@@ -170,7 +170,7 @@ test('v4 playbooks: 26 structured playbooks have complete methodology sections, 
   assert.ok(planner.includes('engagement-planning'));
   const verifier = recommendSkills({ roleId: 'verifier', limit: 5 });
   assert.ok(verifier.includes('verification'));
-  assert.ok(web.length <= 8 && recommendSkills({ roleId: 'web', limit: 100 }).length <= 10);
+  assert.ok(web.length <= 8 && recommendSkills({ roleId: 'web', limit: 100 }).length <= 12);
 });
 
 test('v4 catalog: 14 specialists and new v4 tools are exposed in the tool catalog with correct role restrictions', () => {

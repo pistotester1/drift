@@ -34,6 +34,6 @@ Re-test exact stack behavior/endpoint with fresh evidence and control.
 ## Relevant tools
 drift_recon (fingerprint/js_analysis/openapi/auth_surface), drift_assets, drift_memory, drift_skill, drift_http, drift_test, drift_coverage.
 ## Related playbooks
-recon-playbook, web-testing, api-testing, authentication, cache-poisoning-smuggling.
+recon-playbook, web-testing, api-testing, authentication, cache-poisoning-smuggling
 ## Completion criteria
 Evidence-backed stack features mapped to relevant playbooks/hypotheses and tested or explicitly deprioritized.

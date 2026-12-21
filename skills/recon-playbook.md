@@ -36,6 +36,6 @@ Re-run scoped discovery after app changes; compare asset graph/coverage gaps.
 ## Relevant tools
 drift_recon, drift_http, drift_browser, drift_tool (confined adapters), drift_assets, drift_memory, drift_planner, drift_coverage.
 ## Related playbooks
-web-testing, api-testing, authentication, technology-stacks, engagement-planning.
+web-testing, api-testing, authentication, technology-stacks, engagement-planning
 ## Completion criteria
 Finite in-scope surface mapped, assets/params/auth/API recorded, high-value leads documented, no out-of-scope probing.

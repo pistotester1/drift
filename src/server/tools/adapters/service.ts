@@ -57,7 +57,19 @@ export function resolveAdapterBinary(adapter: AdapterDefinition, env: NodeJS.Pro
   if (env[key]) candidates.push(env[key]!);
   if (env.DRIFT_TOOLS_DIR) for (const n of names) for (const e of ext) candidates.push(path.join(env.DRIFT_TOOLS_DIR, n + e));
   for (const dir of String(env.PATH ?? '').split(path.delimiter).filter(Boolean)) for (const n of names) for (const e of ext) candidates.push(path.join(dir, n + e));
-  for (const c of candidates) if (c && isExecutable(c)) return c;
+  for (const c of candidates) {
+    if (!c || !isExecutable(c)) continue;
+    // Avoid known name collisions on Linux (e.g. Python 'httpx' CLI shadowing ProjectDiscovery httpx): scripts with #! are not the Go binary.
+    if (adapter.name === 'httpx' && process.platform !== 'win32') {
+      try {
+        const fd = fs.openSync(c, 'r'); const buf = Buffer.alloc(512); const n = fs.readSync(fd, buf, 0, 512, 0); fs.closeSync(fd);
+        const head = buf.subarray(0, n).toString('utf8');
+        // Skip Python 'httpx' CLI console-script collisions, but allow operator-provided Node/mock scripts and the Go binary.
+        if (/^#!.*python/i.test(head) && /httpx/.test(head)) continue;
+      } catch { /* keep */ }
+    }
+    return c;
+  }
   return null;
 }
 

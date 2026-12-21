@@ -295,7 +295,7 @@ test('dashboard v2: attack surface, knowledge CRUD, agent fleet, tools & playboo
   await page.locator('.health-hero').waitFor({ timeout: 8000 });
   await page.locator('.health-check', { hasText: 'SQLite database integrity' }).locator('.badge', { hasText: 'Ok' }).waitFor({ timeout: 8000 });
   assert.ok((await page.locator('.health-checks .health-check').count()) >= 6);
-  assert.ok((await page.locator('.page').innerText()).includes('DRIFT v4.0.0'));
+  assert.ok((await page.locator('.page').innerText()).includes('DRIFT v5.0.0'));
   await page.getByRole('button', { name: 'Run checks' }).click();
   await page.locator('.health-hero').waitFor();
   await shot('20-system-health');
@@ -357,7 +357,7 @@ test('dashboard v2: attack surface, knowledge CRUD, agent fleet, tools & playboo
   await page.locator('.filter-bar').getByRole('button', { name: 'Clear' }).click();
   await page.locator('.tabs .tab', { hasText: 'Playbooks' }).click();
   await page.locator('.skill-card').first().waitFor();
-  assert.equal(await page.locator('.skill-card').count(), 26);
+  assert.equal(await page.locator('.skill-card').count(), 38);
   await page.locator('.skill-card', { hasText: 'Authorization Testing' }).getByRole('button', { name: 'Read playbook' }).click();
   await page.locator('.modal .playbook-content').waitFor();
   assert.ok((await page.locator('.modal .playbook-content').innerText()).length > 200);

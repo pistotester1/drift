@@ -3,7 +3,7 @@
  * No Node-only imports here: this file is bundled into the browser app.
  */
 
-export const VERSION = '4.0.0';
+export const VERSION = '5.0.0';
 
 export const TASK_STATUSES = [
   'queued',
@@ -249,6 +249,11 @@ export interface AppSettings {
   defaultAllowStateChanges: boolean;
   autonomousPlanning?: boolean;
   defaultAutonomy?: AutonomyMode;
+  plannerUseLlm?: boolean;
+  plannerMaxCycles?: number;
+  maxParallelSpecialists?: number;
+  promptTokenBudget?: number;
+  validatorMandatory?: boolean;
   limits: ResourceLimits;
 }
 
@@ -421,6 +426,9 @@ export interface Finding {
   qualityGate?: QualityGateResult | null;
   promotedAt?: string | null;
   chainIds?: string[];
+  triageDecision?: 'proceed' | 'reject' | 'needs_evidence' | '';
+  triagePlan?: string;
+  triage?: Record<string, unknown> | null;
   duplicateCandidates?: { id: string; title: string; verificationStatus: string; severity: string; endpoint: string }[];
   verifications?: FindingVerification[];
   retests?: Retest[];
@@ -751,7 +759,7 @@ export interface ExplorationNode {
   kind: string;
   title: string;
   description: string;
-  status: 'open' | 'in_progress' | 'done' | 'blocked' | 'dead' | 'superseded';
+  status: 'open' | 'claimed' | 'in_progress' | 'done' | 'blocked' | 'dead' | 'superseded' | 'closed' | 'failed';
   priority: number;
   parentId: string | null;
   target: string;
@@ -764,6 +772,50 @@ export interface ExplorationNode {
   assignedTo: string;
   createdAt: string;
   updatedAt: string;
+  /** v5 autonomous research graph extensions */
+  direction?: string;
+  claimedBy?: string;
+  claimToken?: string | null;
+  claimedAt?: string | null;
+  lastHeartbeatAt?: string | null;
+  leaseExpiresAt?: string | null;
+  attempts?: number;
+  maxAttempts?: number;
+  result?: string;
+  closeReason?: string;
+  reopenReason?: string;
+  parentIds?: string[];
+}
+
+export interface PlannerCycle {
+  id: string;
+  taskId: string;
+  trigger: string;
+  round: number;
+  mode: 'deterministic' | 'hybrid' | 'llm';
+  model: string;
+  promptVersionId: string | null;
+  summary: string;
+  decisions: Array<Record<string, unknown>>;
+  selected: Array<Record<string, unknown>>;
+  scores: Array<Record<string, unknown>>;
+  tokensIn: number;
+  tokensOut: number;
+  cost: number;
+  durationMs: number;
+  createdAt: string;
+}
+
+export interface PlaybookLoad {
+  id: string;
+  taskId: string;
+  sessionId: string | null;
+  role: string;
+  skillName: string;
+  skillHash: string;
+  bytes: number;
+  props?: Record<string, unknown>;
+  createdAt: string;
 }
 
 export interface ExplorationEdge {
@@ -825,6 +877,9 @@ export interface Chain {
   createdAt: string;
   updatedAt: string;
   verifiedAt: string | null;
+  rankScore?: number;
+  rationale?: string[];
+  relations?: Array<Record<string, unknown>>;
 }
 
 export interface ChainComponent {
@@ -853,6 +908,8 @@ export interface ImpactAssessment {
   verificationSessionId: string | null;
   createdAt: string;
   updatedAt: string;
+  rankScore?: number;
+  rationale?: string[];
 }
 
 export interface PolicyRules {

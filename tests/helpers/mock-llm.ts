@@ -9,6 +9,7 @@ export interface MockLlmState {
   chainOutcome: 'verified' | 'rejected' | 'inconclusive';
   impactOutcome: 'demonstrated' | 'not_demonstrated' | 'inconclusive';
   extraCsrfFinding: boolean;
+  validatorOutcome?: 'proceed' | 'reject' | 'needs_evidence';
   requests: Array<{ ts: number; model: string; role: string; messages: any[]; tools: string[] }>;
   models: string[];
 }
@@ -148,18 +149,22 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
     if (toolResults.some((t) => /Validation triage recorded/i.test(t))) return { text: 'Validation triage submitted.' };
     const findingId = (lastUserText.match(/fnd_[a-f0-9]{16}/) || [])[0] || '';
     if (assistantToolTurns === 0) return { toolCall: { name: 'drift_get_finding', args: { id: findingId } } };
+    if (state.validatorOutcome === 'reject') return { toolCall: { name: 'drift_validate', args: { finding_id: findingId, decision: 'reject', reasoning: 'The claimed behavior appears to be expected/public functionality or lacking security relevance; independent verification would waste budget.' } } };
+    if (state.validatorOutcome === 'needs_evidence') return { toolCall: { name: 'drift_validate', args: { finding_id: findingId, decision: 'needs_evidence', reasoning: 'The candidate lacks sufficient evidence/controls to justify verification; more evidence is required first.' } } };
     return { toolCall: { name: 'drift_validate', args: { finding_id: findingId, decision: 'proceed', reasoning: 'Evidence attachment appears concrete and within test scope; an independent verifier should reproduce the claimed behavior with fresh evidence.', validation_plan: 'Independently request the same endpoint with a baseline control and the claimed attack input; capture fresh traffic and compare responses for real security impact.' } } };
   }
   if (role === 'chain_analyst') {
     if (toolResults.some((t) => /Chain verdict recorded/i.test(t))) return { text: 'Chain verdict submitted.' };
     const chainId = (lastUserText.match(/chn_[a-f0-9]{16}/) || [])[0] || '';
-    const urls = [...lastUserText.matchAll(/GET (https?:\/\/[^\s—]+)/g)].map((m) => m[1]!).slice(0, 2);
+    const urls = [...new Set([...lastUserText.matchAll(/GET (https?:\/\/[^\s—]+)/g)].map((m) => m[1]!))].slice(0, 3);
     const step = assistantToolTurns;
     if (step === 0) return { toolCall: { name: 'drift_chain', args: { action: 'get', id: chainId } } };
-    if (step === 1 && urls[0]) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: urls[0] } } };
-    if (step === 2 && urls[1]) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: urls[1] } } };
-    if (step === 2 || (step === 1 && !urls[1]) || step === 3) {
-      const tids = [...new Set(lastTrafficMatches)].slice(-2);
+    if (step >= 1 && step <= urls.length) {
+      const url = urls[step - 1];
+      if (url) return { toolCall: { name: 'drift_http', args: { method: 'GET', url: url.replace(/&amp;/g, '&') } } };
+    }
+    if (step === urls.length + 1 || (step >= 1 && urls.length === 0)) {
+      const tids = [...new Set(lastTrafficMatches)].slice(-Math.max(2, urls.length));
       const verdict = state.chainOutcome;
       return { toolCall: { name: 'drift_submit_chain', args: { chain_id: chainId, verdict, confidence: verdict === 'verified' ? 'high' : 'medium',
         reasoning: verdict === 'verified' ? `Independently executed the full ${urls.length}-step sequence with fresh requests; combined impact confirmed beyond individual components with control comparisons.` : 'Independently evaluated the proposed chain; prerequisite relationship or combined impact was not demonstrated with fresh evidence, so the chain is rejected/inconclusive rather than asserted.',
@@ -199,7 +204,9 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
       const tid = lastTrafficMatches[lastTrafficMatches.length - 1] || null;
       let verdict = 'confirmed';
       let confidence = 'high';
-      let reasoning = `Independently executed the reproduction: GET request returned a response reproducing the claimed behaviour (${/xss|search/i.test(title) ? 'raw script payload reflected in HTML' : 'another user profile returned without authorization'}). Control request confirmed the issue is specific to the reported endpoint.`;
+      let reasoning = /csrf/i.test(title)
+        ? 'Independently executed the state-changing request without an anti-CSRF token or origin validation; the server accepted it and persisted a changed account state compared with the baseline control, confirming cross-site request forgery impact.'
+        : `Independently executed the reproduction: GET request returned a response reproducing the claimed behaviour (${/xss|search/i.test(title) ? 'raw script payload reflected in HTML' : 'another user profile returned without authorization'}). Control request confirmed the issue is specific to the reported endpoint.`;
       if (/\[FALSE\]|\[FALSIFIED\]/i.test(title)) {
         verdict = 'falsified';
         reasoning = 'Independently executed the candidate reproduction. The response did not demonstrate any security impact; the claimed behaviour is expected functionality and not a vulnerability.';
@@ -234,7 +241,9 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
     const summary = fixed ? 'Vulnerability no longer reproduces; mitigation observed in fresh response.' : 'Vulnerability still reproduces with fresh evidence.';
     const reasoning = fixed
       ? `Independently re-executed the original reproduction. Fresh response no longer exposes the vulnerability (${/xss|search/i.test(title) ? 'script payload is HTML-encoded' : 'unauthenticated access is rejected with 401/403'}). Control comparison confirms the fix is effective.`
-      : `Independently re-executed the original reproduction. Fresh response still shows the vulnerable behaviour (raw payload reflected / unauthorized user record returned). The issue is still present.`;
+      : /csrf/i.test(title)
+        ? 'Independently re-executed the original state-changing reproduction. Fresh response still shows the state change was accepted cross-site without an anti-CSRF token and persisted compared with baseline control. The issue is still present.'
+        : `Independently re-executed the original reproduction. Fresh response still shows the vulnerable behaviour (raw payload reflected / unauthorized user record returned). The issue is still present.`;
     return { toolCall: { name: 'drift_submit_retest_verdict', args: { finding_id: findingId, verdict, summary, reasoning, comparison: `Original response showed the vulnerable behavior; fresh retest response ${fixed ? 'shows the issue is mitigated (encoded output/access denied)' : 'still shows the vulnerable behavior'} compared against the same payload control.`, evidence: { notes: `Retest observed: ${lastTool.split('\n')[0]}`, traffic_ids: tid ? [tid] : [] } } } };
   }
   return { text: 'Retest verdict submitted.' };
@@ -249,6 +258,7 @@ export function createMockLlm(opts: { expectedKey?: string; delayMs?: number; la
     chainOutcome: (opts as any).chainOutcome ?? 'rejected',
     impactOutcome: (opts as any).impactOutcome ?? 'not_demonstrated',
     extraCsrfFinding: Boolean((opts as any).extraCsrfFinding),
+    validatorOutcome: (opts as any).validatorOutcome ?? 'proceed',
     requests: [],
     models: opts.models ?? ['mock-prover', 'mock-sonnet'],
   };

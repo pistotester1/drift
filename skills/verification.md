@@ -37,6 +37,6 @@ Automatic pre-promotion retest and operator remediation retest use fresh session
 ## Relevant tools
 drift_get_finding, drift_scope, drift_http, drift_test, drift_browser, drift_traffic, drift_submit_verdict, drift_submit_retest_verdict, drift_coverage.
 ## Related playbooks
-xss, authz-testing, business-logic, chain-analysis, impact-escalation, reporting.
+xss, authz-testing, business-logic, chain-analysis, impact-escalation, reporting
 ## Completion criteria
 Exactly one honest verdict with fresh evidence or documented blockers; main Findings contain only promoted candidates.

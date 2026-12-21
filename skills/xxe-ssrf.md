@@ -35,6 +35,6 @@ Re-run fresh callback/file test and control; fixed when external entities disabl
 ## Relevant tools
 drift_test (ssrf_probe), drift_http, drift_recon, drift_browser, drift_coverage.
 ## Related playbooks
-injection-testing, file-upload-traversal-lfi, api-testing, verification.
+injection-testing, file-upload-traversal-lfi, api-testing, verification
 ## Completion criteria
 Each XML/fetch sink tested with controlled callback/file proof or documented blocker; no stray out-of-scope requests.

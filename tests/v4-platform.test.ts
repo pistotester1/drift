@@ -81,7 +81,7 @@ test('v4 model routing: 8 role configs resolve with verifier/assessment fallback
     assert.ok(done.tokensIn > 0 && done.tokensOut > 0);
     // System health exposes queues/counts for v4 lifecycle objects.
     const health = await t.api('GET', '/api/system/health');
-    assert.equal(health.version, '4.0.0');
+    assert.equal(health.version, '5.0.0');
     assert.ok(health.counts.candidates >= 0 && health.counts.chains >= 0 && health.counts.impactAssessments >= 1 && health.counts.promptVersions >= 4 && health.counts.policies >= 0);
     const prompts = await t.api('GET', '/api/prompts');
     assert.equal(prompts.roles.length, 17);

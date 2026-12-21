@@ -36,6 +36,6 @@ Re-run original flow and controls with fresh evidence; fixed needs mitigation pr
 ## Relevant tools
 drift_http, drift_browser, drift_recon, drift_test, drift_coverage, drift_skill.
 ## Related playbooks
-xss, csrf-cors-redirects, file-upload-traversal-lfi, authz-testing, authentication, business-logic, verification.
+xss, csrf-cors-redirects, file-upload-traversal-lfi, authz-testing, authentication, business-logic, verification
 ## Completion criteria
 High-value web surfaces tested with evidence, coverage recorded, false positives/dead ends documented, blockers explicit.

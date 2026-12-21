@@ -1,4 +1,4 @@
-# DRIFT v3 — Windows Compatibility & Validation
+# DRIFT Windows Compatibility & Validation (v3–v5)
 
 DRIFT targets Windows, Linux and macOS from the same Node.js codebase. This page records what is implemented, what was validated with real win32 Node under Wine, how to reproduce it, and what remains untested on native Windows.
 
@@ -85,3 +85,19 @@ npm test
 ```
 
 This runs the same suite (unit, API, gateway, browser, real-Pi E2E + delegation, lifecycle, CLI v2, dashboard E2E, v2 capabilities) on native Windows. Report any platform-specific failure with `drift doctor --json`, `drift system health --json` and the test log.
+
+
+## v5 Windows/Wine validation result (2026-12-21)
+
+Executed against real Windows Node under Wine in this environment (not skipped):
+
+```bash
+DRIFT_WINE_TEST=1 \
+DRIFT_WINE_PREFIX=/var/tmp/win/prefix \
+DRIFT_WIN_NODE=/var/tmp/win/node-v22.23.3-win-x64/node.exe \
+DRIFT_WINE_BIN=/usr/lib/wine/wine64 \
+DRIFT_WIN_NODE_VERSION=v22.23.3 \
+node --test --test-concurrency=1 dist/tests/windows-wine.test.js
+```
+
+Result: **PASS** (1 test, 0 failed, ~150.5s). The test exercised daemon start/persist/restart/stop, encrypted provider add/test, real Pi assessment + mandatory validator/verifier/automatic retest + 4 reports, retest fixed, v2/v3 CLI parity, pause/resume, graceful stop, and Windows health/version `5.0.0` with 38 playbooks. Caveat: Wine is a compatibility layer, not native Windows hardware or hosted Windows CI; native Windows CI remains unexecuted because hosted Actions could not be triggered (token lacks `workflow` scope).

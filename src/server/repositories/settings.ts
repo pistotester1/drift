@@ -37,6 +37,11 @@ export function defaultSettings(): AppSettings {
     defaultAllowStateChanges: false,
     autonomousPlanning: true,
     defaultAutonomy: 'guided',
+    plannerUseLlm: true,
+    plannerMaxCycles: 24,
+    maxParallelSpecialists: 2,
+    promptTokenBudget: 24000,
+    validatorMandatory: true,
     limits: defaultLimits(),
   };
 }

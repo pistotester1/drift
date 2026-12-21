@@ -34,6 +34,6 @@ Repeat burst + sequential control on fresh object; fixed requires atomic invaria
 ## Relevant tools
 drift_test (race/workflow/diff), drift_http, drift_coverage.
 ## Related playbooks
-business-logic, api-workflows-mass-assignment, verification, impact-escalation.
+business-logic, api-workflows-mass-assignment, verification, impact-escalation
 ## Completion criteria
 Concurrency invariants tested with minimal harm and post-state proof; false positives ruled out.

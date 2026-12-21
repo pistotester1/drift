@@ -80,6 +80,7 @@ export function ImpactsPage() {
                   <span className={`badge badge-${STATUS_COLOR[x.status] ?? 'neutral'}`}>{titleCase(x.status)}</span>
                   {x.additionalSeverity && <span className="badge badge-outline">suggested: {x.additionalSeverity}</span>}
                   <span className="badge badge-kind">{x.escalationType}</span>
+                  {x.rankScore !== undefined && <span className="badge badge-outline">rank {x.rankScore}</span>}
                 </div>
                 <span className="tiny muted">{timeAgo(x.updatedAt)}</span>
               </div>
@@ -104,6 +105,7 @@ export function ImpactsPage() {
               </div>
               <div className="section-title mt-16"><Icon name="findings" size={14} /> Promoted finding</div>
               {selected.finding ? <div className="small"><Link to={`/findings/${selected.finding.id}`}>{selected.finding.title}</Link> <SeverityBadge severity={selected.finding.severity} /></div> : <div className="small muted">{selected.findingId}</div>}
+              {selected.rankScore !== undefined && <div className="small muted mt-8">Rank score <b>{selected.rankScore}</b> — {truncate((selected.rationale ?? []).join(' · '), 260)}</div>}
               <div className="section-title mt-16"><Icon name="search" size={14} /> Hypothesis</div>
               <div className="small">{selected.hypothesis}</div>
               <div className="section-title mt-16"><Icon name="plan" size={14} /> Suggested controlled steps</div>
@@ -112,6 +114,16 @@ export function ImpactsPage() {
               {selected.reasoning && <><div className="section-title mt-16"><Icon name="check" size={14} /> Reasoning</div><div className="small pre">{selected.reasoning}</div></>}
               {selected.limitations && <><div className="section-title mt-16"><Icon name="alert" size={14} /> Limitations</div><div className="small muted">{selected.limitations}</div></>}
               {Object.keys(selected.evidence ?? {}).length > 0 && <><div className="section-title mt-16"><Icon name="file" size={14} /> Evidence IDs</div><pre className="http-pre">{JSON.stringify(selected.evidence, null, 2)}</pre></>}
+              {selected.status === 'demonstrated' && selected.additionalSeverity && (
+                <div className="mt-12">
+                  <button className="btn btn-secondary btn-sm" disabled={busy === 'upgrade'} onClick={async () => {
+                    setBusy('upgrade');
+                    try { const r = await post<any>(`/api/impact-assessments/${encodeURIComponent(selected.id)}/apply-upgrade`, {}); toast.push(`Applied demonstrated upgrade → finding severity ${r.finding?.severity}`, 'success'); await open(selected.id); load(); }
+                    catch (e) { toast.push(errorMessage(e), 'error'); } finally { setBusy(''); }
+                  }}><Icon name="zap" size={13} />Apply demonstrated-only severity upgrade</button>
+                  <div className="tiny muted mt-4">Only available for completed demonstrated assessments with fresh evidence; hypothetical/not_demonstrated assessments cannot upgrade finding severity.</div>
+                </div>
+              )}
               <div className="tiny muted mt-12">Updated {fmtDate(selected.updatedAt, true)}</div>
             </>
           )}

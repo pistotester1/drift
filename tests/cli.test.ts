@@ -311,7 +311,7 @@ test('CLI v2: catalog, assets, knowledge CRUD, plan management, integrations, sy
   assert.ok(tools.catalog.tools.length >= 17);
   assert.ok(tools.catalog.tools.some((t: any) => t.name === 'drift_delegate' && t.roles.join(',') === 'assessment'));
   const skills = await cliJson(['skills']);
-  assert.equal(skills.catalog.skills.length, 26);
+  assert.equal(skills.catalog.skills.length, 38);
   const authz = await cliJson(['skills', 'show', 'authz-testing']);
   assert.equal(authz.name, 'authz-testing');
   assert.match(authz.content, /access matrix/i);
@@ -421,7 +421,7 @@ test('CLI v2: catalog, assets, knowledge CRUD, plan management, integrations, sy
 
   // Detailed system health (may exit non-zero if a real check fails such as low disk).
   const health = await cliJson(['system', 'health'], { expectFail: true });
-  assert.equal(health.version, '4.0.0');
+  assert.equal(health.version, '5.0.0');
   assert.equal(health.checks.find((c: any) => c.id === 'database').status, 'ok');
   assert.ok(health.checks.some((c: any) => c.id === 'storage'));
   assert.ok(health.counts.assets >= 1);

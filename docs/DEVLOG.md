@@ -164,3 +164,27 @@ Branch: `v4-autonomous-intelligence` (from pushed v3 `main` `e4804a6`). Date: 20
 - Fixed chat status/authorization intent collision and empty-state composer; fixed status summary without linked task.
 - Fixed quality-gate policy-aware scope/included-asset validation; fixed gateway role allowlist for `drift_impact` and extension schemas.
 - Fixed dashboard base tests for v4 counts/version and case-sensitive text assertions.
+
+
+---
+
+# v5 — Unified Autonomous Security Research Platform (v5.0.0)
+
+Branch: `v5-unified-intelligence`. Date: 2026-12-21. Full persistent checklist: [V5_DEVLOG.md](V5_DEVLOG.md). Audit: [AUDIT_V5.md](AUDIT_V5.md). Benchmark: [BENCHMARK_V5.md](BENCHMARK_V5.md). Comparison protocol: [COMPARISON_V5.md](COMPARISON_V5.md).
+
+Summary of delivered work:
+- Continuous hybrid planner (goals/hypotheses/intents, expected-value scoring rationale, dedupe/closed reopen rules, worker leases/heartbeats/recovery/retries, triggered replanning, optional planner model, cycle ledger, finish gate, bounded parallel specialist dispatch).
+- 38 structured playbooks, core/17 role prompts upgraded to v5, token-budgeted full playbook retrieval + hashes/unloaded list/section trimming, cross-playbook bundles, playbook load ledger, deterministic prompt evaluation rubric + A/B API/CLI/UI, curated false-positive lessons injected into prompts.
+- Mandatory validator triage with validation plan, deterministic verification/retest evidence validator (provenance/freshness/reuse/hash/controls/class-specific), quality gate triage requirement, demonstrated-only severity upgrade endpoint/tool.
+- Graph-based multi-step ranked chain proposals with relation classes/rationale and complete-sequence fresh proof gate; multiple ranked impact hypotheses.
+- Structured Chat intent engine (multi-intent, entities, context resolution, specialist/playbook assignment, plans, remaining-coverage explanation, target isolation) integrated with ChatService/policy safety.
+- Hunting engine fixes (SQLi baselines/errors, structured NoSQL JSON, encoded XSS rejection) + `mass_assignment`, `idor_scan`, `session_compare`/`tenant_compare`.
+- Real external binaries installed/verified through confined adapters: nuclei, httpx, subfinder, katana, ffuf, semgrep; adapter compatibility fixes.
+- v5 benchmark: 72 combined deterministic scenarios (v4 36/18-class + v5 dev 12 + blind held-out 24/12-class), v5 assurance, autonomous mock pipeline telemetry, real OWASP Juice Shop + real adapters, honest live/competitor status, Wilson CIs.
+- Schema v5 migration tested from simulated v3/v4 DBs; resilience tests for provider outage, browser recovery, large evidence; real Windows Node validation under Wine.
+- Carbon & Signal UI additions (planner cycles/leases, prompt evaluation/playbook ledger, chain/impact rank/rationale/relations, demonstrated-only upgrade action); docs/README/package version/CI example updated.
+
+Environment-blocked/honest status:
+- Live LLM benchmark and live prompt A/B **not executed** — no provider API key (env only; no key written).
+- Hosted GitHub Actions **not executed** — token lacks `workflow` scope; workflow file updated locally; remote attempt status recorded in TEST_REPORT.md.
+- Competitor live benchmarks (ARTEX/Strix) **not executed** — no invented measurements; protocol/static comparison only.

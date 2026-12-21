@@ -35,6 +35,6 @@ Repeat exact header/cache/parser test with fresh cache-buster and control; fixed
 ## Relevant tools
 drift_test (host_header/cache_probe/hpp/prototype_pollution), drift_http, drift_recon, drift_coverage.
 ## Related playbooks
-web-testing, xss, api-workflows-mass-assignment, chain-analysis, verification.
+web-testing, xss, api-workflows-mass-assignment, chain-analysis, verification
 ## Completion criteria
 Cache/host/parser surfaces tested with controlled proof; risky smuggling left as limitation unless explicitly authorized.

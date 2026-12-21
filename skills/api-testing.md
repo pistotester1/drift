@@ -35,6 +35,6 @@ Re-run exact endpoint/method/version with fresh objects/identities; fixed requir
 ## Relevant tools
 drift_recon (api_inventory/openapi/graphql/parameters/auth_surface), drift_http, drift_test (authz_matrix/diff/workflow/race), drift_tool, drift_coverage.
 ## Related playbooks
-authz-testing, tenant-isolation-authz, authentication, session-jwt-oauth, graphql-security, api-workflows-mass-assignment, business-logic, verification.
+authz-testing, tenant-isolation-authz, authentication, session-jwt-oauth, graphql-security, api-workflows-mass-assignment, business-logic, verification
 ## Completion criteria
 API surface and high-value boundaries mapped/tested with evidence; remaining gaps/blockers documented.

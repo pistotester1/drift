@@ -136,7 +136,7 @@ function rawEvidence(res: HttpToolResult): string[] {
   return res.traffic_ids?.length ? res.traffic_ids : res.traffic_id ? [res.traffic_id] : [];
 }
 
-const SQL_ERROR_RE = /(?:SQL syntax|mysql_fetch|mysqli?|ORA-\d{4,}|PostgreSQL|PG::|SQLite\/JDBC|sqlite3\.OperationalError|unclosed quotation mark|quoted string not properly terminated|You have an error in your SQL syntax|syntax error at or near|SequelizeDatabaseError|PrismaClientKnownRequestError|ODBC SQL Server Driver)/i;
+const SQL_ERROR_RE = /(?:SQL syntax|mysql_fetch|mysqli?|ORA-\d{4,}|PostgreSQL|PG::|SQLite\/JDBC|sqlite3\.OperationalError|SQLITE_ERROR|unclosed quotation mark|quoted string not properly terminated|You have an error in your SQL syntax|syntax error at or near|SequelizeDatabaseError|PrismaClientKnownRequestError|ODBC SQL Server Driver)/i;
 
 const XSS_CANARY_PAYLOADS = (c: string) => [
   `<svg/onload=window.__driftXss_${c}=1>`,
@@ -233,12 +233,11 @@ async function injectionScan(action: string, url: string, args: Record<string, u
   const c = canary('inj');
   if (action === 'sqli_scan') {
     vulnClass = 'sqli';
-    payloads = [`'`, `"`, `')`, `' OR '1'='1`, `' AND '1'='1`, `' AND '1'='2`, `1' AND '1'='1`, `1' AND '1'='2`, `'||(SELECT '1')||'`, `');SELECT pg_sleep(1)--`];
+    payloads = [`'`, `"`, `')`, `'||(SELECT '1')||'`, `' UNION SELECT NULL--`];
     check = (res, payload) => {
       const body = res.body ?? '';
       const err = body.match(SQL_ERROR_RE)?.[0];
-      if (err) return { hit: true, confidence: 'high', detail: `Database error signature "${err}" appeared only after SQLi payload.`, extra: { errorSignature: err } };
-      // Boolean differential: compare payloads that differ only by boolean condition.
+      if (err && !baseText.includes(err) && baselineResults.every((b) => !(b.body ?? '').includes(err))) return { hit: true, confidence: 'high', detail: `Database error signature "${err}" appeared only after SQLi payload (absent from all baselines).`, extra: { errorSignature: err } };
       return { hit: false, confidence: 'low', detail: '' };
     };
     summaryPrefix = 'SQL injection';
@@ -301,7 +300,19 @@ async function injectionScan(action: string, url: string, args: Record<string, u
     summaryPrefix = 'NoSQL injection';
   } else throw new Error(`Unsupported injection action: ${action}`);
   for (const payload of payloads) {
-    const res = await send(ctx, mutateRequest(base, param, location, payload));
+    let req = mutateRequest(base, param, location, payload);
+    // For JSON bodies, NoSQL operator payloads (e.g. {"$ne":null}) must be sent as structured JSON values, not strings.
+    if (action === 'nosqli_scan' && (location === 'json' || location === 'body') && /^\s*[\[{]/.test(payload)) {
+      try {
+        const parsedVal = JSON.parse(payload) as unknown;
+        let obj: Record<string, unknown> = {};
+        try { obj = base.body ? JSON.parse(base.body) as Record<string, unknown> : {}; } catch { obj = {}; }
+        if (location === 'json') obj[param] = parsedVal;
+        else if (location === 'body') { obj = { [param]: parsedVal }; }
+        req = { ...base, body: JSON.stringify(obj), headers: { ...(base.headers ?? {}), 'content-type': 'application/json' } };
+      } catch { /* keep string payload */ }
+    }
+    const res = await send(ctx, req);
     const verdict = check(res, payload);
     if (verdict.hit) {
       observations.push({
@@ -576,6 +587,161 @@ async function authzMatrix(args: Record<string, unknown>, ctx: HttpToolContext):
   };
 }
 
+const SENSITIVE_FIELD_RE = /"(?:email|phone|address|ssn|dob|username|balance|token|secret|role|admin|owner|account|card|iban|salary|internal|private|tenant|password|session|api[_-]?key|is[_-]?admin|permissions|credits?)[\"']?\s*:\s*([^,\]}]+)/i;
+
+async function massAssignment(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
+  const url = String(args.url ?? '').trim();
+  if (!url) throw new Error('url is required for mass_assignment');
+  const method = String(args.method ?? 'POST').toUpperCase();
+  if (!['POST', 'PUT', 'PATCH'].includes(method)) throw new Error('mass_assignment requires POST, PUT or PATCH');
+  const session = args.session ? String(args.session) : undefined;
+  const headers = { ...((args.headers as Record<string, string>) ?? {}) };
+  const location = String(args.location ?? 'json').toLowerCase();
+  const readbackUrl = args.readback_url ? String(args.readback_url) : url.replace(/\/[^/]*$/, '') === url ? url : url.replace(/\/(?:[^/?]+)(\?.*)?$/, '/$1');
+  let baselineBody: Record<string, unknown> = {};
+  try {
+    if (args.body) baselineBody = typeof args.body === 'string' ? JSON.parse(args.body) as Record<string, unknown> : { ...(args.body as Record<string, unknown>) };
+  } catch { baselineBody = {}; }
+  if (location !== 'json') throw new Error('mass_assignment expects location=json with a JSON body object');
+  const c = canary('ma');
+  const probeFields: Array<[string, unknown]> = [];
+  const requested = Array.isArray(args.fields) ? (args.fields as string[]) : null;
+  const defaults: Array<[string, unknown]> = [
+    ['role', 'admin'], ['isAdmin', true], ['is_admin', true], ['admin', true], ['verified', true], ['email_verified', true],
+    ['tenantId', `tenant-${c}`], ['tenant_id', `tenant-${c}`], ['ownerId', `user-${c}`], ['owner_id', `user-${c}`], ['permissions', ['admin', 'write']],
+    ['balance', 99999], ['credits', 99999], ['price', 0], ['status', 'approved'], [`_drift_${c}`, true],
+  ];
+  for (const [k, v] of defaults) if (!requested || requested.includes(k)) probeFields.push([k, v]);
+  if (requested) for (const k of requested) if (!probeFields.some(([x]) => x === k)) probeFields.push([k, true]);
+  const baselineReq: HttpToolParams = { method: 'GET', url, headers, session, follow_redirects: false };
+  const baselineGet = await send(ctx, baselineReq);
+  const baseGetBody = baselineGet.body ?? '';
+  const observations: TestObservation[] = [];
+  const coverage: NonNullable<TestActionOutput['coverage']> = [];
+  const endpoint = pathOf(url);
+  const basePost = await send(ctx, { method, url, headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(baselineBody), session, follow_redirects: false });
+  for (const [field, value] of probeFields.slice(0, 14)) {
+    const attackBody = { ...baselineBody, [field]: value };
+    let res = await send(ctx, { method, url, headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(attackBody), session, follow_redirects: false });
+    const attackText = res.body ?? '';
+    let readback: HttpToolResult | null = null;
+    if (readbackUrl && readbackUrl !== url) { try { readback = await send(ctx, { method: 'GET', url: readbackUrl, headers, session, follow_redirects: false }); } catch { readback = null; } }
+    const readbackText = readback?.body ?? '';
+    const accepted = [200, 201, 204].includes(res.status ?? 0);
+    const fieldReflected = new RegExp(`["']?${field.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']?\\s*[:=]`, 'i').test(`${attackText} ${readbackText}`);
+    const valueReflected = typeof value === 'string' ? `${attackText} ${readbackText}`.includes(value) : (typeof value === 'boolean' ? new RegExp(`"${field}"\\s*:\\s*${value}`,'i').test(attackText) : attackText.includes(String(value)));
+    const changed = sha256(attackText) !== sha256(basePost.body ?? '') || (readbackText && !baseGetBody.includes(String(value)));
+    // Only candidate when server accepts and either reflects the privileged field/value or read-back shows changed privileged state.
+    if (accepted && fieldReflected && valueReflected && changed) {
+      observations.push({
+        status: 'candidate', vulnClass: 'mass_assignment', endpoint, method, parameter: field, confidence: readbackText.includes(String(value)) ? 'high' : 'medium',
+        summary: `Mass-assignment candidate: over-posted field "${field}" was accepted in a ${res.status} response${readbackText.includes(String(value)) ? ' and persisted in read-back' : ' and reflected in response'}; verify server-side authorization/domain effect.`,
+        details: { field, value, baselineBody, attackBody, baselineStatus: basePost.status, attackStatus: res.status, responseSnippet: truncText(attackText, 500), readbackStatus: readback?.status ?? null, readbackSnippet: truncText(readbackText, 500), baselineReadbackSnippet: truncText(baseGetBody, 300) },
+        evidenceTrafficIds: [...rawEvidence(basePost), ...rawEvidence(res), ...(readback ? rawEvidence(readback) : [])],
+        negativeControl: { baselineStatus: basePost.status, baselineBody: basePost.body ?? '', fieldPresentInBaseline: new RegExp(`"${field}"`,'i').test(baseGetBody + (basePost.body ?? '')) },
+      });
+      coverage.push({ endpoint, method, vulnClass: 'mass_assignment', identity: String(session ?? 'default'), status: 'candidate', result: `accepted-field:${field}`, notes: `parameter=${field}`, evidenceTrafficIds: rawEvidence(res) });
+      break;
+    }
+  }
+  if (!observations.length) {
+    observations.push({ status: 'negative', vulnClass: 'mass_assignment', endpoint, method, confidence: 'medium', summary: `No privileged over-posted field was reflected or persisted across ${probeFields.length} tested fields (baseline control HTTP ${basePost.status}).`, details: { testedFields: probeFields.map(([f]) => f), baselineStatus: basePost.status }, evidenceTrafficIds: [...rawEvidence(basePost), ...rawEvidence(baselineGet)], negativeControl: { baselineStatus: basePost.status } });
+    coverage.push({ endpoint, method, vulnClass: 'mass_assignment', identity: String(session ?? 'default'), status: 'negative', result: 'no-accepted-privileged-fields', evidenceTrafficIds: rawEvidence(basePost) });
+  }
+  const cands = observations.filter((o) => o.status === 'candidate');
+  return { ok: true, action: 'mass_assignment', observations, coverage, data: { url, testedFields: probeFields.map(([f]) => f), candidates: cands.length, results: observations.map((o) => ({ status: o.status, parameter: o.parameter, confidence: o.confidence, summary: o.summary, evidenceTrafficIds: o.evidenceTrafficIds })) }, text: `Mass assignment probe on ${method} ${redactUrl(url)}: ${cands.length} candidate(s) across ${probeFields.length} field(s).` };
+}
+
+async function idorScan(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
+  const url = String(args.url ?? '').trim();
+  if (!url) throw new Error('url is required for idor_scan');
+  const method = String(args.method ?? 'GET').toUpperCase();
+  const ownerSession = args.baseline_session ? String(args.baseline_session) : args.session ? String(args.session) : undefined;
+  const attackerSession = args.attack_session !== undefined ? (args.attack_session ? String(args.attack_session) : undefined) : ownerSession ? 'attacker-no-session' : undefined;
+  const headers = (args.headers as Record<string, string>) ?? {};
+  const attackerHeaders = { ...headers, ...((args.attack_headers as Record<string, string>) ?? {}) };
+  const ownerHeaders = { ...headers, ...((args.baseline_headers as Record<string, string>) ?? {}) };
+  let ids: string[] = [];
+  if (Array.isArray(args.ids)) ids = (args.ids as unknown[]).map(String);
+  else if (args.id !== undefined) ids = [String(args.id)];
+  else {
+    const m = url.match(/\{id\}/) || url.match(/\/(\d+)(?=\/?(?:\?|$))/);
+    const baseId = m ? Number(m[1] ?? '1') : 1;
+    ids = [String(baseId), String(baseId + 1), String(baseId + 2)];
+  }
+  const objects = Array.isArray(args.objects) ? (args.objects as Array<Record<string, unknown>>) : null;
+  const substitutions: Array<Record<string, unknown>> = objects ?? ids.map((id) => ({ id } as Record<string, unknown>));
+  const endpointTemplate = url.replace(/\/\d+(?=\/?(?:\?|$))/, '/{id}');
+  const endpoint = pathOf(url);
+  const observations: TestObservation[] = [];
+  const coverage: NonNullable<TestActionOutput['coverage']> = [];
+  const results: Array<Record<string, unknown>> = [];
+  let ownerBaseline: HttpToolResult | null = null;
+  let ownerSummary: Record<string, unknown> | null = null;
+  for (let i = 0; i < substitutions.length && i < 6; i++) {
+    const obj = substitutions[i]!;
+    let targetUrl = url;
+    if (url.includes('{id}')) targetUrl = url.replace(/\{id\}/g, encodeURIComponent(String(obj.id ?? ids[i] ?? i + 1)));
+    else if (i > 0 && /\/(\d+)(?=\/?(?:\?|$))/.test(url)) targetUrl = url.replace(/\/(\d+)(?=\/?(?:\?|$))/, `/${encodeURIComponent(String(obj.id ?? Number((url.match(/\/(\d+)(?=\/?(?:\?|$))/) ?? [])[1] ?? 1) + i))}`);
+    else if (obj.path) { try { targetUrl = new URL(String(obj.path), url).toString(); } catch { /* keep */ } }
+    if (i === 0) {
+      ownerBaseline = await send(ctx, { method, url: targetUrl, headers: ownerHeaders, body: args.body as string | undefined, session: ownerSession, follow_redirects: false });
+      ownerSummary = responseSummary(ownerBaseline);
+      results.push({ role: 'owner-baseline', url: redactUrl(targetUrl), status: ownerSummary.status, bytes: ownerSummary.bytes, bodyHash: ownerSummary.bodyHash, trafficId: ownerSummary.trafficId, hasSensitive: SENSITIVE_FIELD_RE.test(ownerBaseline.body ?? '') });
+      continue;
+    }
+    const attack = await send(ctx, { method, url: targetUrl, headers: attackerHeaders, body: args.body as string | undefined, session: attackerSession && attackerSession !== 'attacker-no-session' ? attackerSession : undefined, follow_redirects: false });
+    const sum = responseSummary(attack);
+    const body = attack.body ?? '';
+    const hasSensitive = SENSITIVE_FIELD_RE.test(body.slice(0, 30000));
+    const ok = [200, 201, 206, 207].includes(attack.status ?? 0);
+    // Baseline for attacker identity on own/known object if session exists else response must expose sensitive record data distinct from owner baseline.
+    const distinctFromOwner = !ownerSummary || sum.bodyHash !== ownerSummary.bodyHash;
+    const candidate = ok && hasSensitive && distinctFromOwner && body.length > 30;
+    results.push({ role: 'attacker', url: redactUrl(targetUrl), status: sum.status, bytes: sum.bytes, bodyHash: sum.bodyHash, trafficId: sum.trafficId, hasSensitive, distinctFromOwner });
+    if (candidate) {
+      observations.push({
+        status: 'candidate', vulnClass: 'idor', endpoint, method, parameter: obj.id !== undefined ? 'id' : 'object-id', identity: attackerSession ?? 'attacker-no-session', confidence: ownerSession && attackerSession ? 'high' : 'medium',
+        summary: `Object-level access candidate: attacker identity obtained HTTP ${attack.status} with sensitive fields for another object (${sum.bytes} bytes) different from owner baseline; verify cross-user/tenant authorization impact.`,
+        details: { template: endpointTemplate, ownerBaseline: ownerSummary, attacker: sum, attackUrl: redactUrl(targetUrl), sensitiveFieldsPreview: (body.match(SENSITIVE_FIELD_RE) ?? []).slice(0, 8), ownerSessionLabel: ownerSession ?? 'anonymous', attackerSessionLabel: attackerSession ?? 'anonymous' },
+        evidenceTrafficIds: [...(ownerBaseline ? rawEvidence(ownerBaseline) : []), ...rawEvidence(attack)],
+        negativeControl: { ownerBaselineStatus: ownerSummary?.status, ownerBaselineBytes: ownerSummary?.bytes, attackerStatus: sum.status, attackerBytes: sum.bytes, sameBodyAsOwner: !distinctFromOwner },
+      });
+      coverage.push({ endpoint, method, vulnClass: 'idor', identity: attackerSession ?? 'attacker-no-session', status: 'candidate', result: 'cross-object-sensitive-access', notes: `id=${String(obj.id ?? ids[i])}`, evidenceTrafficIds: rawEvidence(attack) });
+      break;
+    }
+  }
+  if (!observations.length) {
+    observations.push({ status: 'negative', vulnClass: 'idor', endpoint, method, confidence: 'medium', summary: `No cross-object sensitive-data access observed across ${Math.max(0, substitutions.length - 1)} alternate object(s) compared with owner/control baseline.`, details: { results, endpointTemplate }, evidenceTrafficIds: results.map((r) => String(r.trafficId ?? '')).filter(Boolean), negativeControl: { ownerBaseline: ownerSummary } });
+    coverage.push({ endpoint, method, vulnClass: 'idor', identity: attackerSession ?? 'attacker-no-session', status: 'negative', result: 'no-cross-object-sensitive-access', evidenceTrafficIds: results.map((r) => String(r.trafficId ?? '')).filter(Boolean) });
+  }
+  const cands = observations.filter((o) => o.status === 'candidate');
+  return { ok: true, action: 'idor_scan', observations, coverage, data: { url, endpointTemplate, ownerSession: ownerSession ?? 'anonymous', attackerSession: attackerSession ?? 'anonymous', results, candidates: cands.length }, text: `IDOR scan on ${method} ${redactUrl(url)}: ${cands.length} candidate(s) across ${Math.max(0, substitutions.length - 1)} alternate object(s). Uses owner baseline vs attacker response content, not status alone.` };
+}
+
+async function sessionCompare(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
+  // Focused session/tenant comparison over one or more endpoints using the authz matrix engine.
+  const baseUrl = String(args.url ?? '').trim();
+  if (!baseUrl) throw new Error('url is required for session_compare');
+  const endpoints = Array.isArray(args.endpoints) && args.endpoints.length
+    ? args.endpoints as Array<Record<string, unknown>>
+    : [{ method: String(args.method ?? 'GET').toUpperCase(), path: String(args.path ?? '') }];
+  const baselineName = String(args.baseline_identity ?? args.baseline_name ?? 'baseline-session');
+  const attackName = String(args.attack_identity ?? args.attack_name ?? 'attack-session');
+  const identities: Array<Record<string, unknown>> = [];
+  if (args.baseline_session || args.baseline_headers) identities.push({ name: baselineName, session: args.baseline_session ? String(args.baseline_session) : undefined, headers: (args.baseline_headers as Record<string, string>) ?? {} });
+  else identities.push({ name: baselineName, headers: (args.baseline_headers as Record<string, string>) ?? {} });
+  if (args.attack_session || args.attack_headers || args.attack_session === '') identities.push({ name: attackName, session: args.attack_session ? String(args.attack_session) : undefined, headers: (args.attack_headers as Record<string, string>) ?? {} });
+  else if (Array.isArray(args.identities)) identities.push(...(args.identities as Array<Record<string, unknown>>));
+  if (identities.length < 2 && Array.isArray(args.identities)) for (const ident of args.identities as Array<Record<string, unknown>>) if (!identities.some((x) => x.name === ident.name)) identities.push(ident);
+  if (identities.length < 2) throw new Error('session_compare requires two sessions/identities: baseline_session/attack_session, baseline_headers/attack_headers, or identities array');
+  const matrix = await authzMatrix({ ...args, url: baseUrl, endpoints, identities, baseline_identity: baselineName, expect_denied_for: args.expect_denied_for ?? [attackName] }, ctx);
+  // Reframe candidates as tenant/session comparison observations.
+  const obs = matrix.observations.map((o) => ({ ...o, vulnClass: o.status === 'candidate' ? String(args.vuln_class ?? 'tenant_isolation') : o.vulnClass, summary: o.status === 'candidate' ? `Tenant/session comparison anomaly: ${o.summary}` : o.summary }));
+  const cands = obs.filter((o) => o.status === 'candidate');
+  return { ...matrix, action: 'session_compare', observations: obs, data: { ...(matrix.data ?? {}), baselineIdentity: baselineName, attackIdentity: attackName, sessionsCompared: identities.map((x) => ({ name: x.name, hasSession: Boolean(x.session), hasHeaders: Boolean(x.headers && Object.keys(x.headers as Record<string, unknown>).length) })) }, text: `Session/tenant comparison across ${endpoints.length} endpoint(s): ${cands.length} anomaly candidate(s).` };
+}
+
 function truncText(s: string, max: number): string { return s.length > max ? s.slice(0, max - 1) + '…' : s; }
 
 async function workflowRun(args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
@@ -769,7 +935,10 @@ export async function runHuntingAction(action: string, args: Record<string, unkn
   if (['open_redirect', 'cors', 'host_header', 'cache_probe', 'hpp', 'prototype_pollution'].includes(action)) { if (!url) throw new Error('url is required'); return genericScan(action, url, args, ctx); }
   if (action === 'ssrf_probe') { if (!url) throw new Error('url is required'); return ssrfProbe(url, args, ctx); }
   if (action === 'authz_matrix') return authzMatrix(args, ctx);
+  if (action === 'mass_assignment') return massAssignment(args, ctx);
+  if (action === 'idor_scan') return idorScan(args, ctx);
+  if (action === 'session_compare' || action === 'tenant_compare') return sessionCompare(args, ctx);
   if (action === 'workflow') return workflowRun(args, ctx);
   if (action === 'race') return raceTest(args, ctx);
-  throw new Error(`Unknown test action "${action}". Supported: diff, xss_scan, sqli_scan, nosqli_scan, ssti_scan, command_injection, path_traversal, open_redirect, cors, host_header, cache_probe, hpp, prototype_pollution, ssrf_probe, authz_matrix, workflow, race.`);
+  throw new Error(`Unknown test action "${action}". Supported: diff, xss_scan, sqli_scan, nosqli_scan, ssti_scan, command_injection, path_traversal, open_redirect, cors, host_header, cache_probe, hpp, prototype_pollution, ssrf_probe, authz_matrix, idor_scan, session_compare, tenant_compare, mass_assignment, workflow, race.`);
 }

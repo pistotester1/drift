@@ -1,4 +1,4 @@
-# DRIFT v4 — CLI Reference
+# DRIFT v5 — CLI Reference
 
 The terminal is a primary control center. DRIFT's CLI (`drift`) and interactive REPL share the same REST API, SQLite database and live event stream as the dashboard.
 
@@ -14,6 +14,21 @@ Global options may be placed before or after subcommands:
 | `-v, --version`, `-h, --help` | Version/help |
 
 Data commands auto-start a detached background server if none is running locally (notice on stderr; stdout remains clean JSON). Disable with `DRIFT_NO_AUTOSTART=1`. For a remote/custom server use `--url` plus `--data-dir` (for token) or `DRIFT_API_TOKEN`.
+
+
+## v5 CLI additions
+
+```bash
+drift prompts eval [--task <id>] [--role <role>] [--json]
+drift prompts ab --role lead --a lead-2026.12-v5.1 --b lead-2026.12-v4.1 [--json]
+drift playbooks [--role authz] [--query "tenant isolation idor"] [--budget 5000] [--json]
+drift settings set --plannerUseLlm on --plannerMaxCycles 24 --maxParallelSpecialists 2 --promptTokenBudget 24000 --validatorMandatory on
+```
+
+- `drift settings show` displays v5 planning/prompt/validation settings.
+- Gateway tool `drift_planner` supports `goal`, `hypothesis`, `intent`, `claim`, `heartbeat`, `complete`, `fail`, `cycle`, `replan`, `cycles`; `drift_impact` supports `apply_upgrade`.
+- `drift benchmark` renders the latest benchmark document, including v5 datasets when `docs/BENCHMARK_V5.json` is selected by the server; `node scripts/benchmark-v5.mjs --real-apps --out docs/BENCHMARK_V5.json` regenerates it.
+- CLI v5 parity is tested in `tests/v4-cli.test.ts` (`prompts eval`, `prompts ab`, `playbooks`, settings) and existing chat/chain/impact/policy flows continue to pass.
 
 ## Server lifecycle
 

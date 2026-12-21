@@ -4,6 +4,25 @@ This document records how DRIFT v4 combines genuine capabilities identified duri
 
 **Clean-room statement:** DRIFT is an original TypeScript implementation. No source code from ARTEX, Strix, Shannon, PentAGI or CAI was copied, adapted or vendored. Pi (`@earendil-works/pi-coding-agent`, MIT) is used unmodified as a runtime dependency; DRIFT's gateway extension, prompts, orchestrator, tools, data model, API, CLI and dashboard are original.
 
+
+## v5 unified capability update
+
+DRIFT v5 keeps the clean-room original TypeScript implementation and adds capabilities that close the v4 audit gaps without copying ARTEX/Strix code or prompts:
+
+| Capability | v5 status |
+|---|---|
+| Continuous planning | Persistent goals/hypotheses/intents, expected-value scores + rationale, leases/heartbeats/stale recovery/retries, dedupe + closed-hypothesis reopen discipline, optional hybrid planner model, autonomous bounded parallel specialist dispatch, planner cycle ledger |
+| Prompt/playbook system | Shared core v5 + 17 enhanced v5 role prompts; 38 structured playbooks; full-content token-budgeted retrieval with hashes/scores, unloaded lists, section trimming trace; cross-playbook bundles; load ledger; deterministic prompt evaluation rubric + A/B telemetry UI/API/CLI |
+| Validation | Mandatory validator triage with concrete validation plan before verifier; deterministic evidence provenance/ownership/freshness/non-reuse/hash/controls/class-specific gate; mandatory auto-retest with deterministic validation; curated FP intelligence from internal lifecycle outcomes only |
+| Chains/impact | Application/trust/asset/identity/flow relation graph; ranked multi-step paths up to 3 components with rationale/relations; complete-sequence fresh proof per step; multiple ranked impact hypotheses; demonstrated-only severity upgrade endpoint/tool |
+| Chat-to-Hunt | Structured intent engine, multi-intent, entities, context resolution, task plans, specialist/playbook assignment, remaining-coverage explanation, conversation/target isolation, safe policy discovery/authorization preserved |
+| Hunting | Fixed SQLi baseline/error/duplicate issues, structured NoSQL JSON, encoded XSS rejection, `mass_assignment`, `idor_scan`, `session_compare`/`tenant_compare` |
+| External tools | Real nuclei/httpx/subfinder/katana/ffuf/semgrep installed and verified through confined adapters with scope proxy, artifacts and ledger |
+| Benchmarks | 72 combined deterministic scenario cases (v4 36/18-class + v5 12 dev + 24 blind held-out/12 classes), v5 assurance, autonomous mock pipeline telemetry, real Juice Shop + real adapters, honest live/competitor status, Wilson CIs |
+| Windows/migration/UI | Real Wine Windows Node runtime validation; v3/v4→v5 migration tests; Carbon & Signal UI additions for planner cycles/leases, prompt eval/loads, chain/impact ranking and demonstrated-only upgrade |
+
+Honest comparison protocol/static matrix: [COMPARISON_V5.md](COMPARISON_V5.md). No invented ARTEX/Strix measurements.
+
 ## 1. Capability matrix
 
 Legend: **●** first-class / strong; **◐** partial or adjacent; **○** not a primary capability; **—** not applicable.

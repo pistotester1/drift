@@ -1,5 +1,5 @@
 import type { Finding, Project, Retest, Task } from '../../shared/types.js';
-import { composeSystemPrompt, type ComposedPrompt, type DynamicPromptContext } from './prompting/composer.js';
+import { composeSystemPrompt, type ComposedPrompt, type DynamicPromptContext, type PlaybookContent } from './prompting/composer.js';
 import { AGENT_PROMPT_ROLES, SPECIALIST_PROMPT_ROLE } from './prompting/roles.js';
 
 export type PromptRole = 'assessment' | 'verifier' | 'retest' | 'specialist' | 'planner' | 'validator' | 'chain_analyst' | 'impact_escalation' | 'reporter';
@@ -15,6 +15,12 @@ export interface PromptExtras {
   planSummary?: string;
   skillNames?: string[];
   skillGuidance?: string[];
+  playbookContent?: PlaybookContent[];
+  unloadedSkills?: string[];
+  falsePositiveLessons?: string[];
+  validatorPlan?: string;
+  plannerContext?: string;
+  tokenBudget?: number;
   dynamic?: DynamicPromptContext;
   promptRoleId?: string;
 }
@@ -84,8 +90,14 @@ export function buildSystemPromptWithMeta(marker: PromptRole, task: Task, extra:
     planSummary: extra.planSummary,
     skillNames,
     skillGuidance: extra.skillGuidance,
+    playbookContent: extra.playbookContent,
+    unloadedSkills: extra.unloadedSkills,
+    falsePositiveLessons: extra.falsePositiveLessons,
+    validatorPlan: extra.validatorPlan ?? extra.dynamic?.validatorPlan,
+    plannerContext: extra.plannerContext,
     findingBlock: extra.finding ? findingBlock(extra.finding) : undefined,
     dynamic,
+    tokenBudget: extra.tokenBudget ?? extra.dynamic?.modelCapabilities?.contextWindow ? Math.floor((extra.tokenBudget ?? extra.dynamic?.modelCapabilities?.contextWindow ?? 24000) * 0.75) : undefined,
   });
   return { text: composed.text, composed };
 }

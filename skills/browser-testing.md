@@ -34,6 +34,6 @@ Re-test fresh navigation/flow/payload; fixed requires execution blocked/encoding
 ## Relevant tools
 drift_browser, drift_http, drift_recon (js_analysis/crawl), drift_coverage, drift_skill.
 ## Related playbooks
-xss, csrf-cors-redirects, authentication, web-testing, verification.
+xss, csrf-cors-redirects, authentication, web-testing, verification
 ## Completion criteria
 Assigned browser flows/DOM hypotheses resolved with artifacts/evidence; session cleanly closed; gaps documented.

@@ -35,6 +35,6 @@ Retest upload/server handling and file read with fresh evidence; fixed if valida
 ## Relevant tools
 drift_http, drift_browser, drift_test (path_traversal), drift_coverage.
 ## Related playbooks
-xxe-ssrf, xss, web-testing, verification.
+xxe-ssrf, xss, web-testing, verification
 ## Completion criteria
 Upload/download surfaces tested with safe files and proof; blocked/dangerous cases documented without harm.

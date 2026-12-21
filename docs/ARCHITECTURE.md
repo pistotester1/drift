@@ -1,4 +1,4 @@
-# DRIFT v4 — Architecture
+# DRIFT v5 — Architecture
 
 ## 1. Overview
 
@@ -28,6 +28,21 @@ DRIFT is a single-node TypeScript application (Node ≥ 22.19, ESM). One HTTP se
                      HTTP · browser · recon/v2 · memory · plan · assets · skills · delegate
                      findings · verdicts · traffic capture · asset ingestion
 ```
+
+
+## v5 unified research architecture (additions)
+
+- **Schema v5 (`src/server/db.ts`)**: adds `planner_cycles` and `playbook_loads` tables; exploration lease/hypothesis columns (`direction`, `claimed_by`, `claim_token`, `claimed_at`, `last_heartbeat_at`, `lease_expires_at`, `attempts`, `max_attempts`, `result`, `close_reason`, `reopen_reason`, `parent_ids_json`); finding triage fields (`triage_decision`, `triage_plan_json`, `triage_json`); chain rank/rationale/relations; impact rank/rationale. All schema changes are additive/idempotent, tested from simulated v3 and v4 databases.
+- **Continuous planner (`src/server/services/planner.ts`, `repositories/planner.ts`)**: persistent goal → hypothesis → intent graph, dependencies, multi-signal scoring with rationale, dedupe/closed-hypothesis reopen rules, leases/heartbeats/stale recovery/retries, trigger-driven replanning, cycle ledger. `Schedule/orchestrator` runs optional planner-model reasoning (`plannerUseLlm`) then deterministic planning on autonomous tasks and dispatches bounded parallel specialists with claims/heartbeats; deterministic planner always runs for all tasks.
+- **Prompts/playbooks (`src/server/agent/prompting/{core,roles,enhancements,composer}.ts`, `catalog.ts`, `repositories/playbooks.ts`)**: 17 enhanced v5 role definitions + shared core v5; `retrievePlaybooks` loads actual content under token budget with hashes/scores/truncation and explicit omitted list; composer accounts per-section tokens and trims optional context with `sectionsTrimmed`; `playbook_loads` ledger records prompt-injected and explicit `drift_skill` loads; `PromptEvaluationService` provides deterministic rubric evaluation and A/B rubric+telemetry.
+- **Validation/evidence (`services/evidence-validation.ts`, `services/lifecycle.ts`, `services/false-positive.ts`, orchestrator mandatory validator stage)**: validator triage before verifier; deterministic provenance/hash/class-specific validation for verifier and automatic retest evidence; quality gate requires triage proceed; curated FP intelligence from internal lifecycle outcomes injected as prompt lessons.
+- **Chains/impact (`services/chains.ts`, `services/impact.ts`)**: relation graph (asset/identity/flow/trust/application), multi-step ranked proposals with rationale/relations; complete-sequence fresh proof count enforcement on verified chains; multiple ranked impact hypotheses; `applyDemonstratedUpgrade` enabled only from completed demonstrated assessments with fresh evidence and higher advisory severity, exposed via gateway and API.
+- **Chat (`services/chat-intents.ts`, `services/chat.ts`)**: structured multi-intent parser/entities/context resolution/task plans/specialist+playbook assignment, remaining-coverage explanations, multi-intent secondary actions, origin-level target isolation, preserving policy discovery/manual authorization safety.
+- **Hunting (`hunting/engine.ts`)**: baseline-aware SQLi errors, structured NoSQL JSON operators, new `mass_assignment`, `idor_scan`, `session_compare`/`tenant_compare` actions; encoded reflection rejected.
+- **Adapters (`tools/adapters/*`)**: fixed argv/proxy/scope pipeline verified with real httpx/nuclei/ffuf/katana/semgrep binaries; httpx concurrency flag corrected to `-t`, Python httpx CLI shadowing guarded, semgrep system-installed for sanitized HOME env.
+- **UI**: existing Carbon & Signal pages preserved; task Exploration shows planner cycles/leases/attempts/close reasons; task Prompts shows playbook load ledger; Prompts page shows evaluation summary/playbook trace; Chains show rank/rationale/relationship path; Impacts show rank/rationale and demonstrated-only upgrade action.
+
+Detailed delivery record: [V5_DEVLOG.md](V5_DEVLOG.md); decisions: [V5_RESEARCH_MATRIX.md](V5_RESEARCH_MATRIX.md).
 
 ### Composition root and key source paths
 

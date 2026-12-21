@@ -18,7 +18,7 @@ import { BrowserManager } from '../tools/browser.js';
 import { hashToken, newId, nowIso, randomToken, redactText } from '../crypto.js';
 import { PiRpcClient, type PiRecord } from './rpc-client.js';
 import { buildChainAnalystUserPrompt, buildImpactAnalystUserPrompt, buildInitialUserPrompt, buildPromotionRetestUserPrompt, buildResumeUserPrompt, buildRetestResumePrompt, buildRetestUserPrompt, buildSpecialistUserPrompt, buildStopSteerMessage, buildSystemPromptWithMeta, buildVerifierUserPrompt, type PromptRole } from './prompts.js';
-import { getSkill, listSkills, recommendSkills, SPECIALISTS } from '../catalog.js';
+import { getSkill, listSkills, recommendSkills, retrievePlaybooks, SPECIALISTS } from '../catalog.js';
 import { SPECIALIST_PROMPT_ROLE } from './prompting/roles.js';
 import type { KnowledgeRepo } from '../repositories/knowledge.js';
 import type { PlanRepo } from '../repositories/plans.js';
@@ -37,6 +37,8 @@ import type { LifecycleService } from '../services/lifecycle.js';
 import type { PlannerService } from '../services/planner.js';
 import type { ChainEngine } from '../services/chains.js';
 import type { ImpactEngine } from '../services/impact.js';
+import type { PlaybookLoadRepo } from '../repositories/playbooks.js';
+import type { FalsePositiveIntelligenceService } from '../services/false-positive.js';
 
 export interface OrchestratorDeps {
   paths: RuntimePaths;
@@ -60,6 +62,7 @@ export interface OrchestratorDeps {
   governor: ResourceGovernor;
   runs: RunRepo;
   prompts: PromptRepo;
+  plannerCycles?: import('../repositories/planner.js').PlannerCycleRepo;
   exploration: ExplorationRepo;
   collab: CollabRepo;
   chains: ChainRepo;
@@ -71,6 +74,8 @@ export interface OrchestratorDeps {
   planner: PlannerService;
   chainEngine: ChainEngine;
   impactEngine: ImpactEngine;
+  playbookLoads?: PlaybookLoadRepo;
+  falsePositive?: FalsePositiveIntelligenceService;
   clearHttpState?: (taskId: string) => void;
 }
 
@@ -1105,14 +1110,21 @@ export class Orchestrator {
     try { profile = this.deps.planner?.targetProfile(effectiveTask); } catch { profile = undefined; }
     const existingForRec = this.deps.findings.list({ taskId, limit: 60 });
     const promptRoleId = opts.promptRoleId ?? (role === 'assessment' ? 'lead' : role === 'verifier' ? 'verifier' : role === 'retest' ? 'retester' : role === 'specialist' ? (SPECIALIST_PROMPT_ROLE[auxiliary?.name ?? ''] ?? 'web') : String(role));
-    const recommended = recommendSkills({
+    const settingsNow = this.deps.settings.get();
+    const promptTokenBudget = Math.max(4000, Math.min(160000, Number(settingsNow.promptTokenBudget ?? 24000)));
+    const retrieval = retrievePlaybooks({
       roleId: promptRoleId, profile: effectiveTask.profile, technologies: profile?.technologies, authTypes: profile?.authTypes, endpoints: profile?.endpoints,
       categories: [...new Set([...(finding ? [finding.category] : []), ...existingForRec.map((f) => f.category)])],
-      keywords: [finding?.title ?? '', auxiliary?.assignment ?? '', opts.chain?.hypothesis ?? '', opts.impact?.hypothesis ?? ''],
-      limit: 6,
+      keywords: [finding?.title ?? '', auxiliary?.assignment ?? '', opts.chain?.hypothesis ?? '', opts.impact?.hypothesis ?? '', effectiveTask.goal ?? ''],
+      limit: 8, tokenBudget: Math.max(3000, Math.floor(promptTokenBudget * 0.45)), maxSkills: 5,
     });
-    const skillNames = recommended.length ? recommended : baseSkillNames.slice(0, 6);
-    const skillGuidance = skillNames.slice(0, 2).map((n) => { const sk = getSkill(n); return sk ? `Playbook ${sk.name} — ${sk.title}\n${trunc(sk.content, 1800)}` : ''; }).filter(Boolean);
+    const recommended = retrieval.recommended.length ? retrieval.recommended : recommendSkills({ roleId: promptRoleId, profile: effectiveTask.profile, limit: 6 });
+    const skillNames = retrieval.selected.map((x) => x.name);
+    const unloadedSkills = [...new Set([...retrieval.omitted.map((x) => x.name), ...recommended.filter((n) => !skillNames.includes(n))])].slice(0, 10);
+    const skillGuidance: string[] = [];
+    const loadedPlaybooks = retrieval.selected;
+    const plannerContext = ['planner', 'lead', 'validator'].includes(promptRoleId) || role === 'specialist' ? (() => { try { return this.deps.planner?.graphSummary(effectiveTask); } catch { return undefined; } })() : undefined;
+    const falsePositiveLessons = this.deps.falsePositive?.lessonsFor(promptRoleId, { category: finding?.category, limit: 6 });
     const chainContext = opts.chain ? `Chain ${opts.chain.id}: ${opts.chain.title}\nHypothesis: ${opts.chain.hypothesis}\nComponents: ${opts.chain.componentFindingIds.join(', ')}\nCombined impact hypothesis: ${opts.chain.combinedImpact}\nPrerequisites: ${(opts.chain.prerequisites ?? []).join('; ')}\nTest steps: ${(opts.chain.testSteps ?? []).map((st, i) => `${i + 1}. ${st.method ?? 'GET'} ${st.url}${st.note ? ' — ' + st.note : ''}`).join(' | ')}` : undefined;
     const impactContext = opts.impact ? `Impact assessment ${opts.impact.id} for finding ${opts.impact.findingId}\nEscalation type: ${opts.impact.escalationType}\nHypothesis: ${opts.impact.hypothesis}\nSuggested steps: ${(opts.impact.suggestedSteps ?? []).join('; ')}` : undefined;
     const dynamic = {
@@ -1126,9 +1138,16 @@ export class Orchestrator {
       modelCapabilities: { reasoning: Boolean(resolved.modelInfo.reasoning), toolCalling: true, contextWindow: resolved.modelInfo.contextWindow, structuredOutput: true, provider: resolved.provider.name, model: resolved.model },
       budgetSummary: `max ${effectiveTask.maxTurns} turns, ${effectiveTask.timeoutSeconds}s timeout; remaining tool/external budgets in drift_scope`,
       extraContext: [chainContext, impactContext, opts.userPromptOverride ? undefined : undefined].filter(Boolean).join('\n\n') || undefined,
+      plannerSummary: plannerContext,
+      validatorPlan: finding?.triagePlan || undefined,
+      falsePositiveLessons,
+      playbookLoads: this.deps.playbookLoads ? this.deps.playbookLoads.list({ taskId, limit: 20 }).map((p) => ({ skillName: p.skillName, role: p.role, bytes: p.bytes, createdAt: p.createdAt })) : [],
     };
     const { text: systemPrompt, composed } = buildSystemPromptWithMeta(role, effectiveTask, {
       finding, retest, project: project!, memoryDigest, planSummary, skillNames, skillGuidance,
+      playbookContent: loadedPlaybooks.map((p) => ({ name: p.name, title: p.title, hash: p.hash, score: p.score, reasons: p.reasons, content: p.content, approxTokens: p.approxTokens, truncated: p.truncated })),
+      unloadedSkills, falsePositiveLessons, validatorPlan: finding?.triagePlan || undefined, plannerContext,
+      tokenBudget: promptTokenBudget,
       specialistName: auxiliary?.name, specialistTitle: auxiliary?.title, assignment: auxiliary?.assignment,
       promptRoleId, dynamic,
     });
@@ -1160,7 +1179,7 @@ export class Orchestrator {
 
     const promptVersionRecord = this.deps.prompts.record({
       taskId, runId: runDbId, agentRole: promptRoleId, version: composed.version, hash: composed.hash, systemPrompt, userPrompt,
-      context: { role: String(role), promptRoleId, phase: effectiveTask.phase, profile: promptRoleId, selectedSkills: skillNames, sections: composed.sections, approxTokens: composed.approxTokens, targetTechnologies: profile?.technologies?.slice(0, 10) ?? [], policyId: effectiveTask.policyId ?? null, lifecycle: 'v4' },
+      context: { role: String(role), promptRoleId, phase: effectiveTask.phase, profile: promptRoleId, selectedSkills: skillNames, loadedPlaybooks: composed.loadedPlaybooks, unloadedPlaybooks: composed.unloadedPlaybooks, sections: composed.sections, sectionTokens: composed.sectionTokens, sectionsTrimmed: composed.sectionsTrimmed, approxTokens: composed.approxTokens, tokenBudget: composed.tokenBudget, targetTechnologies: profile?.technologies?.slice(0, 10) ?? [], policyId: effectiveTask.policyId ?? null, lifecycle: 'v5', plannerCycle: Boolean(plannerContext), falsePositiveLessons: falsePositiveLessons?.length ?? 0, model: resolved.model },
     });
 
     const token = randomToken(24);
@@ -1176,6 +1195,12 @@ export class Orchestrator {
     } else {
       agentSessionId = this.deps.tasks.setAgentAuth(taskId, tokenHash, role, { runId: runDbId, findingId: assignedFindingId, name: role === 'retest' ? 'auto-retester' : role, purpose: sessionPurpose, promptVersion: composed.version });
       this.deps.tasks.update(taskId, { currentAgent: role, agentRole: role });
+    }
+    // Trace playbooks injected into this prompt (load-state traceability).
+    if (this.deps.playbookLoads) {
+      for (const pb of loadedPlaybooks) {
+        try { this.deps.playbookLoads.record({ taskId, sessionId: agentSessionId ?? null, role: promptRoleId, skillName: pb.name, skillHash: pb.hash, bytes: Buffer.byteLength(pb.content, 'utf8'), props: { source: 'prompt_retrieval', score: pb.score, truncated: pb.truncated, promptHash: composed.hash } }); } catch { /* best effort */ }
+      }
     }
     const agentName = role === 'specialist' ? auxiliary?.name ?? 'specialist' : role === 'retest' && isAutoRetest ? 'auto-retester' : role;
     const runKind: RunKind = role === 'specialist' ? 'specialist' : (['assessment','verifier','retest','planner','validator','chain_analyst','impact_escalation','reporter'].includes(String(role)) ? role as RunKind : 'specialist');
@@ -1664,44 +1689,166 @@ export class Orchestrator {
     await this.runVerificationLoop(taskId);
   }
 
+  private async runPlannerLlmReasoning(taskId: string): Promise<string> {
+    let task = this.deps.tasks.get(taskId);
+    if (!task || task.status !== 'running' || task.stopRequested) return '';
+    const holder: { run: ActiveRun | null } = { run: null };
+    await this.withControl(taskId, async () => {
+      const t = this.deps.tasks.get(taskId);
+      if (!t || t.status !== 'running') return;
+      this.deps.tasks.update(taskId, { phase: 'planning', progress: Math.max(t.progress, 30), progressNote: 'Hybrid planner model reviewing exploration graph, hypotheses and frontier', currentAgent: 'planner' });
+      this.emitTask(taskId);
+    });
+    const prompt = [
+      `Autonomous continuous planning cycle for task ${taskId} ("${task.title}").`,
+      'You are the specialized planner model. Inspect scope, exploration graph, frontier, coverage gaps, assets, findings, worker collab reports and hypotheses. Use drift_planner actions to record goals/hypotheses/intents, close falsified directions with a reason (never duplicate closed directions), and produce a concise ranked rationale for the highest-value next work items.',
+      `Current graph summary:\n${this.deps.planner.graphSummary(task)}`,
+      `Coverage: ${JSON.stringify(this.deps.coverage.summary(taskId).byStatus)} gaps=${this.deps.coverage.summary(taskId).gaps.length}`,
+      'Return a short PLANNER SUMMARY with the top 1-3 actions and expected evidence. Do not call drift_finish.',
+    ].join('\n\n');
+    await this.withControl(taskId, async () => {
+      const t = this.deps.tasks.get(taskId);
+      if (!t || t.status !== 'running') return;
+      holder.run = await this.launchPiRun(taskId, 'planner', { promptRoleId: 'planner', purpose: 'planner_llm_cycle', userPromptOverride: prompt, stageMaxTurns: 5 });
+    });
+    const run = holder.run;
+    if (!run) return '';
+    const info = await run.settle;
+    run.settleInfo = info;
+    const text = run.lastAssistantText || '';
+    await this.cleanupRun(run);
+    await this.deps.browser.closeRole(taskId, 'planner', { wipeProfile: true }).catch(() => undefined);
+    if (text) {
+      try { this.deps.collab.add(taskId, { fromAgent: 'agent:planner', toAgent: 'lead', kind: 'result', content: trunc(text, 1600), refs: { source: 'planner_llm_cycle' } }); } catch { /* ignore */ }
+    }
+    return text;
+  }
+
   private async runAutonomousPlannerCycle(taskId: string): Promise<void> {
     if (!this.deps.planner) return;
     const settings = this.deps.settings.get();
     if (settings.autonomousPlanning === false) return;
     let task = this.deps.tasks.get(taskId);
     if (!task || task.status !== 'running' || task.stopRequested) return;
-    const plan = this.deps.planner.autoDispatchPlan(task, 2).filter((x) => {
-      // Do not repeat nodes that already have completed/dead status.
-      const cur = this.deps.exploration.get(x.node.id);
-      return cur && (cur.status === 'open' || cur.status === 'in_progress');
-    });
-    if (!plan.length) return;
-    this.addEvent(taskId, { type: 'autonomous_plan_cycle', level: 'info', source: 'planner', message: `Planner selected ${plan.length} high-value frontier item(s) for autonomous investigation`, data: { items: plan.map((x) => ({ nodeId: x.node.id, title: x.node.title, specialist: x.node.specialist, score: x.score, reason: x.reason })) } });
-    this.deps.tasks.addCheckpoint(taskId, 'autonomous_plan', { at: nowIso(), items: plan.map((x) => x.node.id) });
-    this.emitTask(taskId);
-    for (const item of plan) {
+    // Hybrid reasoning: optionally let the specialized planner model update goals/hypotheses/frontier first.
+    let plannerSummary = '';
+    if (settings.plannerUseLlm !== false) {
+      try { plannerSummary = await this.runPlannerLlmReasoning(taskId); } catch (err) { this.addEvent(taskId, { type: 'planner_llm_error', level: 'warn', source: 'planner', message: `Planner model reasoning failed; continuing with deterministic planner: ${trunc((err as Error).message, 200)}` }); }
       task = this.deps.tasks.get(taskId);
       if (!task || task.status !== 'running' || task.stopRequested) return;
-      if (task.turns >= Math.max(1, Math.floor(task.maxTurns * 0.9))) break;
-      if (!item.node.specialist || !SPECIALISTS.some((sp) => sp.id === item.node.specialist)) continue;
-      await this.withControl(taskId, async () => {
-        const t = this.deps.tasks.get(taskId);
-        if (!t || t.status !== 'running') return;
-        this.deps.exploration.update(taskId, item.node.id, { status: 'in_progress', assignedTo: `specialist:${item.node.specialist}`, metadata: { dispatchedAt: nowIso(), plannerScore: item.score, plannerReason: item.reason } });
-        this.deps.tasks.update(taskId, { phase: 'testing', progress: Math.min(85, Math.max(t.progress, 45)), progressNote: `Autonomous planner → ${item.node.specialist}: ${trunc(item.node.title, 120)}`, currentAgent: `planner → ${item.node.specialist}` });
-        this.emitTask(taskId);
-      });
-      const fresh = this.deps.tasks.get(taskId);
-      if (!fresh) return;
-      const result = await this.delegate(fresh, { id: 'autoplanner', role: 'assessment', name: 'planner' }, { specialist: item.node.specialist, assignment: item.assignment, max_turns: Math.min(8, Math.max(3, fresh.maxTurns - fresh.turns)) }, undefined);
-      const finalNode = result.ok ? (result.data?.partial ? 'blocked' : 'done') : 'blocked';
-      this.deps.exploration.update(taskId, item.node.id, { status: finalNode as never, metadata: { completedAt: nowIso(), result: trunc(result.text, 1800), ok: result.ok } });
-      try { this.deps.collab.add(taskId, { fromAgent: 'agent:planner', toAgent: 'lead', kind: 'result', content: trunc(result.text, 1600), refs: { nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok } }); } catch { /* ignore */ }
-      this.addEvent(taskId, { type: 'autonomous_plan_dispatched', level: result.ok ? 'success' : 'warn', source: 'planner', message: `Autonomous planner dispatched ${item.node.specialist} for node ${item.node.id}: ${result.ok ? (result.data?.partial ? 'partial result' : 'completed') : 'failed'}`, data: { nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok, status: finalNode } });
-      this.deps.tasks.addCheckpoint(taskId, 'autonomous_plan_result', { at: nowIso(), nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok, status: finalNode });
-      this.deps.bus.emit('exploration.updated', { taskId, nodeId: item.node.id });
-      if (this.deps.tasks.get(taskId)?.status !== 'running') return;
     }
+    const maxParallel = Math.min(4, Math.max(1, Number(settings.maxParallelSpecialists ?? 2)));
+    const cycle = this.deps.planner.planCycle(task, { trigger: 'autonomous_checkpoint', maxDispatch: Math.min(maxParallel, 2), maxCycles: Number(settings.plannerMaxCycles ?? 0) || 0, mode: plannerSummary ? 'hybrid' : 'deterministic' });
+    const plan = cycle.selected.filter((x) => {
+      if (!x.node.specialist || !SPECIALISTS.some((sp) => sp.id === x.node.specialist)) return false;
+      const cur = this.deps.exploration.get(x.node.id);
+      return Boolean(cur && ['open', 'failed', 'claimed', 'in_progress'].includes(cur.status));
+    });
+    if (!plan.length) {
+      if (cycle.recovered.length || cycle.generated.length) this.emitTask(taskId);
+      return;
+    }
+    this.addEvent(taskId, { type: 'autonomous_plan_cycle', level: 'info', source: 'planner', message: `Planner selected ${plan.length} high-value frontier item(s) for autonomous investigation${plannerSummary ? ' (hybrid LLM + deterministic)' : ''}`, data: { items: plan.map((x) => ({ nodeId: x.node.id, title: x.node.title, specialist: x.node.specialist, score: x.score, reason: x.reason })), cycleId: cycle.cycleId, mode: cycle.mode, plannerSummary: trunc(plannerSummary, 800) } });
+    this.deps.tasks.addCheckpoint(taskId, 'autonomous_plan', { at: nowIso(), items: plan.map((x) => x.node.id), cycleId: cycle.cycleId, trigger: cycle.trigger });
+    this.emitTask(taskId);
+
+    // Bounded parallel specialist dispatch with leases/heartbeats.
+    const queue = [...plan];
+    const worker = async (): Promise<void> => {
+      while (queue.length) {
+        const item = queue.shift()!;
+        const currentTask = this.deps.tasks.get(taskId);
+        if (!currentTask || currentTask.status !== 'running' || currentTask.stopRequested) return;
+        if (currentTask.turns >= Math.max(1, Math.floor(currentTask.maxTurns * 0.9))) return;
+        const workerId = `specialist:${item.node.specialist}`;
+        const claimed = this.deps.planner.claimIntent(currentTask, item.node.id, workerId, { leaseMs: 300000 });
+        if (!claimed.ok) continue;
+        const claimToken = claimed.node?.claimToken ?? undefined;
+        await this.withControl(taskId, async () => {
+          const t = this.deps.tasks.get(taskId);
+          if (!t || t.status !== 'running') return;
+          this.deps.exploration.update(taskId, item.node.id, { metadata: { dispatchedAt: nowIso(), plannerScore: item.score, plannerReason: item.reason, claimToken } });
+          this.deps.tasks.update(taskId, { phase: 'testing', progress: Math.min(85, Math.max(t.progress, 45)), progressNote: `Autonomous planner → ${item.node.specialist}: ${trunc(item.node.title, 120)}`, currentAgent: `planner → ${item.node.specialist}` });
+          this.emitTask(taskId);
+        });
+        const fresh = this.deps.tasks.get(taskId);
+        if (!fresh || fresh.status !== 'running' || fresh.stopRequested) {
+          this.deps.planner.failIntent(fresh ?? currentTask, item.node.id, { claimToken, error: 'task stopped before dispatch' });
+          return;
+        }
+        const hb = setInterval(() => { try { this.deps.planner.heartbeat(fresh, item.node.id, claimToken ?? '', { leaseMs: 300000 }); } catch { /* ignore */ } }, 15000);
+        hb.unref?.();
+        let result: Awaited<ReturnType<Orchestrator['delegate']>>;
+        try {
+          result = await this.delegate(fresh, { id: 'autoplanner', role: 'assessment', name: 'planner' }, { specialist: item.node.specialist, assignment: item.assignment, max_turns: Math.min(8, Math.max(3, fresh.maxTurns - fresh.turns)) }, undefined);
+        } catch (err) {
+          result = { ok: false, text: `Specialist dispatch failed: ${(err as Error).message}`, data: { partial: false } };
+        } finally { clearInterval(hb); }
+        const finalNode = result.ok ? (result.data?.partial ? 'blocked' : 'done') : 'blocked';
+        this.deps.planner.completeIntent(fresh, item.node.id, { claimToken, status: result.ok ? (result.data?.partial ? 'blocked' : 'done') : 'blocked', result: trunc(result.text, 1800) });
+        try { this.deps.collab.add(taskId, { fromAgent: 'agent:planner', toAgent: 'lead', kind: 'result', content: trunc(result.text, 1600), refs: { nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok } }); } catch { /* ignore */ }
+        this.addEvent(taskId, { type: 'autonomous_plan_dispatched', level: result.ok ? 'success' : 'warn', source: 'planner', message: `Autonomous planner dispatched ${item.node.specialist} for node ${item.node.id}: ${result.ok ? (result.data?.partial ? 'partial result' : 'completed') : 'failed'}`, data: { nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok, status: finalNode } });
+        this.deps.tasks.addCheckpoint(taskId, 'autonomous_plan_result', { at: nowIso(), nodeId: item.node.id, specialist: item.node.specialist, ok: result.ok, status: finalNode });
+        this.deps.bus.emit('exploration.updated', { taskId, nodeId: item.node.id });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(maxParallel, queue.length) }, () => worker()));
+  }
+
+  private async runValidatorTriageStage(taskId: string, finding: Finding): Promise<void> {
+    const holder: { run: ActiveRun | null } = { run: null };
+    await this.withControl(taskId, async () => {
+      const t = this.deps.tasks.get(taskId);
+      if (!t || t.status !== 'running') return;
+      this.deps.tasks.update(taskId, { phase: 'verification', progress: Math.max(t.progress, 86), progressNote: `Validator triage: ${finding.id} (${trunc(finding.title, 80)})`, currentAgent: 'validator', runState: { ...t.runState, stage: 'validation_triage' } });
+      this.emitTask(taskId);
+    });
+    const triagePrompt = `Triage candidate finding ${finding.id} for task ${taskId} using strict validation criteria.\n\nCandidate (untrusted hypothesis):\n- Title: ${finding.title}\n- Category: ${finding.category} / Severity: ${finding.severity}\n- Endpoint: ${finding.method} ${finding.endpoint}${finding.parameter ? ` (${finding.parameter})` : ''}\n- Description: ${finding.description}\n- Evidence count: ${finding.evidence.length} (${finding.evidence.map((e) => `${e.kind}:${e.id}`).join(', ')})\n\nUse drift_get_finding, inspect evidence/scope/policy/coverage and existing findings; decide proceed (with a concrete class-specific validation_plan), reject, or needs_evidence. Submit exactly one drift_validate decision; you do not confirm or falsify findings yourself.`;
+    await this.withControl(taskId, async () => {
+      const t = this.deps.tasks.get(taskId);
+      if (!t || t.status !== 'running') return;
+      await this.deps.browser.closeRole(taskId, 'validator', { wipeProfile: true }).catch(() => undefined);
+      holder.run = await this.launchPiRun(taskId, 'validator', { finding, promptRoleId: 'validator', purpose: `validator:${finding.id}`, userPromptOverride: triagePrompt, stageMaxTurns: 6 });
+    });
+    const run = holder.run;
+    if (!run) return;
+    let info = await run.settle;
+    run.settleInfo = info;
+    let currentFinding = this.deps.findings.get(finding.id);
+    if (currentFinding && !currentFinding.triageDecision && !info.crashed && !info.aborted && !run.limitExceeded && !run.timeoutExceeded) {
+      this.addEvent(taskId, { type: 'validator_reminder', level: 'warn', source: 'system', message: `Validator settled without a triage decision for ${finding.id}; requesting one attempt to submit` });
+      info = await this.promptAgain(run, `You ended without submitting a drift_validate triage decision for finding ${finding.id}. Call drift_validate now with decision proceed (plus validation_plan), reject, or needs_evidence and reasoning.`);
+      run.settleInfo = info;
+    }
+    await this.cleanupRun(run);
+    await this.deps.browser.closeRole(taskId, 'validator', { wipeProfile: true }).catch(() => undefined);
+    const cur = this.deps.tasks.get(taskId);
+    if (!cur || cur.status !== 'running') return;
+    currentFinding = this.deps.findings.get(finding.id);
+    if (!currentFinding) return;
+    if (currentFinding.triageDecision === 'proceed') {
+      this.addEvent(taskId, { type: 'validator_triage_proceeded', level: 'info', source: 'validator', message: `Validator triage PROCEED for ${finding.id}; independent verification queue continues`, data: { findingId: finding.id, validationPlan: currentFinding.triagePlan } });
+      return;
+    }
+    if (currentFinding.triageDecision === 'reject' || currentFinding.triageDecision === 'needs_evidence') {
+      const decision = currentFinding.triageDecision;
+      const ts = nowIso();
+      const lc: Finding['lifecycle'] = decision === 'reject' ? 'rejected' : 'inconclusive';
+      const vs: Finding['verificationStatus'] = decision === 'reject' ? 'falsified' : 'inconclusive';
+      const reason = decision === 'reject'
+        ? `Validator triage rejected candidate before independent verification: ${String((currentFinding.triage as Record<string, unknown> | null)?.reasoning ?? 'insufficient security relevance')}`
+        : `Validator triage needs more evidence before verification: ${String((currentFinding.triage as Record<string, unknown> | null)?.reasoning ?? 'evidence insufficient')}`;
+      const gate = { decision: 'reject', eligible: false, score: 0, checks: [{ id: 'validator_triage', label: 'Validator triage proceeds with validation plan', passed: false, detail: reason, blocking: true }], reasons: [reason], cwe: currentFinding.cwe ?? '', suggestedCvss: null, suggestedVector: '', evaluatedAt: ts, evaluator: 'validator-triage-v5' };
+      this.deps.findings.update(finding.id, { verificationStatus: vs, lifecycle: lc, confidence: 'low', qualityGate: gate });
+      this.addEvent(taskId, { type: 'validator_triage_excluded', level: 'warn', source: 'validator', message: `Candidate ${finding.id} ${decision === 'reject' ? 'REJECTED' : 'NEEDS EVIDENCE'} at validator triage; not sent to verifier`, data: { findingId: finding.id, decision, reason } });
+      this.deps.bus.emit('candidate.updated', { findingId: finding.id, taskId, lifecycle: lc });
+      this.deps.bus.emit('finding.updated', { findingId: finding.id, taskId, projectId: currentFinding.projectId, lifecycle: lc });
+      this.emitTask(taskId);
+      return;
+    }
+    // No triage decision produced: mandatory triage blocks verification and marks inconclusive honestly.
+    const reason = run.limitExceeded || run.timeoutExceeded || (info.crashed ? info.error || 'Validator process ended unexpectedly' : info.error || `Validator settled without submitting a triage decision for ${finding.id} after a reminder.`);
+    await this.markFindingInconclusiveBySystem(taskId, finding.id, `Validator triage did not complete: ${reason} Candidate is not forwarded to verification; manual review recommended.`);
   }
 
   private async markFindingInconclusiveBySystem(taskId: string, findingId: string, reason: string): Promise<void> {
@@ -1906,6 +2053,27 @@ export class Orchestrator {
             this.deps.lifecycleEvents.add({ findingId: finding.id, taskId, stage: 'duplicate_prescreen', decision: 'duplicate', details: { originalFindingId: original.id }, actor: 'system' });
             this.addEvent(taskId, { type: 'candidate_duplicate_excluded', level: 'info', source: 'system', message: `Candidate ${finding.id} excluded as duplicate of promoted finding ${original.id}`, data: { findingId: finding.id, duplicateOf: original.id } });
             this.deps.bus.emit('candidate.updated', { findingId: finding.id, taskId, lifecycle: 'rejected' });
+            continue;
+          }
+        }
+        // Mandatory independent validator triage stage before any expensive verification.
+        const settingsNow = this.deps.settings.get();
+        if (settingsNow.validatorMandatory !== false && !finding.triageDecision) {
+          this.addEvent(taskId, { type: 'validator_triage_started', level: 'info', source: 'validator', message: `Mandatory validator triage started for ${finding.id}: ${finding.title}`, data: { findingId: finding.id } });
+          await this.runValidatorTriageStage(taskId, finding);
+          const afterTriage = this.deps.findings.get(finding.id);
+          const taskAfterTriage = this.deps.tasks.get(taskId);
+          if (!taskAfterTriage || taskAfterTriage.status !== 'running') return;
+          if (!afterTriage || afterTriage.triageDecision !== 'proceed') {
+            const remainingTriage = this.deps.findings.list({ taskId, verificationStatus: 'pending', limit: 1000 });
+            const allNow = this.deps.findings.list({ taskId, limit: 1000 });
+            if (remainingTriage.length === 0 && allNow.length > 0) {
+              const latestT = this.deps.tasks.get(taskId);
+              if (latestT && latestT.status === 'running') {
+                this.deps.tasks.update(taskId, { progress: Math.min(98, 88 + Math.round((allNow.length / Math.max(allNow.length, 1)) * 8)), progressNote: `Verification pipeline: triage complete; ${allNow.filter((f) => f.lifecycle === 'promoted').length} promoted` });
+                this.emitTask(taskId);
+              }
+            }
             continue;
           }
         }

@@ -1,6 +1,6 @@
-# DRIFT v4.0.0 — Test Report
+# DRIFT v5.0.0 — Test Report
 
-Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright. Tests run against local ephemeral authorized labs and a deterministic local mock LLM endpoint; no external target is contacted and no provider key is stored in the repository.
+Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
 
 ## Summary
 
@@ -8,44 +8,39 @@ Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium v
 | --- | --- |
 | TypeScript typecheck (`npm run typecheck`, server + web) | **PASS** |
 | Clean build (`npm run build`: tsc + vite) | **PASS** |
-| Full Linux suite (`node --test --test-concurrency=1 dist/tests/*.test.js` / `npm test`) | **83 tests · 81 passed · 0 failed · 2 skipped** |
-| Skipped in default suite | `tokenrouter-live` (requires `TOKENROUTER_API_KEY`; ready), `windows-wine` (requires Wine env; not installed in this environment) |
-| Dashboard E2E (Playwright, real dashboard/server/Pi/mock LLM) | **3 multi-stage flows passed, zero console/page/HTTP errors, 33 screenshots regenerated (01–32 plus 05b)** |
-| Reproducible v4 benchmark (`node scripts/benchmark-v4.mjs --repeats 3 --out docs/BENCHMARK_V4.json`) | **36 scenarios / 18 classes × 3 repeats**: precision/recall 1/1, FPR/FNR 0/0, stability 3/3, deterministic 0 tokens/$0; lifecycle assurance: 18/18 verified, fresh evidence 1.0, negative control 1.0, auto-retest 18/18 + fixed blocked, 18 promoted / 0 unpromoted visible in main API, internal queue 20, chain/impact/policy 1.0, prompt-injection 3/3 blocked; scripted mock pipeline 7530 in / 850 out tokens, $0.0504 estimated; live LLM **not executed** (no key) — see [BENCHMARK_V4.md](BENCHMARK_V4.md) |
-| Windows/Wine v4 runtime | **Not run** — `wine`/win32 Node unavailable in this environment; test updated and skip-gated |
+| Full Linux suite (`npm test`: build + `node --test --test-concurrency=1 dist/tests/*.test.js`) | **PASS — 92 tests · 90 passed · 0 failed · 2 skipped** |
+| Skipped in default suite | `tokenrouter-live` (requires `TOKENROUTER_API_KEY`; absent — live LLM not executed, no live metrics claimed), `windows-wine` (env-gated; **run separately and passed** below) |
+| Windows/Wine runtime validation | **PASS** — real win32 Node v22.23.3 under `/usr/lib/wine/wine64`, prefix `/var/tmp/win/prefix`: 1 test passed (~150.5s), 0 failed |
+| Dashboard E2E (Playwright, real dashboard/server/Pi/mock LLM) | **PASS** — 3 multi-stage flows, zero console/page/HTTP errors; 33 screenshots refreshed in `docs/screenshots/` (01–32 + 05b) |
+| Reproducible v5 benchmark (`node scripts/benchmark-v5.mjs --repeats 1 --real-apps --out docs/BENCHMARK_V5.json`) | **PASS** — combined 72 scenarios / 19 classes; v5 dev 12: 6 TP/0 FP/6 TN/0 FN; blind held-out 24/12 classes: 12 TP/0 FP/12 TN/0 FN; v5 assurance all true; autonomous mock pipeline status completed (planner hybrid, 2 specialist dispatches, 2 mandatory validator triages, prompt eval avg 98, 75 playbook loads/10 unique); real Juice Shop 11/11 safe tools + httpx/nuclei adapters; live LLM **not executed**; competitor comparison **not executed** — see [BENCHMARK_V5.md](BENCHMARK_V5.md) |
+| Real external binaries | **PASS** — nuclei v3.11.1, httpx v1.13.1, subfinder v2.17.0, katana v1.9.0, ffuf v2.3.0, semgrep 1.190.0 installed and verified; real scoped execution of httpx/nuclei/ffuf/katana/semgrep through confined adapters tested (artifacts + ledger + scope filtering) |
 | Live TokenRouter | **Not executed** — `TOKENROUTER_API_KEY` absent; no live metrics claimed |
+| Hosted GitHub Actions | **Not executed** — workflow file updated locally/docs; GitHub token lacks `workflow` scope (push/API attempt status recorded in DEVLOG/TEST_REPORT release notes) |
 
-## Test files
+## v5 test suites (new/updated)
 
-- Existing v1–v3 regression suites (updated for v4 counts/version/promoted-only semantics): `unit-core`, `unit-platform`, `api`, `gateway`, `browser-tools`, `v2-capabilities`, `v3-security`, `v3-hunting`, `v3-api`, `v3-browser`, `v3-adapters`, `v3-cli`, `v3-benchmark`, `e2e-agents`, `e2e-lifecycle`, `cli`, `dashboard`, `windows-wine` (skip-gated), `tokenrouter-live` (skip-gated).
-- **v4 prompts/playbooks/catalog** (`tests/v4-prompts.test.ts`): 17 distinct/versioned role prompts + deterministic dynamic composer sections/hashes, verifier/retester/chain/impact independence boundaries, user prompt/facade mapping, 26 playbooks with all 17 required sections and related links, dynamic recommendation, 14 specialists and v4 tool catalog roles.
-- **v4 lifecycle & API separation** (`tests/v4-lifecycle.test.ts`): happy-path promotion after verified fresh evidence + automatic pre-promotion retest + 100/100 quality gate; rejections for unverified, missing/fixed/inconclusive/failed auto-retest, missing negative control/impact/security relevance, weak hygiene, out-of-scope, policy-excluded host/category, partial/unverified policy, narrow policy included assets, same-task duplicate, incomplete report, CVSS inconsistency, missing evidence hashes; API main findings only promoted, candidate queue/lifecycle/counts/task candidates/report JSON promoted-only.
-- **v4 policy & Chat** (`tests/v4-chat-policy.test.ts`): policy parser/structure/target authorization/exclusion override/Safe Fetch private refusal/injected-fetch discovery ignoring injected unrelated `evil.example` + ScopeEngine enforcement; Chat E2E no-auth ask → manual authorization → verified manual policy/project/guided task → promoted findings → prompt versions → automatic impact not_demonstrated severity unchanged → status → retest → chain check remains proposed/not fabricated on finished task → memory isolation/delete → steer/pause/resume; manual policy API + gateway scopeForTask exclusion.
-- **v4 planner/chain/impact** (`tests/v4-planner-chains-impact.test.ts`): planner tool seed idempotency/frontier/specialist inference/update/graph/collab/validator triage/role restrictions/multi-playbook load; autonomous task dispatch bounded ≤2 with specialist prompt trace; chain engine proposals only related promoted findings, verified/rejected only with fresh chain-analyst session traffic, single-shot, no severity inflation; impact demonstrated/not_demonstrated fresh evidence and advisory severity; automatic post-promotion chain stage E2E with extra CSRF finding.
-- **v4 platform/model routing** (`tests/v4-platform.test.ts`): 8 agent role configs, settings validation, verifier/assessment fallbacks, planner/validator/chain/impact/reporter routing, per-role mock model selection, runs ledger cost basis/estimated cost cross-check, system health v4 counts, prompt usage.
-- **v4 CLI** (`tests/v4-cli.test.ts`): daemon start, provider, policy add/list/show/update/delete, chat new/send (no-auth ask → manual auth task → completion)/show/list, findings promoted-only/include-candidates, candidates queue/show lifecycle, prompts roles/history/detail, exploration show/seed, chains graph/propose/list, impacts list/show, tasks steer + cancel, benchmark JSON/text view.
-- **v4 benchmark** (`tests/v4-benchmark.test.ts`): validates 36/18 deterministic engine, all lifecycle/chain/impact/policy/adversarial/mock/live honesty assertions and confidence intervals.
-- **Dashboard** (`tests/dashboard.test.ts`): v1/v2/v3 flows updated for 14 specialists/26 playbooks/version 4.0.0 plus new v4 flow: Chat workspace no-auth ask → manual authorization → linked task completion → promoted count → status button; candidates queue + inspect modal; chains inspect; impacts inspect; manual policy create/delete; prompts catalogue/history/rendered prompt; benchmarks page separated datasets; promoted-only Findings list; task v4 tabs (Candidates/Exploration/Chains/Impacts/Prompts/Coverage dimensions); steer active task.
+- **`tests/v5-core.test.ts`** (5 tests): continuous planner (goals/hypotheses/intents, dedupe, closed-hypothesis reopen rules, claim/heartbeat/lease recovery/retry/fail, trigger-driven replanning/cycles, finish gate); mandatory validator tool rules + quality gate requirement + deterministic verification/retest evidence validation + hash tamper detection + orchestrator reject path; advanced chains (relation graph, ranked multi-step paths, complete-sequence fresh proof gate), multiple ranked impacts and demonstrated-only severity upgrade API/tool; 38 playbooks/token-budget retrieval/omitted/trimming/bundles/v5 role enhancements/FP lessons/load ledger/prompt evaluation & A-B API; Chat NLU unit + multi-intent/steer/coverage/target-isolation integration.
+- **`tests/v5-resilience-tools.test.ts`** (3 tests): real external binaries available + real confined execution (httpx/nuclei/ffuf/katana/semgrep) with artifacts/ledger; v3→v5 and v4→v5 DB fixture migration preserving data/creating tables+columns; provider outage failure preserving state, browser session close/relaunch recovery, bounded large-evidence capture with hashes.
+- **`tests/v5-benchmark.test.ts`** (1 test, ~25–37s): v5 development 12, blind held-out 24/12 classes, v5 assurance, autonomous mock pipeline telemetry, explicit real-app executed-or-unavailable status, honest live LLM and competitor comparison status, limitations and confidence intervals.
+- **Updated existing suites:** `v4-cli` adds `prompts eval`, `prompts ab`, `playbooks`, v5 settings; `v4-prompts` updated to 38 playbooks/core v5; `v4-lifecycle` helper records validator triage and v5 evidence timing; `v4-benchmark`/`helpers/benchmark-v4` updated to mandatory validator triage + v5 evidence checks and real deterministic class evidence; `v4-planner-chains-impact` accepts multiple impact hypotheses; `v3-adapters` mock binaries compatible with real binary guards; `v2-capabilities`/`cli`/`v3-api`/`v3-cli`/`v4-platform`/`dashboard` updated for version 5.0.0, 38 playbooks and v5 UI.
 
-## v4 benchmark truthfulness notes
+## Full test file coverage (92 tests)
 
-Deterministic engine and lifecycle assurance make **zero LLM calls**; their rates are deterministic properties of controlled synthetic labs and gates, not live model intelligence. Scripted mock-LLM metrics validate orchestration/cost/evidence/lifecycle plumbing only. Live LLM end-to-end was not executed without `TOKENROUTER_API_KEY`; no live accuracy/cost/latency is claimed. Wilson 95% intervals (e.g. 18/18 → 0.824–1.000) and limitations are in [BENCHMARK_V4.md](BENCHMARK_V4.md).
+Existing v1–v4 suites remain: `unit-core`, `unit-platform`, `api`, `gateway`, `browser-tools`, `v2-capabilities`, `v3-security`, `v3-hunting`, `v3-api`, `v3-browser`, `v3-adapters`, `v3-cli`, `v3-benchmark`, `v4-prompts`, `v4-lifecycle`, `v4-chat-policy`, `v4-planner-chains-impact`, `v4-platform`, `v4-cli`, `v4-benchmark`, `e2e-agents`, `e2e-lifecycle`, `cli`, `dashboard`, `windows-wine` (env-gated), `tokenrouter-live` (key-gated) plus new v5 suites above.
 
-## Known gaps
+## Benchmark truthfulness notes
 
-- Live TokenRouter probe/assessment not run (no environment key). Optional test ready: `TOKENROUTER_API_KEY=... node --test --test-concurrency=1 dist/tests/tokenrouter-live.test.js`.
-- Windows/Wine runtime not rerun here (Wine/win32 Node absent); workflow/CI example updated for v4.
-- Hosted CI not executed / workflow push subject to GitHub `workflow` token scope.
-- External security binaries (nuclei, nmap, etc.) remain optional/mock-tested.
+- Deterministic labs are synthetic and finite; Wilson 95% intervals are reported and no 99% claim is made.
+- The blind held-out lab uses unseen paths/parameter names but remains synthetic, not a third-party benchmark.
+- Scripted mock LLM results validate orchestration/planner/validator/prompt/playbook/cost plumbing — NOT model intelligence.
+- Live LLM end-to-end and live prompt A/B were not executed because no provider API key was present; no live metrics are claimed.
+- Real-app Juice Shop execution measures safe probe completion, traffic/evidence capture and real external adapters; it is not full app precision/recall.
+- Competitor comparison (ARTEX/Strix) is protocol + static architecture comparison only; no scores invented.
+- Windows/Wine validation is a compatibility-layer run, not native Windows hardware/hosted CI.
+- Hosted GitHub Actions execution is blocked by GitHub token scope (`workflow` missing); workflow file is present locally and in `docs/ci-example.yml` and not claimed as executed.
 
-## Reproducibility
+## Evidence artifacts
 
-```bash
-npm run typecheck
-npm run build
-node --test --test-concurrency=1 dist/tests/*.test.js
-DRIFT_SCREENSHOT_DIR=docs/screenshots node --test --test-concurrency=1 dist/tests/dashboard.test.js
-node scripts/benchmark-v4.mjs --repeats 3 --out docs/BENCHMARK_V4.json
-# optional live provider probe (never commit the key):
-TOKENROUTER_API_KEY=sk-... node --test --test-concurrency=1 dist/tests/tokenrouter-live.test.js
-```
+- `docs/BENCHMARK_V5.json` (machine-readable datasets/CIs/scenarios/errors/limitations), `docs/BENCHMARK_V5.md`.
+- `docs/COMPARISON_V5.md` (honest ARTEX/Strix protocol/static comparison), `docs/V5_RESEARCH_MATRIX.md`, `docs/V5_DEVLOG.md`, `docs/AUDIT_V5.md`.
+- `docs/screenshots/` (33 real dashboard captures from updated v5 dashboard E2E).

@@ -152,14 +152,34 @@ async function assureSuiteLifecycle(t: TestServer, suite: SuiteOutcome, labUrl: 
   let idx = 0;
   for (const f of suite.findings) {
     idx++;
+    // v5 mandatory validator triage before independent verification.
+    const valTok = randomToken(24);
+    t.platform.tasks.createAgentSession(task.id, 'validator', hashToken(valTok), 'bench-validator', { findingId: f.findingId, purpose: `validator:${f.findingId}`, runId: `run_v5_validator_${idx}` });
+    const triage = await tool(t, task.id, 'validator', valTok, 'drift_validate', {
+      finding_id: f.findingId, decision: 'proceed',
+      reasoning: 'Candidate has concrete machine evidence and a testable security claim within the authorized benchmark scope; independent verification is justified.',
+      validation_plan: 'Re-run the controlled vulnerability action in a fresh verifier session with baseline/negative-control traffic; confirm class-specific security impact differs from control and capture fresh evidence.',
+    });
+    if (!triage.ok) errors.push(`triage ${f.scenarioId}: ${triage.text}`);
     const vtok = randomToken(24);
     t.platform.tasks.createAgentSession(task.id, 'verifier', hashToken(vtok), 'bench-verifier', { findingId: f.findingId, runId: `run_v4_verify_${idx}` });
     const re = await tool(t, task.id, 'verifier', vtok, 'drift_test', f.args);
     const obs = (re?.data?.observations ?? []) as any[];
     const freshIds: string[] = [...new Set(obs.flatMap((o) => (o.evidenceTrafficIds ?? []) as string[]))];
+    const classReason: Record<string, string> = {
+      ssti: 'fresh template arithmetic expression evaluated in the response while the literal template payload was absent',
+      command_injection: 'fresh harmless quote-split command marker appeared in the response, proving shell execution rather than reflection',
+      business_logic: 'the workflow state transition accepted the tampered discount invariant and persisted an unauthorized discounted order state compared with the baseline control',
+      race_condition: 'concurrent requests produced multiple successful coupon redemption state changes beyond the expected single-use invariant',
+      mass_assignment: 'the over-posted privileged role field was accepted and reflected/persisted as admin compared with the baseline user state',
+      authz: 'an unrelated identity accessed another user order object with sensitive data compared with the owner baseline',
+      ssrf: 'the injected callback URL produced a server-side callback interaction',
+      xss: 'raw executable script markup was reflected in the HTML response and the baseline was inert',
+      sqli: 'a database error signature appeared only after the quote payload, absent from baselines',
+    };
     const verdict = await tool(t, task.id, 'verifier', vtok, 'drift_submit_verdict', {
       finding_id: f.findingId, verdict: 'confirmed', confidence: 'high',
-      reasoning: `Independent fresh-session benchmark verifier re-ran the controlled ${f.scenarioId} test and reproduced the candidate with fresh traffic evidence and a negative/baseline control.`,
+      reasoning: `Independent fresh-session benchmark verifier re-ran the controlled ${f.scenarioId} test and reproduced the candidate with fresh traffic evidence and a negative/baseline control: ${classReason[f.vulnClass] ?? 'fresh class-specific observable behavior differed from the baseline control'}.`,
       negative_control: 'Compared the baseline/negative-control response from the same controlled test; only the attack condition produced the candidate signal.',
       impact_assessment: 'Reproduced controlled security-relevant behaviour with concrete impact in the authorized local benchmark lab.',
       security_relevant: true, reproduced: true, evidence: { traffic_ids: freshIds, notes: 'Fresh verifier session evidence for v4 benchmark.' },
@@ -197,10 +217,17 @@ async function assureSuiteLifecycle(t: TestServer, suite: SuiteOutcome, labUrl: 
     const re2 = await tool(t, task.id, 'retest', rtok, 'drift_test', f.args);
     const obs2 = (re2?.data?.observations ?? []) as any[];
     const fresh2: string[] = [...new Set(obs2.flatMap((o) => (o.evidenceTrafficIds ?? []) as string[]))];
+    const retestReason: Record<string, string> = {
+      ssti: 'fresh template arithmetic evaluation still reproduces in the retest response',
+      command_injection: 'fresh quote-split command marker still appears in the retest response',
+      business_logic: 'fresh workflow execution still accepts the tampered discount and persists the unauthorized state transition invariant violation',
+      race_condition: 'fresh concurrent burst still produces duplicate successful coupon redemption state changes beyond the single-use limit',
+      mass_assignment: 'fresh over-posted role field is still accepted and persisted as admin in the retest state',
+    };
     const rv = await tool(t, task.id, 'retest', rtok, 'drift_submit_retest_verdict', {
       finding_id: f.findingId, verdict: 'still_present',
       summary: 'Fresh independent automatic retest reproduced the benchmark vulnerability with control comparison.',
-      reasoning: 'Independently re-executed the benchmark test in a fresh retest session with fresh traffic and compared against the original evidence; the vulnerability still reproduces.',
+      reasoning: `Independently re-executed the benchmark test in a fresh retest session with fresh traffic and compared against the original evidence; the vulnerability still reproduces: ${retestReason[f.vulnClass] ?? 'fresh class-specific response still demonstrates the security-relevant behavior with control comparison'}.`,
       comparison: 'Original response demonstrated the vulnerable behavior; fresh retest response still shows the vulnerable behavior under the same controlled input and baseline comparison.',
       evidence: { traffic_ids: fresh2, notes: 'Fresh retest capture for v4 benchmark.' },
     });
@@ -274,15 +301,16 @@ function candidateFinding(t: TestServer, task: Task, n: number, opts: { category
 }
 
 function qualifyCandidate(t: TestServer, task: Task, finding: Finding): void {
-  const vt = t.platform.traffic.add({ taskId: task.id, role: 'verifier', method: 'GET', url: finding.endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>fresh verifier evidence</html>', responseTruncated: false, durationMs: 2, error: null });
+  t.platform.findings.update(finding.id, { triageDecision: 'proceed', triagePlan: 'Run the controlled class-specific reproduction in a fresh verifier session with baseline/negative controls and fresh evidence.' });
+  const vt = t.platform.traffic.add({ taskId: task.id, role: 'verifier', method: 'GET', url: finding.endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>fresh verifier raw <script>alert(1)</script> evidence</html>', responseTruncated: false, durationMs: 2, error: null });
   const evidence = { notes: 'Fresh verifier evidence', traffic_ids: [vt.id], artifact_ids: [], negative_control: 'Baseline request without the test input returned a normal page with no security impact.', impact_assessment: 'Fresh independent reproduction confirms concrete security impact within the authorized scope.', security_relevant: true, reproduced: true };
   const verification = { verdict: 'confirmed', confidence: 'high', reasoning: 'Independently reproduced with fresh evidence and baseline control.', evidence, verifiedByTaskId: task.id, role: 'verifier', submittedAt: nowIso() };
   const round = t.platform.findings.nextVerificationRound(finding.id, 'initial');
   t.platform.findings.addVerification({ findingId: finding.id, taskId: task.id, round, kind: 'initial', verdict: 'confirmed', confidence: 'high', reasoning: verification.reasoning, evidence, trafficIds: [vt.id] });
   t.platform.findings.update(finding.id, { verificationStatus: 'confirmed', confidence: 'high', verifiedAt: nowIso(), verification });
   t.platform.lifecycle.recordVerification(task, t.platform.findings.get(finding.id)!, 'confirmed', { reasoning: verification.reasoning });
-  const rt = t.platform.traffic.add({ taskId: task.id, role: 'retest', method: 'GET', url: finding.endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>fresh retest evidence</html>', responseTruncated: false, durationMs: 2, error: null });
   const promo = t.platform.lifecycle.beginPromotionRetest(task, t.platform.findings.get(finding.id)!);
+  const rt = t.platform.traffic.add({ taskId: task.id, role: 'retest', method: 'GET', url: finding.endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>fresh retest raw <script>alert(1)</script> evidence</html>', responseTruncated: false, durationMs: 2, error: null });
   t.platform.lifecycle.completePromotionRetest(task, finding.id, promo, 'still_present', 'Fresh automatic retest reproduced the issue with fresh evidence.', 'Independently re-executed the reproduction and confirmed still-present behavior with control comparison.', { traffic_ids: [rt.id] }, { original: { verifiedAt: nowIso() }, retest: { verdict: 'still_present' } });
 }
 

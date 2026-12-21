@@ -34,6 +34,6 @@ Re-test exact token/session/redirect invariant with fresh tokens; fixed requires
 ## Relevant tools
 drift_recon (jwt_analyze/auth_surface), drift_http (named sessions), drift_browser, drift_coverage.
 ## Related playbooks
-authentication, authz-testing, csrf-cors-redirects, verification.
+authentication, authz-testing, csrf-cors-redirects, verification
 ## Completion criteria
 Token/session invariants and OAuth flows tested with controlled evidence; false positives explained.

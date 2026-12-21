@@ -772,6 +772,61 @@ export class Database {
         CREATE INDEX IF NOT EXISTS idx_coverage_task ON test_coverage(task_id, updated_at);
       `);
     }
-    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '4') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
+    // v5 schema migration (idempotent for existing v3/v4 databases): continuous research graph,
+    // worker leases, planner cycles, playbook load ledger, validation triage and ranked chains/impact.
+    this.ensureColumn('exploration_nodes', 'direction', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('exploration_nodes', 'claimed_by', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('exploration_nodes', 'claim_token', 'TEXT');
+    this.ensureColumn('exploration_nodes', 'claimed_at', 'TEXT');
+    this.ensureColumn('exploration_nodes', 'last_heartbeat_at', 'TEXT');
+    this.ensureColumn('exploration_nodes', 'lease_expires_at', 'TEXT');
+    this.ensureColumn('exploration_nodes', 'attempts', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('exploration_nodes', 'max_attempts', 'INTEGER NOT NULL DEFAULT 2');
+    this.ensureColumn('exploration_nodes', 'result', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('exploration_nodes', 'close_reason', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('exploration_nodes', 'reopen_reason', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('exploration_nodes', 'parent_ids_json', "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn('findings', 'triage_decision', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('findings', 'triage_plan_json', 'TEXT');
+    this.ensureColumn('findings', 'triage_json', 'TEXT');
+    this.ensureColumn('chains', 'rank_score', 'REAL NOT NULL DEFAULT 0');
+    this.ensureColumn('chains', 'rationale_json', "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn('chains', 'relations_json', "TEXT NOT NULL DEFAULT '[]'");
+    this.ensureColumn('impact_assessments', 'rank_score', 'REAL NOT NULL DEFAULT 0');
+    this.ensureColumn('impact_assessments', 'rationale_json', "TEXT NOT NULL DEFAULT '[]'");
+    this.exec(`
+      CREATE TABLE IF NOT EXISTS planner_cycles (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        trigger TEXT NOT NULL DEFAULT 'manual',
+        round INTEGER NOT NULL DEFAULT 1,
+        mode TEXT NOT NULL DEFAULT 'deterministic',
+        model TEXT NOT NULL DEFAULT '',
+        prompt_version_id TEXT,
+        summary TEXT NOT NULL DEFAULT '',
+        decisions_json TEXT NOT NULL DEFAULT '[]',
+        selected_json TEXT NOT NULL DEFAULT '[]',
+        scores_json TEXT NOT NULL DEFAULT '[]',
+        tokens_in INTEGER NOT NULL DEFAULT 0,
+        tokens_out INTEGER NOT NULL DEFAULT 0,
+        cost REAL NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_planner_cycles_task ON planner_cycles(task_id, created_at);
+      CREATE TABLE IF NOT EXISTS playbook_loads (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        session_id TEXT,
+        role TEXT NOT NULL DEFAULT '',
+        skill_name TEXT NOT NULL,
+        skill_hash TEXT NOT NULL DEFAULT '',
+        bytes INTEGER NOT NULL DEFAULT 0,
+        props_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_playbook_loads_task ON playbook_loads(task_id, created_at);
+    `);
+    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '5') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
   }
 }

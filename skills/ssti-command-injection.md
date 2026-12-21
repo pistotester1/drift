@@ -35,6 +35,6 @@ Re-test equivalent context variants; fixed if syntax/metacharacters rejected/esc
 ## Relevant tools
 drift_test (ssti_scan/command_injection), drift_http, drift_recon (fingerprint), drift_coverage.
 ## Related playbooks
-injection-testing, sql-nosql-injection, verification, technology-stacks.
+injection-testing, sql-nosql-injection, verification, technology-stacks
 ## Completion criteria
 Each template/command sink tested with harm-minimized proofs; results classified with control evidence.

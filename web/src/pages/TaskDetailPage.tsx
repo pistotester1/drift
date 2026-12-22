@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { del, errorMessage, get, patch, post } from '../api';
-import type { Approval, CoverageEntry, CoverageSummary, EvidenceManifest, Finding, HttpTraffic, PlanItem, Report, ResourceStats, Retest, Task, TaskArtifact, TaskEvent, TaskRun, TaskStatus, ToolExecution } from '../../../src/shared/types';
+import type { Approval, CoverageEntry, CoverageParameter, CoverageSummary, EvidenceManifest, Finding, HttpTraffic, PlanItem, Report, ResourceStats, Retest, Task, TaskArtifact, TaskEvent, TaskRun, TaskStatus, ToolExecution } from '../../../src/shared/types';
 import { Link, navigate } from '../router';
 import { Icon } from '../components/Icon';
 import { ConfirmDialog, EmptyState, ErrorBanner, InfoBanner, KindBadge, LoadingBlock, MethodBadge, ProgressBar, RetestBadge, SeverityBadge, StatusBadge, VerificationBadge } from '../components/ui';
@@ -8,7 +8,7 @@ import { useLiveState, useToast } from '../live';
 import { bytes, clock, fmtDate, formatDuration, timeAgo, titleCase, truncate, tryPrettyJson } from '../format';
 
 interface Checkpoint { id: number; kind: string; state: Record<string, unknown>; createdAt: string }
-interface TaskDetail extends Task { checkpoints?: Checkpoint[]; artifacts?: TaskArtifact[]; trafficCount?: number; plan?: PlanItem[]; planCounts?: { total: number; pending: number; inProgress: number; done: number; skipped: number }; runs?: TaskRun[]; coverage?: CoverageSummary; coverageEntries?: CoverageEntry[]; toolExecutions?: ToolExecution[]; resource?: ResourceStats; candidates?: { total: number; byLifecycle: Record<string, number>; items: Finding[] }; chains?: any[]; impacts?: any[]; exploration?: { nodes: any[]; edges: any[] }; promptVersions?: Array<{ id: string; agentRole: string; version: string; hash: string; runId: string | null; createdAt: string }>; plannerCycles?: Array<{ id: string; round: number; trigger: string; mode: string; summary: string; selected: any[]; scores: any[]; decisions: any[]; durationMs: number; createdAt: string }>; playbookLoads?: Array<{ skillName: string; count: number; sessions: number; bytes: number; lastLoadedAt: string }> }
+interface TaskDetail extends Task { checkpoints?: Checkpoint[]; artifacts?: TaskArtifact[]; trafficCount?: number; plan?: PlanItem[]; planCounts?: { total: number; pending: number; inProgress: number; done: number; skipped: number }; runs?: TaskRun[]; coverage?: CoverageSummary; coverageEntries?: CoverageEntry[]; coverageParameters?: CoverageParameter[]; toolExecutions?: ToolExecution[]; resource?: ResourceStats; candidates?: { total: number; byLifecycle: Record<string, number>; items: Finding[] }; chains?: any[]; impacts?: any[]; exploration?: { nodes: any[]; edges: any[] }; promptVersions?: Array<{ id: string; agentRole: string; version: string; hash: string; runId: string | null; createdAt: string }>; plannerCycles?: Array<{ id: string; round: number; trigger: string; mode: string; summary: string; selected: any[]; scores: any[]; decisions: any[]; durationMs: number; createdAt: string }>; playbookLoads?: Array<{ skillName: string; count: number; sessions: number; bytes: number; lastLoadedAt: string }> }
 interface TrafficSummary { id: string; taskId: string; role: string; agentName?: string; sessionId?: string | null; runId?: string | null; toolName?: string; method: string; url: string; status: number | null; durationMs: number; error: string | null; ts: string; hasRequestBody: boolean; hasResponseBody: boolean; responseTruncated: boolean }
 
 const TERMINAL: TaskStatus[] = ['completed', 'failed', 'canceled', 'stopped'];
@@ -602,36 +602,44 @@ export function TaskDetailPage({ id }: { id: string }) {
             <div className="stack">
               <div className="card card-pad">
                 <div className="section-title"><Icon name="shield" size={14} /> Coverage ledger</div>
-                {!task.coverage || task.coverage.total === 0 ? <div className="small muted">No coverage cells recorded yet. Controlled tests (drift_test) and findings record coverage automatically; agents and operators can also record cells.</div> : (
+                {!task.coverage || (task.coverage.total === 0 && (task.coverage.parameters?.total ?? 0) === 0) ? <div className="small muted">No coverage cells recorded yet. Controlled tests (drift_test) and findings record coverage automatically; agents and operators can also record cells and ingest OpenAPI/GraphQL/parameter inventory.</div> : (
                   <>
                     <div className="row wrap mb-12" style={{ gap: 8 }}>
                       <span className="badge badge-neutral">{task.coverage.total} cells</span>
+                      <span className="badge badge-outline">closed: {task.coverage.closedCells ?? 0}</span>
+                      <span className="badge badge-outline">waived: {task.coverage.waivedCells ?? 0}</span>
+                      <span className="badge badge-outline">open obligations: {task.coverage.openCells ?? 0}</span>
+                      {(task.coverage.parameters?.total ?? 0) > 0 && <span className="badge badge-outline">params: {task.coverage.parameters?.tested ?? 0}/{task.coverage.parameters?.total ?? 0} tested</span>}
                       {Object.entries(task.coverage.byStatus).map(([st, n]) => <span key={st} className="badge badge-outline">{st}: {n}</span>)}
-                      {task.coverage.gaps.length > 0 ? <span className="badge badge-medium">{task.coverage.gaps.length} endpoint(s) with gaps</span> : <span className="badge badge-confirmed">no gaps</span>}
+                      {(task.coverage.parameterGaps?.length ?? 0) > 0 ? <span className="badge badge-medium">{task.coverage.parameterGaps!.length} parameter cell gap(s)</span> : null}
+                      {task.coverage.gaps.length > 0 ? <span className="badge badge-medium">{task.coverage.gaps.length} endpoint(s) with gaps</span> : <span className="badge badge-confirmed">no endpoint gaps</span>}
                     </div>
-                    {task.coverage.gaps.length > 0 && <div className="banner banner-warn small mb-12"><Icon name="alert" size={15} style={{ flex: '0 0 15px', marginTop: 2 }} /><div>{task.coverage.gaps.slice(0, 8).map((g) => `${g.method} ${g.endpoint} — missing ${g.missingClasses.join(', ')}`).join(' · ')}{task.coverage.gaps.length > 8 ? ` · +${task.coverage.gaps.length - 8} more` : ''}</div></div>}
+                    {Object.keys(task.coverage.byLocation ?? {}).length > 0 && <div className="row wrap mb-12" style={{ gap: 6 }}>{Object.entries(task.coverage.byLocation ?? {}).map(([loc, n]) => <span key={loc} className="badge badge-neutral">location {loc}: {n}</span>)}{Object.entries(task.coverage.byAuthState ?? {}).map(([st, n]) => <span key={st} className="badge badge-neutral">auth {st}: {n}</span>)}</div>}
+                    {(task.coverage.parameterGaps?.length ?? 0) > 0 && <div className="banner banner-warn small mb-12"><Icon name="alert" size={15} style={{ flex: '0 0 15px', marginTop: 2 }} /><div>Parameter-level gaps: {task.coverage.parameterGaps!.slice(0, 8).map((g) => `${g.method} ${g.endpoint} ${g.parameter}@${g.location || 'unspecified'} → ${g.missingClasses.join(', ')}${g.missingAuthStates.length ? ` (auth: ${g.missingAuthStates.join(', ')})` : ''}`).join(' · ')}{task.coverage.parameterGaps!.length > 8 ? ` · +${task.coverage.parameterGaps!.length - 8} more` : ''}</div></div>}
+                    {task.coverage.gaps.length > 0 && (task.coverage.parameterGaps?.length ?? 0) === 0 && <div className="banner banner-warn small mb-12"><Icon name="alert" size={15} style={{ flex: '0 0 15px', marginTop: 2 }} /><div>{task.coverage.gaps.slice(0, 8).map((g) => `${g.method} ${g.endpoint} — missing ${g.missingClasses.join(', ')}`).join(' · ')}{task.coverage.gaps.length > 8 ? ` · +${task.coverage.gaps.length - 8} more` : ''}</div></div>}
                     <div className="table-wrap">
                       <table className="table">
-                        <thead><tr><th>Endpoint</th><th>Method</th><th>Class</th><th>Identity</th><th>Auth / role</th><th>Asset / param</th><th>Methodology</th><th>Verification</th><th>Status</th><th>Result</th><th>Updated</th></tr></thead>
+                        <thead><tr><th>Endpoint</th><th>Method</th><th>Class</th><th>Identity</th><th>Auth / role</th><th>Parameter @ location</th><th>Methodology / source</th><th>Verification</th><th>Status</th><th>Result / waiver</th><th>Updated</th></tr></thead>
                         <tbody>
                           {(task.coverageEntries ?? []).map((c) => (
                             <tr key={c.id}>
                               <td><span className="mono small break">{c.endpoint}</span></td>
                               <td><MethodBadge method={c.method} /></td>
                               <td className="small">{c.vulnClass}</td>
-                              <td className="small muted">{c.identity}</td>
+                              <td className="small muted">{c.identity}{c.identityFp ? <span className="tiny mono muted"> · {c.identityFp.slice(0, 8)}</span> : null}</td>
                               <td className="small muted">{c.authState ?? 'anonymous'}{c.role ? ` / ${c.role}` : ''}</td>
-                              <td className="tiny mono muted">{c.asset || '—'}{c.parameter ? `:${c.parameter}` : ''}</td>
-                              <td className="small muted">{c.methodology || '—'}</td>
+                              <td className="tiny mono muted">{c.parameter ? `${c.parameter} @ ${c.location || 'unspecified'}` : (c.location ? `— @ ${c.location}` : '—')}</td>
+                              <td className="small muted">{c.methodology || '—'}{c.source ? <span className="tiny muted"> · {c.source}</span> : null}</td>
                               <td className="tiny muted">{c.verificationState ?? 'unverified'}</td>
                               <td><span className={`badge badge-${c.status === 'candidate' || c.status === 'verified' ? 'high' : c.status === 'negative' || c.status === 'falsified' ? 'confirmed' : 'neutral'}`}>{c.status}</span></td>
-                              <td className="small muted">{truncate(c.result, 34)}</td>
+                              <td className="small muted">{truncate(c.result, 34)}{c.waiverReason ? <div className="tiny muted">waiver: {truncate(c.waiverReason, 60)}</div> : null}</td>
                               <td className="tiny muted nowrap">{fmtDate(c.updatedAt, true)}</td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
                     </div>
+                    {(task.coverageParameters?.length ?? 0) > 0 && <><div className="section-title mt-16"><Icon name="shield" size={14} /> Parameter inventory ({task.coverageParameters!.length})</div><div className="table-wrap"><table className="table"><thead><tr><th>Endpoint</th><th>Method</th><th>Parameter</th><th>Location</th><th>Inferred classes</th><th>Source</th><th>Required</th></tr></thead><tbody>{task.coverageParameters!.slice(0, 200).map((p) => <tr key={p.id}><td className="mono small break">{p.endpoint}</td><td><MethodBadge method={p.method} /></td><td className="mono tiny">{p.parameter}</td><td className="tiny muted">{p.location || 'unspecified'}</td><td className="tiny muted">{p.inferredClasses?.join(', ') || '—'}</td><td className="tiny muted">{p.source || '—'}</td><td className="tiny muted">{p.required ? 'yes' : '—'}</td></tr>)}</tbody></table></div></>}
                   </>
                 )}
               </div>

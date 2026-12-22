@@ -495,7 +495,9 @@ export class ToolGateway {
         const steps = Array.isArray(args.steps) ? (args.steps as Array<Record<string, unknown>>) : [];
         stateChanging = stateChanging || steps.some((st) => isStateChangingHttp(String(st.method ?? 'GET')));
       }
-      if (actionName === 'xss_scan' || actionName === 'sqli_scan' || actionName === 'nosqli_scan' || actionName === 'ssti_scan' || actionName === 'command_injection' || actionName === 'path_traversal' || actionName === 'open_redirect' || actionName === 'cors' || actionName === 'host_header' || actionName === 'cache_probe' || actionName === 'hpp' || actionName === 'prototype_pollution' || actionName === 'ssrf_probe' || actionName === 'diff') {
+      if (actionName === 'smuggling_probe') stateChanging = true;
+      if (actionName === 'dom_xss_scan') stateChanging = stateChanging || method !== 'GET' || (args.body !== undefined && args.body !== null && String(args.body).length > 0);
+      if (actionName === 'xss_scan' || actionName === 'sqli_scan' || actionName === 'nosqli_scan' || actionName === 'ssti_scan' || actionName === 'command_injection' || actionName === 'path_traversal' || actionName === 'open_redirect' || actionName === 'cors' || actionName === 'host_header' || actionName === 'cache_probe' || actionName === 'hpp' || actionName === 'prototype_pollution' || actionName === 'ssrf_probe' || actionName === 'xxe_scan' || actionName === 'deserialization_probe' || actionName === 'diff') {
         stateChanging = stateChanging || method !== 'GET' || (args.body !== undefined && args.body !== null && String(args.body).length > 0);
       }
       if (!stateChanging) return { approved: true };
@@ -874,7 +876,7 @@ export class ToolGateway {
 
   private async toolRecon(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResponse> {
     const action = String(args.action ?? '').trim();
-    if (!action) return { ok: false, text: 'ERROR: action is required (dns, tls, ports, subdomains, fingerprint, robots, security_headers, cors, methods, sensitive_paths, crawl, js_analysis, openapi, graphql, jwt_analyze, content_discovery, playbook).' };
+    if (!action) return { ok: false, text: 'ERROR: action is required (dns, tls, ports, subdomains, subdomain_takeover, fingerprint, robots, security_headers, cors, methods, sensitive_paths, crawl, js_analysis, openapi, graphql, jwt_analyze, content_discovery, parameters, auth_surface, api_inventory, playbook).' };
     const appSettings = this.deps.settings.get();
     const discoveryMax = Math.max(1, Math.round(Number(appSettings.discoveryMaxRequests ?? 80) || 80));
     const freshTask = this.deps.tasks.get(task.id) ?? task;
@@ -908,6 +910,7 @@ export class ToolGateway {
       sessionId: session.id,
       runId: session.runId ?? null,
       toolName: 'drift_recon',
+      tasks: this.deps.tasks,
       onScopeViolation: (url: string, reason: string) => {
         void url; void reason;
       },
@@ -1829,7 +1832,7 @@ export class ToolGateway {
   private async toolTest(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResponse> {
     args = this.applyStoredIdentities(task, args);
     const action = String(args.action ?? '').trim();
-    if (!action) return { ok: false, text: 'ERROR: action is required (diff, xss_scan, sqli_scan, nosqli_scan, ssti_scan, command_injection, path_traversal, open_redirect, cors, host_header, cache_probe, hpp, prototype_pollution, ssrf_probe, authz_matrix, idor_scan, session_compare, tenant_compare, mass_assignment, workflow, race, jwt_trust, oauth_redirect, graphql_authz, file_upload, file_download, websocket_authz, api_methods, session_lifecycle).' };
+    if (!action) return { ok: false, text: 'ERROR: action is required (diff, xss_scan, sqli_scan, nosqli_scan, ssti_scan, command_injection, path_traversal, open_redirect, cors, host_header, cache_probe, hpp, prototype_pollution, ssrf_probe, xxe_scan, smuggling_probe, deserialization_probe, dom_xss_scan, authz_matrix, idor_scan, session_compare, tenant_compare, mass_assignment, workflow, race, jwt_trust, oauth_redirect, graphql_authz, file_upload, file_download, websocket_authz, api_methods, session_lifecycle).' };
     const scope = this.scopeFor(task);
     const violations: string[] = [];
     const ctx: HttpToolContext = {
@@ -1845,6 +1848,8 @@ export class ToolGateway {
       runId: session.runId ?? null,
       toolName: 'drift_test',
       oast: this.deps.oast,
+      browser: this.deps.browser,
+      tasks: this.deps.tasks,
       sensitiveHeaders: this.sensitiveHeadersFromArgs(args),
       onScopeViolation: (url, reason) => { violations.push(`${reason} (${redactUrl(url)})`); },
     };

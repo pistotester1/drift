@@ -10,6 +10,8 @@ import type { HttpTraffic } from '../../shared/types.js';
 import { pinnedLookup } from '../security/network.js';
 import { ResourceLimitError, type ResourceGovernor } from '../services/governor.js';
 import type { OastService } from '../services/oast.js';
+import type { BrowserManager } from './browser.js';
+import type { TaskRepo } from '../repositories/tasks.js';
 
 export interface RawHttpResponse {
   status: number;
@@ -288,6 +290,10 @@ export interface HttpToolContext {
   sensitiveHeaders?: string[];
   /** First-class OAST collaborator for blind callback probes. */
   oast?: OastService;
+  /** Browser manager for first-class DOM XSS execution probes. */
+  browser?: BrowserManager;
+  /** Task repo for trusted browser/recon proof artifacts. */
+  tasks?: TaskRepo;
 }
 
 export interface HttpToolResult {

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
 import { newId, sha256 } from '../crypto.js';
 import type { TaskRepo } from '../repositories/tasks.js';
@@ -489,6 +490,170 @@ export class BrowserManager {
 
   recentBlocked(taskId: string, role: string): Array<{ url: string; reason: string; ts: string }> {
     return this.sessions.get(this.key(taskId, role))?.blocked.slice(-50) ?? [];
+  }
+
+  /**
+   * First-class deterministic DOM XSS probe. Injects a unique per-run marker via realistic client
+   * sources (URL query, URL fragment, postMessage, localStorage, document.referrer), watches real
+   * browser execution events (dialog/console/network containing the marker) and emits a structured
+   * artifact captured by the browser automation itself. A static context match/reflection can never
+   * satisfy this proof path.
+   */
+  async domXssProbe(taskId: string, role: string, scope: ScopeEngine, params: Record<string, unknown>, hooks: BrowserHooks = {}): Promise<{
+    ok: boolean; error?: string; marker: string; sourcesTested: string[];
+    executions: Array<{ source: string; payloadKind: string; event: 'dialog' | 'console' | 'network'; detail: string; timestamp: string }>;
+    baselineEvents: number; artifactId: string | null; trafficIds: string[];
+  }> {
+    if (!this.enabled()) return { ok: false, error: 'Browser tools are disabled in settings.', marker: '', sourcesTested: [], executions: [], baselineEvents: 0, artifactId: null, trafficIds: [] };
+    if (!findBrowserExecutable()) return { ok: false, error: 'No Chromium/Chrome/Edge browser found. Install one or set DRIFT_BROWSER_PATH.', marker: '', sourcesTested: [], executions: [], baselineEvents: 0, artifactId: null, trafficIds: [] };
+    const rawUrl = String(params.url ?? '').trim();
+    if (!rawUrl) return { ok: false, error: 'url is required for dom_xss_scan', marker: '', sourcesTested: [], executions: [], baselineEvents: 0, artifactId: null, trafficIds: [] };
+    let targetUrl: URL;
+    try { targetUrl = new URL(rawUrl); } catch { return { ok: false, error: 'url must be a valid absolute URL', marker: '', sourcesTested: [], executions: [], baselineEvents: 0, artifactId: null, trafficIds: [] }; }
+    const targetCheck = await scope.checkUrl(rawUrl);
+    if (!targetCheck.allowed) return { ok: false, error: `Scope violation: ${targetCheck.reason}`, marker: '', sourcesTested: [], executions: [], baselineEvents: 0, artifactId: null, trafficIds: [] };
+    const marker = String(params.marker ?? '').trim() || `driftdomxss${crypto.randomBytes(6).toString('hex')}`;
+    const queryParam = String(params.parameter ?? params.query_param ?? params.source_param ?? 'q').trim() || 'q';
+    const sourcesRequested = Array.isArray(params.sources) ? (params.sources as unknown[]).map(String).map((s) => s.toLowerCase()) : null;
+    const defaultSources = ['query', 'fragment', 'postMessage', 'localStorage', 'referrer'];
+    const sourceAliases: Record<string, string> = { query: 'query', q: 'query', url: 'query', fragment: 'fragment', hash: 'fragment', postmessage: 'postMessage', post_message: 'postMessage', localstorage: 'localStorage', local_storage: 'localStorage', storage: 'localStorage', referrer: 'referrer', referrer_url: 'referrer' };
+    const sources = (sourcesRequested ?? defaultSources).map((s) => sourceAliases[s.replace(/[\s_-]/g, '').toLowerCase()] ?? s).filter((s) => defaultSources.includes(s));
+    const activeSources = sources.length ? [...new Set(sources)] : defaultSources;
+    const timeout = Math.min(Math.max(Number(params.timeout_ms ?? 6000) || 6000, 1000), 20000);
+    const session = await this.getSession(taskId, role, scope, hooks).catch((err) => { throw err; });
+    let page = await this.ensurePage(session);
+    const executions: Array<{ source: string; payloadKind: string; event: 'dialog' | 'console' | 'network'; detail: string; timestamp: string }> = [];
+    let currentSource = '';
+    let currentPayloadKind = '';
+    let baselineEvents = 0;
+    const seen = new Set<string>();
+    const record = (event: 'dialog' | 'console' | 'network', detail: string) => {
+      if (!String(detail).includes(marker)) return;
+      const key = `${currentSource}|${event}|${detail.slice(0, 180)}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      if (executions.length >= 30) return;
+      executions.push({ source: currentSource, payloadKind: currentPayloadKind, event, detail: String(detail).slice(0, 700), timestamp: new Date().toISOString() });
+    };
+    const onDialog = (dialog: import('playwright-core').Dialog) => {
+      const message = dialog.message();
+      if (message.includes(marker)) record('dialog', `dialog(${dialog.type()}): ${message}`);
+      void dialog.dismiss().catch(() => undefined);
+    };
+    const onConsole = (msg: import('playwright-core').ConsoleMessage) => {
+      const text = `${msg.type()}: ${msg.text()}`;
+      if (text.includes(marker)) record('console', text);
+    };
+    const onRequest = (req: import('playwright-core').Request) => {
+      const url = req.url();
+      const post = req.postData() ?? '';
+      if (!url.includes(marker) && !post.includes(marker)) return;
+      if (req.isNavigationRequest()) return;
+      record('network', `${req.method()} ${url}${post ? ` body=${post}` : ''}`);
+    };
+    page.on('dialog', onDialog);
+    page.on('console', onConsole);
+    page.on('request', onRequest);
+    let sourcesTested: string[] = [];
+    try {
+      const baseHref = targetUrl.toString();
+      // Baseline clean navigation: marker is unique and not pre-existing in the page.
+      currentSource = 'baseline'; currentPayloadKind = 'none';
+      await page.goto(baseHref, { waitUntil: 'domcontentloaded', timeout }).catch(() => undefined);
+      await page.waitForTimeout(120);
+      baselineEvents = executions.length;
+      executions.length = 0;
+      const payloads = [
+        { kind: 'html', value: `<img src=x onerror="alert('${marker}');console.log('${marker}');fetch('/__drift_dom_cb?m=${marker}')">` },
+        { kind: 'js', value: `alert('${marker}');console.log('${marker}');fetch('/__drift_dom_cb?m=${marker}')` },
+      ];
+      let markerSeen = false;
+      const runAttempt = async (source: string, payloadKind: string, action: () => Promise<void>): Promise<boolean> => {
+        if (markerSeen) return false;
+        currentSource = source; currentPayloadKind = payloadKind;
+        const before = executions.length;
+        try { await action(); } catch { /* navigation aborted/cancelled */ }
+        await page.waitForTimeout(140);
+        return executions.length > before;
+      };
+      const base = targetUrl.toString();
+      for (const source of activeSources) {
+        if (markerSeen) break;
+        let sourceExecuted = false;
+        for (const payload of payloads) {
+          if (sourceExecuted || markerSeen) break;
+          let action: () => Promise<void>;
+          if (source === 'query') {
+            const u = new URL(base); u.searchParams.set(queryParam, payload.value);
+            action = async () => { await page.goto(u.toString(), { waitUntil: 'domcontentloaded', timeout }); };
+          } else if (source === 'fragment') {
+            const u = new URL(base); u.hash = '';
+            const baseNoHash = u.toString();
+            const fragParam = String(params.fragment_param ?? '').trim();
+            const fragment = fragParam ? `${fragParam}=${encodeURIComponent(payload.value)}` : encodeURIComponent(payload.value);
+            action = async () => { await page.goto('about:blank', { timeout }).catch(() => undefined); await page.goto(`${baseNoHash}#${fragment}`, { waitUntil: 'domcontentloaded', timeout }); };
+          } else if (source === 'postMessage') {
+            action = async () => {
+              await page.goto(base, { waitUntil: 'domcontentloaded', timeout });
+              await page.evaluate((p) => {
+                window.postMessage(p, '*');
+                try { window.dispatchEvent(new MessageEvent('message', { data: p })); } catch { /* ignore */ }
+              }, payload.value).catch(() => undefined);
+            };
+          } else if (source === 'localStorage') {
+            action = async () => {
+              await page.goto(base, { waitUntil: 'domcontentloaded', timeout });
+              const requestedKey = String(params.local_storage_key ?? params.storage_key ?? '').trim();
+              const keys = await page.evaluate((providedKey) => {
+                const found = new Set<string>();
+                try { for (const k of Object.keys(localStorage)) found.add(k); } catch { /* ignore */ }
+                const html = document.documentElement?.outerHTML ?? '';
+                for (const m of html.matchAll(/localStorage\.(?:getItem|setItem)\(\s*['"]([^'"]{1,80})['"]/g)) found.add(m[1]!);
+                if (providedKey) found.add(providedKey);
+                if (!found.size) found.add('drift_dom_xss');
+                return [...found].slice(0, 8);
+              }, requestedKey || null).catch(() => ['drift_dom_xss']);
+              const effective = requestedKey ? [requestedKey] : keys;
+              await page.evaluate(({ ks, value }) => { try { for (const k of ks) localStorage.setItem(k, value); } catch { /* ignore */ } }, { ks: effective, value: payload.value }).catch(() => undefined);
+              await page.reload({ waitUntil: 'domcontentloaded', timeout }).catch(() => undefined);
+            };
+          } else {
+            const ref = `${targetUrl.origin}/drift-dom-referrer?${queryParam}=${encodeURIComponent(payload.value)}`;
+            action = async () => { await page.goto(base, { waitUntil: 'domcontentloaded', timeout, referer: ref }); };
+          }
+          const hit = await runAttempt(source, payload.kind, action);
+          if (hit) { sourceExecuted = true; markerSeen = true; sourcesTested.push(source); break; }
+        }
+        if (!sourcesTested.includes(source)) sourcesTested.push(source);
+      }
+    } finally {
+      page.off('dialog', onDialog);
+      page.off('console', onConsole);
+      page.off('request', onRequest);
+    }
+    const trafficIds: string[] = [];
+    try {
+      const recent = this.traffic?.list(taskId, { limit: 80 }) ?? [];
+      for (const tr of recent) {
+        if (tr.role !== role) continue;
+        if ((tr.agentName ?? '') !== (hooks.agentName ?? role)) continue;
+        if (!tr.url.includes(marker) && !(tr.requestBody ?? '').includes(marker)) continue;
+        if (tr.url.includes(marker)) trafficIds.push(tr.id);
+        if (trafficIds.length >= 20) break;
+      }
+    } catch { /* evidence handle best effort */ }
+    const payloadJson = {
+      schema: 'drift.browser.dom_xss_result/v1', marker, url: targetUrl.toString(), executionCount: executions.length,
+      executions, baseline: { markerEvents: baselineEvents }, sourcesTested, capturedBy: 'BrowserManager.domXssProbe', capturedAt: new Date().toISOString(),
+      limitations: 'Marker execution is captured only inside this headless Chromium session (dialog/console/network events). Network callbacks are same-origin page requests; no external callback receiver is claimed.',
+    };
+    const text = JSON.stringify(payloadJson);
+    const artifact = this.tasks.addArtifact(taskId, {
+      kind: 'dom_xss_execution', role, agentName: hooks.agentName ?? role, sessionId: hooks.sessionId ?? null, runId: hooks.runId ?? null,
+      title: `DOM XSS execution capture — ${executions.length} event(s) (${sourcesTested.join(', ') || 'none'})`.slice(0, 200),
+      contentType: 'application/json', contentText: text, sha256: sha256(text), size: Buffer.byteLength(text),
+    });
+    return { ok: true, marker, sourcesTested, executions, baselineEvents, artifactId: artifact.id, trafficIds };
   }
 
   /** Close one role's browser session. Verifier profiles are deleted for independence; other roles keep their profile on disk. */

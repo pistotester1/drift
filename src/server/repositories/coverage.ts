@@ -78,11 +78,11 @@ export function coverageClassFamily(raw: string): string {
   const c = String(raw ?? '').trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
   if (!c) return '';
   if (['idor', 'bola', 'bfla', 'authz', 'access_control', 'authorization', 'privilege_escalation', 'tenant_isolation', 'tenant', 'graphql_authz'].includes(c)) return 'authz';
-  if (['sqli', 'sql', 'nosqli', 'nosql', 'ssti', 'command_injection', 'xxe', 'path_traversal', 'lfi', 'hpp', 'prototype_pollution', 'injection', 'api'].includes(c)) return 'injection';
+  if (['sqli', 'sql', 'nosqli', 'nosql', 'ssti', 'command_injection', 'xxe', 'xxe_scan', 'request_smuggling', 'smuggling_probe', 'insecure_deserialization', 'deserialization_probe', 'path_traversal', 'lfi', 'hpp', 'prototype_pollution', 'injection', 'api'].includes(c)) return 'injection';
   if (['business_logic', 'logic', 'race', 'race_condition', 'race_conditions', 'mass_assignment', 'workflow'].includes(c)) return 'business_logic';
   if (['auth', 'authn', 'authentication', 'session', 'jwt', 'oauth', 'login', 'password'].includes(c)) return 'authn';
   if (['ssrf', 'ssrf_probe'].includes(c)) return 'ssrf';
-  if (['xss', 'xss_scan'].includes(c)) return 'xss';
+  if (['xss', 'xss_scan', 'dom_xss', 'dom_xss_scan'].includes(c)) return 'xss';
   if (['cache_poisoning', 'cache_deception', 'host_header'].includes(c)) return 'cache';
   if (['file_upload', 'file_download', 'path_traversal', 'lfi', 'xxe'].includes(c)) return 'file';
   return c;

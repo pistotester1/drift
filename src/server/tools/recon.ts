@@ -5,6 +5,9 @@ import { URL } from 'node:url';
 import { executeHttpTool, type HttpToolContext, type HttpToolParams, type HttpToolResult } from './http.js';
 import { analyzeJsSource, analyzeSourceMap, extractSecretsFromText, parseHtmlDocument, type DiscoveredForm, type JsEndpoint, type ParsedHtml } from './recon-intel.js';
 import { classifyIpAddress } from '../security/network.js';
+import { sha256 } from '../crypto.js';
+import { matchTakeoverCname, matchTakeoverResponse, SUBDOMAIN_TAKEOVER_FINGERPRINTS } from './subdomain-fingerprints.js';
+export { matchTakeoverCname, matchTakeoverResponse, SUBDOMAIN_TAKEOVER_FINGERPRINTS } from './subdomain-fingerprints.js';
 
 export interface ReconContext extends HttpToolContext {}
 
@@ -970,6 +973,105 @@ async function reconActionV2(action: string, args: Record<string, unknown>, ctx:
   }
 }
 
+export interface SubdomainTakeoverCheckResult {
+  host: string;
+  cname: string | null;
+  provider: string | null;
+  candidate: boolean;
+  status: 'verified' | 'no_cname' | 'no_provider_match' | 'no_signature_match' | 'fetch_failed';
+  reason: string;
+  proof?: Record<string, unknown>;
+  trafficIds?: string[];
+  artifactId?: string;
+}
+
+/**
+ * Non-destructive subdomain takeover check. Requires BOTH:
+ *  1) a live CNAME target matching a static provider fingerprint, and
+ *  2) a fresh scoped HTTP response containing that provider's specific unclaimed/not-found signature.
+ * CNAME existence alone, cached responses and generic 404s never produce a candidate.
+ */
+export async function checkSubdomainTakeover(
+  input: { host: string; cname?: string | string[]; url?: string; scheme?: string },
+  opts: {
+    ctx?: ReconContext;
+    resolveCname?: (host: string) => Promise<string[]>;
+    fetch?: (url: string) => Promise<{ status: number; body: string; headers?: Record<string, string>; trafficIds?: string[] }>;
+  } = {},
+): Promise<SubdomainTakeoverCheckResult> {
+  const host = normalizeHost(input.host);
+  if (!host) return { host: '', cname: null, provider: null, candidate: false, status: 'no_cname', reason: 'host is required' };
+  let cnames: string[] = [];
+  if (typeof input.cname === 'string' && input.cname.trim()) cnames = [input.cname.trim()];
+  else if (Array.isArray(input.cname)) cnames = input.cname.map((c) => String(c).trim()).filter(Boolean);
+  if (!cnames.length) {
+    try {
+      if (opts.resolveCname) cnames = await opts.resolveCname(host);
+      else cnames = await dns.resolveCname(host);
+    } catch (err) {
+      return { host, cname: null, provider: null, candidate: false, status: 'no_cname', reason: `CNAME lookup failed (${(err as NodeJS.ErrnoException).code || (err as Error).message}); CNAME existence is required` };
+    }
+  }
+  const cname = cnames.map((c) => String(c).toLowerCase().replace(/\.+$/, '')).find(Boolean) ?? null;
+  if (!cname) return { host, cname: null, provider: null, candidate: false, status: 'no_cname', reason: 'no CNAME record found; takeover requires a live CNAME to a third-party service' };
+  const fp = matchTakeoverCname(cname);
+  if (!fp) return { host, cname, provider: null, candidate: false, status: 'no_provider_match', reason: `CNAME ${cname} does not match a maintained third-party takeover fingerprint` };
+  const url = input.url || `${input.scheme ?? 'https'}://${host}/`;
+  const headers = { 'cache-control': 'no-cache, no-store', pragma: 'no-cache', accept: '*/*' };
+  let status = 0; let body = ''; let trafficIds: string[] = [];
+  try {
+    if (opts.fetch) {
+      const r = await opts.fetch(url);
+      status = Number(r.status) || 0; body = String(r.body ?? ''); trafficIds = r.trafficIds ?? [];
+    } else {
+      let ctx = opts.ctx;
+      if (!ctx) {
+        // Direct callers without a context still fetches non-destructively but cannot enforce DRIFT scope; reconAction always supplies ctx.
+        const r = await fetch(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(8000) });
+        status = r.status; body = await r.text();
+      } else {
+        const check = await ctx.scope.checkUrl(url);
+        if (!check.allowed) throw new ScopeViolation(check.reason);
+        const res = await executeHttpTool({ method: 'GET', url, headers, follow_redirects: false, timeout_ms: 8000 }, ctx);
+        if (!res.ok && !res.status) {
+          return { host, cname, provider: fp.provider, candidate: false, status: 'fetch_failed', reason: `fresh HTTP check failed: ${res.error ?? 'no response'}`, trafficIds: res.traffic_ids ?? (res.traffic_id ? [res.traffic_id] : []) };
+        }
+        status = Number(res.status ?? 0); body = String(res.body ?? '');
+        trafficIds = res.traffic_ids?.length ? res.traffic_ids : res.traffic_id ? [res.traffic_id] : [];
+      }
+    }
+  } catch (err) {
+    if (err instanceof ScopeViolation) throw err;
+    return { host, cname, provider: fp.provider, candidate: false, status: 'fetch_failed', reason: `fresh HTTP check failed: ${(err as Error).message}` };
+  }
+  if (!body) body = '';
+  const match = matchTakeoverResponse(fp, body);
+  const checkedAt = new Date().toISOString();
+  const generic404 = (status === 404 || status === 403) && /not found|404|forbidden|does not exist/i.test(body) && !match;
+  if (!match) {
+    return {
+      host, cname, provider: fp.provider, candidate: false, status: 'no_signature_match',
+      reason: `CNAME points to ${fp.label} (${fp.provider}) but fresh HTTP ${status} response did not contain a provider-specific unclaimed/not-found signature${generic404 ? ' (generic 404 rejected)' : ''}`,
+      trafficIds,
+      proof: {
+        schema: 'drift.subdomain_takeover_proof/v1', host, cname, provider: fp.provider, providerLabel: fp.label,
+        candidate: false, cnameMatched: true, matchedSignature: '', reference: fp.reference,
+        freshResponse: { url, status, bodyPreview: body.slice(0, 1200), bodySha256: sha256(body), matchedSignature: '', trafficId: trafficIds[0] ?? null, checkedAt },
+      },
+    };
+  }
+  const proof: Record<string, unknown> = {
+    schema: 'drift.subdomain_takeover_proof/v1', host, cname, provider: fp.provider, providerLabel: fp.label,
+    candidate: true, cnameMatched: true, matchedSignature: match.matchedSignature, reference: fp.reference,
+    freshResponse: { url, status, bodyPreview: body.slice(0, 1200), bodySha256: sha256(body), matchedSignature: match.matchedSignature, trafficId: trafficIds[0] ?? null, checkedAt },
+  };
+  return {
+    host, cname, provider: fp.provider, candidate: true, status: 'verified',
+    reason: `CNAME ${cname} still points to ${fp.label} and fresh HTTP ${status} response contains provider-specific unclaimed signature "${match.matchedSignature}"`,
+    proof, trafficIds,
+  };
+}
+
 export async function reconAction(action: string, args: Record<string, unknown>, ctx: ReconContext): Promise<Record<string, unknown>> {
   const v2 = await reconActionV2(action, args, ctx);
   if (v2) return v2;
@@ -1010,8 +1112,7 @@ export async function reconAction(action: string, args: Record<string, unknown>,
         const wild = await dns.lookup(`__drift_wildcard_${Math.random().toString(36).slice(2, 10)}.${root}`, { all: true });
         for (const w of wild) wildcardIps.add(w.address);
       } catch { /* no wildcard */ }
-      const danglingPatterns = ['github.io', 'herokuapp.com', 's3.amazonaws.com', 'azurewebsites.net', 'cloudfront.net', 'netlify.app', 'vercel.app', 'pages.dev', 'fly.dev', 'trafficmanager.net', 'appspot.com'];
-      const found: Array<{ host: string; ips: string[]; cname?: string[]; wildcard?: boolean; takeoverCandidate?: { service: string; reason: string } }> = [];
+      const found: Array<{ host: string; ips: string[]; cname?: string[]; wildcard?: boolean; cnameServiceLead?: { provider: string; label: string; reference: string }; verifiedTakeover?: Record<string, unknown> }> = [];
       let idx = 0;
       async function worker() {
         while (idx < candidates.length) {
@@ -1022,13 +1123,19 @@ export async function reconAction(action: string, args: Record<string, unknown>,
           try {
             const ips = await dns.lookup(fqdn, { all: true });
             if (ips.length) {
-              const item: { host: string; ips: string[]; cname?: string[]; wildcard?: boolean; takeoverCandidate?: { service: string; reason: string } } = { host: fqdn, ips: ips.map((i) => i.address) };
+              const item: { host: string; ips: string[]; cname?: string[]; wildcard?: boolean; cnameServiceLead?: { provider: string; label: string; reference: string }; verifiedTakeover?: Record<string, unknown> } = { host: fqdn, ips: ips.map((i) => i.address) };
               if (wildcardIps.size && item.ips.every((ip) => wildcardIps.has(ip))) item.wildcard = true;
               try { item.cname = await dns.resolveCname(fqdn); } catch { /* not CNAME */ }
               const cname = item.cname?.[0]?.toLowerCase();
               if (cname) {
-                const svc = danglingPatterns.find((d) => cname === d || cname.endsWith(`.${d}`));
-                if (svc) item.takeoverCandidate = { service: svc, reason: `CNAME points to external service ${cname}; verify whether the target resource is unclaimed (potential subdomain takeover).` };
+                const fp = matchTakeoverCname(cname);
+                if (fp) {
+                  item.cnameServiceLead = { provider: fp.provider, label: fp.label, reference: fp.reference };
+                  try {
+                    const checkResult = await checkSubdomainTakeover({ host: fqdn, cname }, { ctx });
+                    if (checkResult.candidate) item.verifiedTakeover = { ...(checkResult.proof ?? {}), trafficIds: checkResult.trafficIds, artifactId: (() => { if (!ctx.tasks) return undefined; try { const text = JSON.stringify(checkResult.proof); const art = ctx.tasks.addArtifact(ctx.taskId, { kind: 'subdomain_takeover_proof', role: ctx.role, agentName: ctx.agentName ?? ctx.role, sessionId: ctx.sessionId ?? null, runId: ctx.runId ?? null, title: `Subdomain takeover proof — ${fqdn} -> ${fp.provider}`.slice(0, 200), contentType: 'application/json', contentText: text, sha256: sha256(text), size: Buffer.byteLength(text) }); return art.id; } catch { return undefined; } })() };
+                  } catch { /* scope/fetch lead only; never promote CNAME existence alone */ }
+                }
               }
               found.push(item);
             }
@@ -1039,7 +1146,12 @@ export async function reconAction(action: string, args: Record<string, unknown>,
       }
       await Promise.all(Array.from({ length: 10 }, () => worker()));
       found.sort((a, b) => a.host.localeCompare(b.host));
-      return { domain: root, wordlistSize: candidates.length, wildcardIps: [...wildcardIps], found, takeoverCandidates: found.filter((f) => f.takeoverCandidate), note: 'DNS-only enumeration; only subdomains covered by scope are queried. Wildcard IPs filtered/marked; CNAMEs flagged as takeover candidates only as leads.' };
+      return {
+        domain: root, wordlistSize: candidates.length, wildcardIps: [...wildcardIps], found,
+        takeoverCandidates: found.filter((f) => f.verifiedTakeover).map((f) => ({ host: f.host, ...(f.verifiedTakeover ?? {}) })),
+        cnameLeads: found.filter((f) => f.cnameServiceLead && !f.verifiedTakeover).map((f) => ({ host: f.host, cname: f.cname, ...(f.cnameServiceLead ?? {}) })),
+        note: 'DNS enumeration within scope. CNAMEs matching a static provider fingerprint are listed as unverified cnameLeads; only entries with BOTH a provider CNAME and a fresh provider-specific unclaimed HTTP response appear in takeoverCandidates (never CNAME existence alone or generic 404).',
+      };
     }
     case 'fingerprint': {
       if (!rawUrl) throw new Error('url is required');
@@ -1167,8 +1279,47 @@ export async function reconAction(action: string, args: Record<string, unknown>,
       }
       return { origin: u.origin, baseUrl: baseDir, baseline: { path: baselinePath, status: baseline.status ?? null }, results, exposed: results.filter((r) => r.classification === 'exposed').map((r) => r.path), note: 'GET-only checks with dynamic soft-404 baseline. "exposed" means a non-baseline 200 response; validate actual sensitivity against captured evidence.' };
     }
+    case 'subdomain_takeover': {
+      const rawItems = Array.isArray(args.subdomains) ? args.subdomains as unknown[] : Array.isArray(args.hosts) ? args.hosts as unknown[] : [];
+      if (!rawItems.length) throw new Error('subdomains array is required for subdomain_takeover (each item: host or {host, cname?, url?}); discovery should run during reconnaissance first');
+      const items = rawItems.slice(0, 50).map((raw) => typeof raw === 'string' ? { host: raw } : (raw && typeof raw === 'object' ? raw as Record<string, unknown> : null)).filter(Boolean) as Array<Record<string, unknown>>;
+      const results: SubdomainTakeoverCheckResult[] = [];
+      for (const item of items) {
+        const host = normalizeHost(String(item.host ?? item.fqdn ?? item.subdomain ?? ''));
+        if (!host) continue;
+        const targetUrl = item.url ? String(item.url) : `${String(args.scheme ?? 'https')}://${host}/`;
+        // Scope check before fresh HTTP fetch (checkSubdomainTakeover with ctx enforces again).
+        const pre = await ctx.scope.checkUrl(targetUrl);
+        if (!pre.allowed) throw new ScopeViolation(pre.reason);
+        const cname = item.cname ?? item.cnames;
+        const result = await checkSubdomainTakeover({ host, cname: Array.isArray(cname) ? cname.map(String) : typeof cname === 'string' ? cname : undefined, url: targetUrl }, { ctx });
+        if (result.candidate && result.proof && ctx.tasks) {
+          try {
+            const text = JSON.stringify(result.proof);
+            const artifact = ctx.tasks.addArtifact(ctx.taskId, {
+              kind: 'subdomain_takeover_proof', role: ctx.role, agentName: ctx.agentName ?? ctx.role,
+              sessionId: ctx.sessionId ?? null, runId: ctx.runId ?? null,
+              title: `Subdomain takeover proof — ${host} -> ${String(result.provider ?? 'provider')}`.slice(0, 200),
+              contentType: 'application/json', contentText: text, sha256: sha256(text), size: Buffer.byteLength(text),
+            });
+            result.artifactId = artifact.id;
+            result.proof = { ...result.proof, artifactId: artifact.id };
+          } catch { /* artifact best effort; proof result still returned */ }
+        }
+        results.push(result);
+      }
+      const candidates = results.filter((r) => r.candidate);
+      return {
+        action: 'subdomain_takeover',
+        checked: results.length,
+        candidates,
+        results,
+        cnameLeads: results.filter((r) => r.status === 'no_signature_match').map((r) => ({ host: r.host, cname: r.cname, provider: r.provider, reason: r.reason })),
+        note: 'Non-destructive checks only. Proof requires BOTH a live CNAME matching a static provider fingerprint AND a fresh scoped HTTP response containing the provider-specific unclaimed/not-found signature. CNAME existence alone and generic 404s are never takeover proof; DRIFT never registers or claims third-party resources.',
+      };
+    }
     default:
-      throw new Error(`Unknown recon action "${action}". Supported: dns, tls, ports, subdomains, fingerprint, robots, security_headers, cors, methods, sensitive_paths, playbook.`);
+      throw new Error(`Unknown recon action "${action}". Supported: dns, tls, ports, subdomains, subdomain_takeover, fingerprint, robots, security_headers, cors, methods, sensitive_paths, crawl, js_analysis, openapi, graphql, jwt_analyze, content_discovery, parameters, auth_surface, api_inventory, playbook.`);
   }
 }
 

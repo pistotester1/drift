@@ -390,6 +390,63 @@ for (const [roleId, enh] of Object.entries(ROLE_ENHANCEMENTS_V5)) {
   if (enh.defaultSkills?.length) role.defaultSkills = uniq(enh.defaultSkills);
 }
 
+// 0.7.1 dedicated specialist playbook sections: when to use the five new deterministic actions and
+// the exact proof/safety boundaries. Merged into role prompts below in the same tone/structure as
+// the ssrf_probe/XXE playbooks.
+export const ROLE_PLAYBOOK_SECTIONS_0_7_1: Record<string, { methodology: string[]; workflow: string[]; knowledge?: string[] }> = {
+  injection: {
+    methodology: [
+      'XXE (action=xxe_scan): use on XML/SOAP/SVG/DOCX/XLSX or XML API body consumers. The action generates a well-formed baseline XML request, external-entity attacks on both HTTP and DNS OAST channels, and classic in-band file-read entities (/etc/passwd, win.ini) using the existing LFI signature set. Confirmation requires an in-band local-file signature absent from baseline/control OR a ledger-verified HTTP/DNS OAST receipt satisfying the 0.7.0 proof contract; parser/DOCTYPE errors are indicators only and are never proof.',
+      'Deserialization (action=deserialization_probe): detection-first. Inspect existing traffic/parameters for Java rO0, PHP O:/a: or .NET AAEAAAD/// indicators before active testing; if no indicator exists, the action refuses to blind-fire. Only benign timing or OAST sentinel probes are allowed — never reverse shells, file-write gadgets, destructive gadget chains or uncontrolled execution payloads. Proof requires >=3 repeated timing samples separated from controls OR a ledger-verified OAST receipt; a stack trace mentioning a deserialization library is never proof.',
+      'HTTP request smuggling (action=smuggling_probe): only on targets explicitly authorized for protocol-level testing and with operator approval. The action uses controlled raw-socket CL.TE/TE.CL probes over bounded fresh pinned connections with a unique canary and a well-formed control. Proof is an unsolicited second response containing the canary with a clean control OR a repeatable >=3-repeat timing differential; a single anomalous response is rejected. Do not send uncontrolled desync traffic at shared infrastructure.',
+    ],
+    workflow: [
+      'Prefer xxe_scan over hand-built XML entities; mint the signed OAST receipt (HTTP or DNS) when blind OAST proof is used.',
+      'Use deserialization_probe only after serialized-object indicators are present; keep payloads benign and document timing/OAST evidence.',
+      'Run smuggling_probe only when the engagement explicitly authorizes protocol-level desync testing; stop if proxies/load balancers make results ambiguous.',
+    ],
+    knowledge: [
+      'XXE proof contracts (in-band file signatures vs HTTP/DNS OAST separately), serialized object magic formats and benign timing/OAST detection, CL.TE/TE.CL desynchronization semantics, proxy/load-balancer variability and conservative probing.',
+    ],
+  },
+  web: {
+    methodology: [
+      'DOM XSS (action=dom_xss_scan): use first-class scope-enforced Chromium automation instead of inferring DOM XSS from source/sink text. The action injects a unique per-run marker via query/fragment/postMessage/localStorage/referrer, captures real dialog/console/network execution events and emits a browser execution artifact; only that execution (with clean baseline) is proof.',
+      'XXE (action=xxe_scan) for XML forms/uploads/APIs; HTTP request smuggling (action=smuggling_probe) only for explicitly authorized protocol-level targets with approval and conservative bounded probes.',
+    ],
+    workflow: ['Use dom_xss_scan for SPA/client-side sinks and attach the browser-captured execution artifact + traffic; never claim DOM XSS from static code review alone.'],
+  },
+  browser: {
+    methodology: [
+      'DOM XSS (action=dom_xss_scan): run deterministic browser probing with a unique per-run marker across URL query/fragment, postMessage, localStorage and referrer sources; the browser hooks capture actual alert/console/network marker execution. Reflection or static sink matches without captured execution are rejected.',
+    ],
+    workflow: ['Use dom_xss_scan for repeatable DOM XSS proof; verify in a fresh browser context/session for independent verification and attach the execution artifact.'],
+    knowledge: ['DOM XSS sources/sinks, browser execution detection via Playwright dialog/console/network hooks, marker uniqueness and baseline cleanliness.'],
+  },
+  recon: {
+    methodology: [
+      'Subdomain takeover (drift_recon action=subdomain_takeover): dispatch during reconnaissance for discovered subdomains, resolving CNAME targets against the maintained static provider fingerprint table (GitHub Pages, Heroku, AWS S3, Azure, Fastly, Shopify and other well-known services; table is repository data and never fetched at runtime). Proof requires BOTH a live CNAME pointing at the provider AND a fresh scoped HTTP response containing that provider-specific unclaimed/not-found signature. CNAME existence alone and generic 404s are never takeover proof; only non-destructive GET checks are performed (never register/claim/modify third-party resources).',
+    ],
+    workflow: ['When subdomains discover CNAME service leads, use subdomain_takeover (or the subdomains verification output) to perform fresh provider-signature verification and capture the proof artifact/traffic; report only verified candidates.'],
+    knowledge: ['Static can-i-take-over-xyz provider fingerprint signatures, CNAME delegation semantics, fresh-response requirement (no cached/generic 404 takeover claims), non-destructive scope-enforced verification.'],
+  },
+  api: {
+    methodology: [
+      'Deserialization (action=deserialization_probe): detection-first on serialized API/cookie/body formats (Java rO0, PHP O:/a:, .NET AAEAAAD///); benign timing/OAST sentinel probes only. Smuggling (action=smuggling_probe) only when explicitly authorized/approved.',
+    ],
+    workflow: ['Run deserialization_probe only after an indicator exists and require timing/OAST proof, never stack traces alone.'],
+  },
+};
+
+for (const [roleId, section] of Object.entries(ROLE_PLAYBOOK_SECTIONS_0_7_1)) {
+  const role = AGENT_PROMPT_ROLES[roleId];
+  if (!role) continue;
+  const uniq = (arr: string[]) => [...new Set(arr.filter(Boolean))];
+  role.methodology = uniq([...role.methodology, ...section.methodology]);
+  role.workflow = uniq([...role.workflow, ...section.workflow]);
+  if (section.knowledge?.length) role.knowledge = uniq([...role.knowledge, ...section.knowledge]);
+}
+
 // Additional aliases used by specialist presets: map specialist id -> prompt role id.
 export const SPECIALIST_PROMPT_ROLE: Record<string, string> = {
   recon: 'recon', web: 'web', api: 'api', auth: 'auth', authz: 'authz', 'business-logic': 'business_logic', injection: 'injection', browser: 'browser', validator: 'validator', planner: 'planner', review: 'reviewer', reviewer: 'reviewer', reporter: 'reporter',

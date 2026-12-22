@@ -114,8 +114,11 @@ function validateFreshEvidenceSet(input: {
     const inspected = inspectArtifact(row);
     inspectedArtifacts.push(inspected);
     if (!inspected.hashOk) problems.push(`artifact ${id} content integrity failed: ${inspected.detail}`);
-    if (row.kind !== 'screenshot') artifactTexts.push(inspected.text);
     const isFreshArtifact = row.role === role && Boolean(sessionId) && (row.session_id ?? null) === sessionId && (!runId || (row.run_id ?? null) === runId) && String(row.created_at ?? '') >= finding.createdAt && String(row.created_at ?? '') >= minimumTimestamp && !avoidIds.has(id) && inspected.hashOk;
+    // Only fresh role/session-owned artifacts may contribute class-specific proof content.
+    // Stale/replayed artifacts still go through hash/OAST verification and provenance checks,
+    // but their content must never satisfy the vulnerability analyzer.
+    if (isFreshArtifact && row.kind !== 'screenshot') artifactTexts.push(inspected.text);
     if (looksLikeOastReceiptArtifact(row, inspected.text)) {
       const isDns = looksLikeOastDnsReceiptArtifact(row, inspected.text);
       if (!input.oast) {

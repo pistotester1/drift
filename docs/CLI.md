@@ -113,7 +113,7 @@ drift tasks tool <id> <tool> [--args '<json>'] # operator tool: drift_scope/http
 drift tasks test <id> --action <action> [--target-url URL] [--parameter NAME] [--method M] [--args '<json>']
 ```
 
-`tasks test` runs a controlled engine action (`xss_scan`, `sqli_scan`, `nosqli_scan`, `ssti_scan`, `command_injection`, `path_traversal`, `open_redirect`, `cors`, `host_header`, `cache_probe`, `hpp`, `prototype_pollution`, `ssrf_probe`, `authz_matrix`, `session_compare`, `session_lifecycle`/`auth_session`, `workflow`, `race`, `mass_assignment`, `diff`, `jwt_trust`/`jwt_scan`, `oauth_redirect`/`oauth_uri`, `graphql_authz`/`graphql_batch`, `file_upload`, `file_download`, `websocket_authz`/`websocket`, `api_methods`/`method_matrix`) and records observations/coverage/provenance. Race probes require `readback_url`; cache probes require cacheability/sequential replay evidence; SQLi boolean probes use repeated paired controls and reject reflection echo. `--target-url` is used instead of `--url` because `--url` is the global server URL option. Operator execution is audited and excludes agent-lifecycle/finding/verdict spoofing tools.
+`tasks test` runs a controlled engine action (`xss_scan`, `sqli_scan`, `nosqli_scan`, `ssti_scan`, `command_injection`, `path_traversal`, `open_redirect`, `cors`, `host_header`, `cache_probe`, `hpp`, `prototype_pollution`, `ssrf_probe`, `oast_probe`, `xxe_scan`, `smuggling_probe`, `deserialization_probe`, `dom_xss_scan`, `authz_matrix`, `session_compare`, `session_lifecycle`/`auth_session`, `workflow`, `race`, `mass_assignment`, `diff`, `jwt_trust`/`jwt_scan`, `oauth_redirect`/`oauth_uri`, `graphql_authz`/`graphql_batch`, `file_upload`, `file_download`, `websocket_authz`/`websocket`, `api_methods`/`method_matrix`) and records observations/coverage/provenance. Race probes require `readback_url`; cache probes require cacheability/sequential replay evidence; SQLi boolean probes use repeated paired controls and reject reflection echo. `--target-url` is used instead of `--url` because `--url` is the global server URL option. Operator execution is audited and excludes agent-lifecycle/finding/verdict spoofing tools.
 
 - Targets accept URLs, domains (`*.example.com` enables subdomains), `domain example.com subdomains [ports 80,443]`, IPs and CIDRs. Without targets, project scope entries are inherited; otherwise creation fails.
 - Without TTY flags, `tasks create` prompts interactively and requires explicit authorization confirmation. Scripts must pass `--authorized --authorization-note "..."`.
@@ -385,3 +385,27 @@ drift settings set --planner-provider <id|default> --planner-model <model|defaul
 - `drift chains propose <task> [--json]` — incremental capability-grounded chain analysis; output includes cached/incremental/full mode and pair evaluation stats.
 - `drift impacts propose <task> [--json]` — incremental capability-aware impact proposal; output includes mode and finding evaluation stats.
 - `drift tasks tool <task> drift_chain --args '{"action":"capabilities"}'` / `drift_impact` `analyze|capabilities` expose profiles/stats to agents and operators.
+
+
+## Deterministic vulnerability classes (0.7.1)
+
+No new top-level CLI command is required for 0.7.1; the classes are invoked through `drift tasks tool <task> drift_test --args '<json>'` and `drift recon <task> subdomain_takeover --args '<json>'` (or `drift tasks tool <task> drift_recon ...`), matching the agent tools.
+
+```bash
+# XXE: baseline + HTTP/DNS OAST external entities + classic in-band file entities
+drift tasks tool <task> drift_test --args '{"action":"xxe_scan","url":"https://target.example/api/xml","method":"POST","wait_ms":1200}'
+
+# Request smuggling: bounded raw CL.TE/TE.CL + controls (approval-gated; explicitly authorized targets only)
+drift tasks tool <task> drift_test --args '{"action":"smuggling_probe","url":"http://target.example/","method":"POST","repeats":3,"timeout_ms":1200}'
+
+# Deserialization: detection-first; no indicator => zero requests; indicator => benign timing/OAST sentinels only
+drift tasks tool <task> drift_test --args '{"action":"deserialization_probe","url":"https://target.example/api/deser","body":"O:8:\"stdClass\":1:{s:1:\"x\";s:4:\"test\";}","wait_ms":1200}'
+
+# DOM XSS: scope-enforced Chromium; unique marker captured via dialog/console/network hooks
+drift tasks tool <task> drift_test --args '{"action":"dom_xss_scan","url":"https://target.example/app","parameter":"q","sources":["query","fragment","postMessage","localStorage","referrer"]}'
+
+# Subdomain takeover: static provider fingerprint table + fresh provider-specific unclaimed response required
+drift recon <task> subdomain_takeover --args '{"subdomains":[{"host":"app.example.com","cname":"org.github.io","url":"https://app.example.com/"}]}'
+```
+
+The CLI prints the same observation JSON (`status`, `candidate`/`negative`/`inconclusive`, proof metadata, `evidenceTrafficIds`, artifact IDs) as the REST/agent tool response; OAST receipt minting uses the existing `drift oast receipt` / `receipt-dns` commands. See `docs/XXE_0_7_1.md`, `docs/HTTP_SMUGGLING_0_7_1.md`, `docs/DESERIALIZATION_0_7_1.md`, `docs/DOM_XSS_0_7_1.md`, `docs/SUBDOMAIN_TAKEOVER_0_7_1.md`.

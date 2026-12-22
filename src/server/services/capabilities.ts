@@ -109,6 +109,7 @@ const ADD: Record<string, CapabilityId[]> = {
   session: ['auth_boundary_weakness', 'credential_or_secret'],
   jwt: ['auth_boundary_weakness', 'credential_or_secret', 'auth_flow_weakness'],
   xss: ['client_script_execution', 'victim_browser_context'],
+  dom_xss: ['client_script_execution', 'victim_browser_context'],
   csrf: ['cross_site_request', 'victim_browser_context', 'state_change_trigger'],
   idor: ['object_boundary_access', 'sensitive_data_access'],
   bola: ['object_boundary_access', 'sensitive_data_access'],

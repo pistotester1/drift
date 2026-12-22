@@ -151,6 +151,10 @@ export interface IntentInput {
 function inferSpecialist(vulnClass: string, endpoint: string): string {
   const ep = endpoint.toLowerCase();
   const vc = vulnClass.toLowerCase();
+  if (/dom_xss|dom_xss_scan/.test(vc)) return 'browser';
+  if (/subdomain_takeover|takeover/.test(vc)) return 'recon';
+  if (/request_smuggling|smuggling_probe/.test(vc)) return 'web';
+  if (/insecure_deserialization|deserialization_probe/.test(vc)) return 'injection';
   if (/authn|auth$|session|jwt|oauth|login|password|mfa|reset/.test(vc) || /login|logout|signin|signup|register|reset|forgot|mfa|otp|oauth|token|session/.test(ep)) return 'auth';
   if (/authz|idor|bola|bfla|tenant|mass_assignment/.test(vc) || /\/api\/.*\/(?:users?|orders?|accounts?|profiles?|projects?|orgs?|tenants?|docs?|items?)\b|\/users?\/\d|\/orders?\/\d/.test(ep)) return 'authz';
   if (/business_logic|race|workflow|checkout|payment|order|cart|coupon|redeem|refund|invite|subscription|transfer|approval/.test(vc) || /checkout|payment|order|cart|coupon|redeem|refund|invite|subscription|transfer|approval|workflow/.test(ep)) return 'business-logic';
@@ -198,7 +202,10 @@ function classFamily(raw: string): string {
   if (['business_logic', 'logic', 'race', 'race_condition', 'race_conditions'].includes(c)) return 'business_logic';
   if (['auth', 'authn', 'authentication', 'session', 'jwt', 'oauth'].includes(c)) return 'authn';
   if (['ssrf', 'ssrf_probe'].includes(c)) return 'ssrf';
-  if (['xss', 'xss_scan'].includes(c)) return 'xss';
+  if (['xss', 'xss_scan', 'dom_xss', 'dom_xss_scan'].includes(c)) return 'xss';
+  if (['xxe', 'xxe_scan'].includes(c)) return 'injection';
+  if (['request_smuggling', 'smuggling_probe', 'insecure_deserialization', 'deserialization_probe'].includes(c)) return 'injection';
+  if (['subdomain_takeover', 'takeover'].includes(c)) return 'recon';
   return c;
 }
 
@@ -878,7 +885,7 @@ export class PlannerService {
     // Expected impact: context-aware (surface value, class risk, nearby verified findings, known identities/tenants).
     let expectedImpact = 50;
     if (HIGH_VALUE_RE.test(node.target.toLowerCase())) expectedImpact += 18;
-    if (/xss|sql|ssrf|command|ssti|authz|idor|bola|tenant|auth|jwt|oauth|business_logic|race|mass_assignment|file_upload|path_traversal/i.test(node.vulnClass)) expectedImpact += 12;
+    if (/xss|dom_xss|sql|ssrf|command|ssti|xxe|smuggl|deserial|authz|idor|bola|tenant|auth|jwt|oauth|business_logic|race|mass_assignment|file_upload|path_traversal|takeover/i.test(node.vulnClass)) expectedImpact += 12;
     if (confirmedNearby) expectedImpact += Math.min(10, confirmedNearby * 3);
     if (node.kind === 'chain_hypothesis') expectedImpact += 15;
     if (node.kind === 'operator_focus') expectedImpact += 8;

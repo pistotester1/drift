@@ -174,7 +174,7 @@ export async function tasksToolRun(client: ApiClient, taskId: string, tool: stri
 
 export async function tasksTestRun(client: ApiClient, taskId: string, opts: CliOptions & { action?: string; args?: string; url?: string; parameter?: string; method?: string }): Promise<void> {
   const action = opts.action || '';
-  if (!action) throw new Error('--action is required (e.g. xss_scan, sqli_scan, authz_matrix, diff, ssrf_probe, cors ...)');
+  if (!action) throw new Error('--action is required (e.g. xss_scan, sqli_scan, xxe_scan, smuggling_probe, deserialization_probe, dom_xss_scan, authz_matrix, diff, ssrf_probe, cors ...)');
   let extra: Record<string, unknown> = {};
   if (opts.args) {
     try { extra = JSON.parse(opts.args) as Record<string, unknown>; } catch { throw new Error('--args must be valid JSON'); }

@@ -7,6 +7,8 @@ import crypto from 'node:crypto';
 import type { HttpTraffic } from '../../shared/types.js';
 import type { VerifiedOastDnsReceipt, VerifiedOastReceipt } from './oast.js';
 import type { ArtifactRow } from '../repositories/tasks.js';
+import { matchTakeoverCname, matchTakeoverResponse } from '../tools/subdomain-fingerprints.js';
+import { parseRawHttpResponses } from '../tools/adapters/raw-http-adapter.js';
 
 export interface ArtifactInspection {
   id: string;
@@ -771,7 +773,7 @@ function analyzeSqliNoSqli(category: string, traffic: HttpTraffic[]): { passed: 
       const baseMax = Math.max(0, ...control.map((c) => Number(c.durationMs ?? 0)));
       for (const tr of timeReqs) {
         const ms = Number(tr.durationMs ?? 0);
-        if (ms >= Math.max(1000, baseMax + 800) && tr.durationMs !== undefined) return { passed: true, detail: `time-based SQLi signal: attack request duration ${ms}ms versus control maximum ${baseMax}ms` };
+        if (tr.durationMs !== undefined && significantTimingDelay(ms, baseMax, { minAbsoluteMs: 1000, minDeltaMs: 800, minRatio: 1 })) return { passed: true, detail: `time-based SQLi signal: attack request duration ${ms}ms versus control maximum ${baseMax}ms` };
       }
     }
   }
@@ -1792,6 +1794,303 @@ function analyzeInfoDisclosure(traffic: HttpTraffic[]): { passed: boolean; detai
  * Analyze class-specific fresh evidence without trusting reasoning text.
  * Returns passed=true only when observable request/response/artifact bytes demonstrate the claimed class behavior.
  */
+// ---------------------------------------------------------------------------
+// Shared timing-analysis helpers and independent proof contracts for 0.7.1 classes
+// ---------------------------------------------------------------------------
+
+export interface TimingDifferentialResult {
+  separated: boolean;
+  attackMedian: number;
+  controlMedian: number;
+  attackSamples: number;
+  controlSamples: number;
+  deltaMs: number;
+  reason: string;
+}
+
+function sortedMedian(values: number[]): number {
+  const v = values.filter((n) => Number.isFinite(n) && n >= 0).sort((a, b) => a - b);
+  if (!v.length) return 0;
+  const mid = Math.floor(v.length / 2);
+  return v.length % 2 ? v[mid]! : (v[mid - 1]! + v[mid]!) / 2;
+}
+
+/** Extracted from the time-based SQLi signal: single measured delay vs control maximum. */
+export function significantTimingDelay(attackMs: number, controlMaxMs: number, opts: { minAbsoluteMs?: number; minDeltaMs?: number; minRatio?: number } = {}): boolean {
+  if (!Number.isFinite(attackMs) || attackMs <= 0) return false;
+  const minAbs = opts.minAbsoluteMs ?? 0;
+  const minDelta = opts.minDeltaMs ?? 0;
+  const minRatio = opts.minRatio ?? 1;
+  if (attackMs < minAbs) return false;
+  if (attackMs < controlMaxMs + minDelta) return false;
+  if (minRatio > 1 && controlMaxMs > 0 && attackMs < controlMaxMs * minRatio) return false;
+  return true;
+}
+
+/** Median-based repeatable timing proof: requires at least minRepeats fresh samples per arm and clear separation. */
+export function timingDifferentialSeparated(attacks: number[], controls: number[], opts: { minRepeats?: number; minDeltaMs?: number; minRatio?: number; minAttackMedianMs?: number } = {}): TimingDifferentialResult {
+  const minRepeats = opts.minRepeats ?? 3;
+  const minDeltaMs = opts.minDeltaMs ?? 200;
+  const minRatio = opts.minRatio ?? 1.5;
+  const minAttackMedianMs = opts.minAttackMedianMs ?? 0;
+  const a = attacks.filter((n) => Number.isFinite(n) && n >= 0);
+  const c = controls.filter((n) => Number.isFinite(n) && n >= 0);
+  const attackMedian = sortedMedian(a);
+  const controlMedian = sortedMedian(c);
+  const deltaMs = attackMedian - controlMedian;
+  if (a.length < minRepeats || c.length < minRepeats) {
+    return { separated: false, attackMedian, controlMedian, attackSamples: a.length, controlSamples: c.length, deltaMs, reason: `requires at least ${minRepeats} attack and ${minRepeats} control timing samples (got ${a.length}/${c.length})` };
+  }
+  if (attackMedian < minAttackMedianMs) return { separated: false, attackMedian, controlMedian, attackSamples: a.length, controlSamples: c.length, deltaMs, reason: `attack median ${attackMedian}ms below minimum ${minAttackMedianMs}ms` };
+  if (deltaMs < minDeltaMs) return { separated: false, attackMedian, controlMedian, attackSamples: a.length, controlSamples: c.length, deltaMs, reason: `timing delta ${Math.round(deltaMs)}ms below required ${minDeltaMs}ms separation` };
+  const ratioOk = controlMedian > 0 ? attackMedian >= controlMedian * minRatio : attackMedian >= minDeltaMs;
+  if (!ratioOk) return { separated: false, attackMedian, controlMedian, attackSamples: a.length, controlSamples: c.length, deltaMs, reason: `timing ratio ${controlMedian > 0 ? (attackMedian / controlMedian).toFixed(2) : 'n/a'} below required ${minRatio}x separation` };
+  return { separated: true, attackMedian, controlMedian, attackSamples: a.length, controlSamples: c.length, deltaMs, reason: `median attack ${Math.round(attackMedian)}ms vs control ${Math.round(controlMedian)}ms over ${a.length}/${c.length} samples` };
+}
+
+export interface SerializedIndicator { format: 'java' | 'php' | 'dotnet'; kind: string; sample: string; }
+
+/** Detection-first serialized-object fingerprints (safe, read-only inspection of existing request text). */
+export function detectSerializedFormats(text: string): SerializedIndicator[] {
+  const raw = String(text ?? '');
+  if (!raw) return [];
+  const out: SerializedIndicator[] = [];
+  const seen = new Set<string>();
+  const add = (format: SerializedIndicator['format'], kind: string, sample: string) => {
+    if (seen.has(format)) return;
+    seen.add(format);
+    out.push({ format, kind, sample: sample.slice(0, 160) });
+  };
+  const java = raw.match(/(?:^|[^A-Za-z0-9+/=])rO0[A-Za-z0-9+/=%]{2,}/);
+  if (java) add('java', 'java-serialized-base64 (rO0 / 0xaced0005)', java[0]);
+  const phpObj = raw.match(/\bO:\d+:"[A-Za-z_\\][A-Za-z0-9_\\]*":\d+:\{/);
+  const phpArr = raw.match(/(?:^|[^A-Za-z0-9_])a:\d+:\{/);
+  if (phpObj) add('php', 'php-serialized-object', phpObj[0]);
+  else if (phpArr) add('php', 'php-serialized-array', phpArr[0]);
+  const dotnet = raw.match(/AAEAAAD\/\/\/[A-Za-z0-9+/=]*/);
+  if (dotnet) add('dotnet', '.NET ViewState/BinaryFormatter base64 magic', dotnet[0]);
+  return out;
+}
+
+interface DedicatedAnalyzerInput {
+  traffic: HttpTraffic[];
+  artifactTexts?: string[];
+  oastReceipts?: VerifiedOastReceipt[];
+  oastDnsReceipts?: VerifiedOastDnsReceipt[];
+}
+
+function normalizeDedicatedInput(
+  first: HttpTraffic[] | DedicatedAnalyzerInput,
+  artifactTexts: string[] = [],
+  oastReceipts: VerifiedOastReceipt[] = [],
+  oastDnsReceipts: VerifiedOastDnsReceipt[] = [],
+): Required<DedicatedAnalyzerInput> {
+  if (Array.isArray(first)) return { traffic: first, artifactTexts, oastReceipts, oastDnsReceipts };
+  return { traffic: first.traffic ?? [], artifactTexts: first.artifactTexts ?? [], oastReceipts: first.oastReceipts ?? [], oastDnsReceipts: first.oastDnsReceipts ?? [] };
+}
+
+function statusLineSegments(raw: string): Array<{ index: number; status: number; line: string }> {
+  const text = String(raw ?? '');
+  const out: Array<{ index: number; status: number; line: string }> = [];
+  const re = /(?:^|\r?\n)(HTTP\/1\.[01]\s+(\d{3})[^\r\n]*)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const prefix = m[0].startsWith('\r\n') ? 2 : m[0].startsWith('\n') ? 1 : 0;
+    out.push({ index: m.index + prefix, status: Number(m[2]), line: m[1]! });
+  }
+  return out;
+}
+
+/** Dedicated XXE proof contract: in-band known-file signature OR ledger-verified HTTP/DNS OAST proof (with XML entity declaration). Parser errors/DOCTYPE mentions alone never pass. */
+export function analyzeXxe(first: HttpTraffic[] | DedicatedAnalyzerInput, artifactTextsArg: string[] = [], oastReceiptsArg: VerifiedOastReceipt[] = [], oastDnsReceiptsArg: VerifiedOastDnsReceipt[] = []): { passed: boolean; detail: string } {
+  const { traffic, oastReceipts, oastDnsReceipts } = normalizeDedicatedInput(first, artifactTextsArg, oastReceiptsArg, oastDnsReceiptsArg);
+  if (traffic.length < 2) return { passed: false, detail: 'XXE verification requires paired baseline and attack traffic' };
+  const sorted = traffic.slice().sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+  const entityXml = (t: HttpTraffic): boolean => /<!DOCTYPE\b/i.test(reqText(t)) && /<!ENTITY\b/i.test(reqText(t)) && /(?:SYSTEM|PUBLIC)\s+["']/i.test(reqText(t));
+  const attacks = sorted.filter(entityXml);
+  const controls = sorted.filter((t) => !entityXml(t));
+  if (!attacks.length) return { passed: false, detail: 'no fresh request contains an XML external entity declaration (<!DOCTYPE + <!ENTITY SYSTEM/PUBLIC>)' };
+  if (!controls.length) return { passed: false, detail: 'XXE proof requires a fresh baseline/control request without entity expansion' };
+  const controlBodies = controls.map(bodyOf).join('\n');
+  const failures: string[] = [];
+  for (const a of attacks) {
+    const body = bodyOf(a);
+    const sig = body.match(/root:x:0:0:root:[^\n]{0,120}|daemon:x:1:1:[^\n]{0,120}|\[fonts\]|\[extensions\]/i)?.[0];
+    if (sig && !controlBodies.includes(sig) && !reqText(a).includes(sig)) {
+      return { passed: true, detail: `XXE in-band file-read proof: fresh attack response contains known local-file signature (${sig.slice(0, 60)}) absent from baseline/control and not reflected in request` };
+    }
+  }
+  failures.push('no in-band sensitive file signature absent from controls');
+  const entityTokenAttack = (needle: string): boolean => Boolean(needle) && attacks.some((a) => decodedRequestText(a).includes(needle));
+  if (oastReceipts.length) {
+    for (const r of oastReceipts) {
+      if (r.vulnClass && r.vulnClass !== 'xxe') continue;
+      if (!entityTokenAttack(r.token)) continue;
+      const oast = analyzeOastBlind('xxe', sorted, [r]);
+      if (oast.passed) return { passed: true, detail: `XXE OAST HTTP proof: ${oast.detail}` };
+    }
+    failures.push('verified OAST HTTP receipt does not satisfy the fresh XML-entity/token/control proof contract');
+  }
+  if (oastDnsReceipts.length) {
+    for (const r of oastDnsReceipts) {
+      if (r.vulnClass && r.vulnClass !== 'xxe') continue;
+      if (!entityTokenAttack(r.token) && !entityTokenAttack(r.fqdn)) continue;
+      const oast = analyzeOastDnsBlind('xxe', sorted, [r]);
+      if (oast.passed) return { passed: true, detail: `XXE OAST DNS proof: ${oast.detail}` };
+    }
+    failures.push('verified OAST DNS receipt does not satisfy the fresh XML-entity/FQDN/control proof contract');
+  }
+  const parserOnly = attacks.some((a) => /DOCTYPE|ENTITY|XML parser|SAXParse|ParseError|entity expansion/i.test(bodyOf(a)));
+  return { passed: false, detail: `XXE not proven: ${failures.join('; ')}${parserOnly ? '; parser error or DOCTYPE mention is an indicator only and is explicitly rejected as proof' : ''}` };
+}
+
+/** Dedicated request-smuggling proof contract: unsolicited second canary response with control OR repeatable >=3-sample timing differential. */
+export function analyzeSmuggling(first: HttpTraffic[] | DedicatedAnalyzerInput, artifactTextsArg: string[] = []): { passed: boolean; detail: string } {
+  const { traffic } = normalizeDedicatedInput(first, artifactTextsArg);
+  if (traffic.length < 2) return { passed: false, detail: 'smuggling proof requires attack probe traffic plus a fresh well-formed control' };
+  const headerText = (t: HttpTraffic): string => `${Object.entries(t.requestHeaders ?? {}).map(([k, v]) => `${k}: ${v}`).join('\r\n')}\r\n${t.requestBody ?? ''}\r\n${t.url ?? ''}`;
+  const conflict = (t: HttpTraffic): boolean => /(?:^|\r?\n)content-length\s*:\s*\d+/i.test(headerText(t)) && /(?:^|\r?\n)transfer-encoding\s*:\s*chunked/i.test(headerText(t));
+  const phaseOf = (t: HttpTraffic): string => String(t.requestHeaders?.['x-drift-smuggling-phase'] ?? t.requestHeaders?.['X-Drift-Smuggling-Phase'] ?? '').toLowerCase();
+  const attacks = traffic.filter((t) => conflict(t) && phaseOf(t) !== 'control');
+  const controls = traffic.filter((t) => !conflict(t) && phaseOf(t) !== 'attack');
+  if (!attacks.length) return { passed: false, detail: 'no fresh smuggling probe request contains conflicting Content-Length + Transfer-Encoding: chunked headers' };
+  if (!controls.length) return { passed: false, detail: 'smuggling proof requires at least one fresh well-formed control request' };
+  const canaryOf = (t: HttpTraffic): string => {
+    const meta = String(t.requestHeaders?.['x-drift-smuggling-canary'] ?? t.requestHeaders?.['X-Drift-Smuggling-Canary'] ?? '').trim();
+    if (meta) return meta;
+    const raw = `${t.requestBody ?? ''}\n${Object.values(t.requestHeaders ?? {}).join('\n')}`;
+    const m = raw.match(/drift[-_]?(?:smuggle|smuggling|canary)[-_]?[a-z0-9]+/i) ?? raw.match(/canary[-_]?[a-z0-9]{6,}/i);
+    return m?.[0] ?? '';
+  };
+  for (const attack of attacks) {
+    const canary = canaryOf(attack);
+    if (!canary) continue;
+    const rawReq = `${attack.requestBody ?? ''}\n${Object.values(attack.requestHeaders ?? {}).join('\n')}`;
+    if (!rawReq.includes(canary)) continue;
+    const resp = String(attack.responseBody ?? '');
+    const parsedResponses = parseRawHttpResponses(resp);
+    if (parsedResponses.length < 2) continue;
+    const firstSeg = parsedResponses[0]?.raw ?? '';
+    const secondSeg = parsedResponses[1]?.raw ?? '';
+    if (!secondSeg.includes(canary) || firstSeg.includes(canary)) continue;
+    if (controls.some((c) => String(c.responseBody ?? '').includes(canary))) continue;
+    if (!controls.some((c) => parseRawHttpResponses(String(c.responseBody ?? '')).length <= 1)) continue;
+    return { passed: true, detail: `request-smuggling response-desync proof: one conflicting CL+TE request produced ${parsedResponses.length} responses on the same connection; the unsolicited second response (HTTP ${parsedResponses[1]!.status}) contains unique canary ${canary.slice(0, 48)} while the well-formed control response(s) do not` };
+  }
+  const attackDurations = attacks.map((t) => Number(t.durationMs ?? NaN));
+  const controlDurations = controls.map((t) => Number(t.durationMs ?? NaN));
+  const timing = timingDifferentialSeparated(attackDurations, controlDurations, { minRepeats: 3, minDeltaMs: 200, minRatio: 1.5 });
+  if (timing.separated) {
+    return { passed: true, detail: `request-smuggling repeatable timing differential: ${timing.reason} using fresh connections with CL+TE conflict probes versus well-formed controls; single anomalies are not accepted` };
+  }
+  const oneAnomaly = attackDurations.some((a) => controlDurations.length && a >= Math.max(...controlDurations.filter(Number.isFinite), 0) + 200);
+  return { passed: false, detail: `smuggling not proven: no unsolicited second canary response with a clean control; timing ${timing.reason}${oneAnomaly ? ' (isolated single slow anomaly rejected)' : ''}` };
+}
+
+/** Dedicated deserialization proof contract: detection-first serialized indicator + repeatable timing OR LEDGER-VERIFIED OAST receipt. Stack-trace text is never proof. */
+export function analyzeDeserialization(first: HttpTraffic[] | DedicatedAnalyzerInput, artifactTextsArg: string[] = [], oastReceiptsArg: VerifiedOastReceipt[] = [], oastDnsReceiptsArg: VerifiedOastDnsReceipt[] = []): { passed: boolean; detail: string } {
+  const { traffic, artifactTexts, oastReceipts, oastDnsReceipts } = normalizeDedicatedInput(first, artifactTextsArg, oastReceiptsArg, oastDnsReceiptsArg);
+  if (traffic.length < 2) return { passed: false, detail: 'deserialization proof requires fresh attack/probe traffic plus controls' };
+  const sorted = traffic.slice().sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+  const serializedRows = sorted.filter((t) => detectSerializedFormats(reqText(t)).length > 0 || detectSerializedFormats(bodyOf(t)).length > 0);
+  if (!serializedRows.length) return { passed: false, detail: 'no fresh request contains a serialized-object indicator (Java rO0, PHP O:/a:, .NET AAEAAAD///); blind testing was not justified' };
+  const timingMarked = serializedRows.filter((t) => {
+    const phase = String(t.requestHeaders?.['x-drift-deserialization-phase'] ?? '').toLowerCase();
+    return phase === 'timing' || /drift[-_]?(?:deser|deserialization)[-_]?(?:timing|time)[-_]?[a-z0-9]+|drift[-_]?time[-_]?probe[-_]?[a-z0-9]+/i.test(reqText(t));
+  });
+  const timingAttacks = timingMarked.length ? timingMarked : serializedRows.filter((t) => String(t.requestHeaders?.['x-drift-deserialization-phase'] ?? '').toLowerCase() !== 'oast');
+  const controls = sorted.filter((t) => detectSerializedFormats(reqText(t)).length === 0 && detectSerializedFormats(bodyOf(t)).length === 0);
+  if (timingAttacks.length && controls.length) {
+    const timing = timingDifferentialSeparated(timingAttacks.map((t) => Number(t.durationMs ?? NaN)), controls.map((t) => Number(t.durationMs ?? NaN)), { minRepeats: 3, minDeltaMs: 200, minRatio: 1.5 });
+    if (timing.separated) return { passed: true, detail: `deserialization timing proof: serialized-object probe (${detectSerializedFormats(reqText(timingAttacks[0]!))[0]?.format ?? 'serialized'}) ${timing.reason}; requires >=3 repeated probes versus controls` };
+  }
+  if (oastReceipts.length) {
+    for (const r of oastReceipts) {
+      if (r.vulnClass && r.vulnClass !== 'insecure_deserialization') continue;
+      if (!serializedRows.some((a) => decodedRequestText(a).includes(r.token))) continue;
+      const oast = analyzeOastBlind('insecure_deserialization', sorted, [r]);
+      if (oast.passed) return { passed: true, detail: `deserialization OAST HTTP proof (${detectSerializedFormats(reqText(serializedRows[0]!))[0]?.format ?? 'serialized'}): ${oast.detail}` };
+    }
+  }
+  if (oastDnsReceipts.length) {
+    for (const r of oastDnsReceipts) {
+      if (r.vulnClass && r.vulnClass !== 'insecure_deserialization') continue;
+      if (!serializedRows.some((a) => decodedRequestText(a).includes(r.token) || decodedRequestText(a).includes(r.fqdn))) continue;
+      const oast = analyzeOastDnsBlind('insecure_deserialization', sorted, [r]);
+      if (oast.passed) return { passed: true, detail: `deserialization OAST DNS proof (${detectSerializedFormats(reqText(serializedRows[0]!))[0]?.format ?? 'serialized'}): ${oast.detail}` };
+    }
+  }
+  const stackTraceOnly = artifactTexts.some((t) => /deserializ|ObjectInputStream|readObject|unserialize|BinaryFormatter|TypeNameHandling/i.test(String(t)));
+  return { passed: false, detail: `deserialization not proven: serialized indicator present but no repeatable >=3-sample timing separation versus controls and no ledger-verified OAST HTTP/DNS receipt${stackTraceOnly ? '; stack trace/library error mention alone is explicitly rejected' : ''}` };
+}
+
+/** Dedicated DOM XSS proof contract: browser-captured marker execution event (dialog/console/network) from a trusted automation artifact; static context/reflection is rejected. */
+export function analyzeDomXss(first: HttpTraffic[] | DedicatedAnalyzerInput, artifactTextsArg: string[] = []): { passed: boolean; detail: string } {
+  const { traffic, artifactTexts } = normalizeDedicatedInput(first, artifactTextsArg);
+  const failures: string[] = [];
+  for (const text of artifactTexts) {
+    let obj: Record<string, unknown>;
+    try { obj = JSON.parse(String(text)) as Record<string, unknown>; } catch { continue; }
+    if (!obj || obj.schema !== 'drift.browser.dom_xss_result/v1') continue;
+    const marker = String(obj.marker ?? '');
+    if (!/^driftdomxss[a-f0-9]{6,}$/i.test(marker) || marker.length < 12) { failures.push('marker is not a unique per-run DOM XSS marker'); continue; }
+    const baseline = obj.baseline && typeof obj.baseline === 'object' ? obj.baseline as Record<string, unknown> : null;
+    if (!baseline || Number(baseline.markerEvents ?? -1) !== 0) { failures.push('baseline control was not clean or is missing'); continue; }
+    const executions = Array.isArray(obj.executions) ? obj.executions as Array<Record<string, unknown>> : [];
+    if (!executions.length) { failures.push('artifact contains no browser-captured execution events (static context classification is insufficient)'); continue; }
+    for (const ev of executions) {
+      const kind = String(ev.event ?? ev.kind ?? '').toLowerCase();
+      const detail = String(ev.detail ?? ev.message ?? ev.url ?? '');
+      if (!['dialog', 'console', 'network'].includes(kind)) continue;
+      if (!detail.includes(marker)) continue;
+      if (traffic.length && kind === 'network' && !traffic.some((t) => t.url.includes(marker) || (t.requestBody ?? '').includes(marker) || String(t.responseBody ?? '').includes(marker))) {
+        failures.push('network execution proof lacks matching browser traffic row');
+        continue;
+      }
+      return { passed: true, detail: `DOM XSS browser-execution proof: browser automation captured ${kind} event containing unique marker ${marker} from source ${String(ev.source ?? 'unknown')} (${String(ev.payloadKind ?? 'payload')}) with clean baseline control${traffic.length ? ' and matching traffic evidence' : ''}` };
+    }
+    failures.push('browser capture contains no dialog/console/network event with the unique marker');
+  }
+  if (failures.length) return { passed: false, detail: `DOM XSS not proven: ${[...new Set(failures)].join('; ')}` };
+  return { passed: false, detail: 'DOM XSS requires a trusted browser-captured execution artifact (drift.browser.dom_xss_result/v1) with actual dialog/console/network marker execution; static sink/context classification or response reflection is rejected' };
+}
+
+/** Dedicated subdomain takeover proof contract: matched provider CNAME + fresh provider-specific unclaimed/not-found response traffic. CNAME alone/generic 404 rejected. */
+export function analyzeSubdomainTakeover(first: HttpTraffic[] | DedicatedAnalyzerInput, artifactTextsArg: string[] = []): { passed: boolean; detail: string } {
+  const { traffic, artifactTexts } = normalizeDedicatedInput(first, artifactTextsArg);
+  if (!traffic.length) return { passed: false, detail: 'subdomain takeover proof requires fresh HTTP response traffic from the scoped hostname' };
+  let sawCnameOnly = false;
+  let sawGeneric = false;
+  for (const text of artifactTexts) {
+    let obj: Record<string, unknown>;
+    try { obj = JSON.parse(String(text)) as Record<string, unknown>; } catch { continue; }
+    if (!obj || obj.schema !== 'drift.subdomain_takeover_proof/v1') continue;
+    const host = String(obj.host ?? '').trim().toLowerCase();
+    const cname = String(obj.cname ?? '').trim().toLowerCase();
+    const provider = String(obj.provider ?? '');
+    const matchedSignature = String(obj.matchedSignature ?? '');
+    const fresh = obj.freshResponse && typeof obj.freshResponse === 'object' ? obj.freshResponse as Record<string, unknown> : null;
+    if (obj.candidate !== true || !host || !cname || !provider) { sawCnameOnly = true; continue; }
+    const fp = matchTakeoverCname(cname);
+    if (!fp || fp.provider !== provider) { sawCnameOnly = true; continue; }
+    const respMatch = matchTakeoverResponse(fp, String(fresh?.bodyPreview ?? fresh?.body ?? ''));
+    if (!respMatch || !matchedSignature || !fp.signatures.some((sig) => sig.toLowerCase() === matchedSignature.toLowerCase())) { sawGeneric = true; continue; }
+    const trafficId = typeof fresh?.trafficId === 'string' && fresh.trafficId ? fresh.trafficId : '';
+    const signatureLower = respMatch.matchedSignature.toLowerCase();
+    const matchingTraffic = traffic.filter((t) => {
+      if (trafficId && t.id !== trafficId) return false;
+      return String(t.responseBody ?? '').toLowerCase().includes(signatureLower);
+    });
+    if (!matchingTraffic.length) { sawGeneric = true; continue; }
+    const status = fresh?.status;
+    if (status !== undefined && status !== null && !matchingTraffic.some((t) => Number(t.status) === Number(status))) { sawGeneric = true; continue; }
+    return { passed: true, detail: `subdomain takeover proof: CNAME ${cname} still points to ${fp.label} (${fp.provider}) and fresh scoped HTTP response (${matchingTraffic[0]!.id}, HTTP ${matchingTraffic[0]!.status ?? 'n/a'}) contains provider-specific unclaimed signature "${respMatch.matchedSignature}" (not only CNAME existence or a generic 404)` };
+  }
+  if (sawGeneric) return { passed: false, detail: 'subdomain takeover not proven: CNAME/provider match is not enough; fresh provider-specific unclaimed/not-found signature traffic is missing or does not match the static fingerprint table (generic 404 rejected)' };
+  if (sawCnameOnly) return { passed: false, detail: 'subdomain takeover not proven: CNAME existence alone is never proof; both a provider CNAME and a fresh provider-specific unclaimed response are required' };
+  return { passed: false, detail: 'subdomain takeover requires a trusted takeover proof artifact (drift.subdomain_takeover_proof/v1) plus fresh matching HTTP response traffic' };
+}
+
 export function analyzeVulnerabilityEvidence(input: { category: string; traffic: HttpTraffic[]; artifactTexts?: string[]; artifactIds?: string[]; oastReceipts?: VerifiedOastReceipt[]; oastDnsReceipts?: VerifiedOastDnsReceipt[]; stage: 'verification' | 'retest' }): { passed: boolean; detail: string } {
   const rawCat = String(input.category || '').toLowerCase();
   const cat = rawCat.replace(/^blind_/, '');
@@ -1822,6 +2121,11 @@ export function analyzeVulnerabilityEvidence(input: { category: string; traffic:
   if (cat === 'xss') return fallbackOast('xss', analyzeXss(traffic, artifacts));
   if (cat === 'sqli' || cat === 'nosqli') return fallbackOast('sqli', analyzeSqliNoSqli(cat, traffic));
   if (cat === 'ssrf') return fallbackOast('ssrf', analyzeSsrf(traffic, artifacts));
+  if (cat === 'xxe') return analyzeXxe({ traffic, artifactTexts: artifacts, oastReceipts, oastDnsReceipts });
+  if (cat === 'request_smuggling' || cat === 'smuggling') return analyzeSmuggling({ traffic, artifactTexts: artifacts, oastReceipts, oastDnsReceipts });
+  if (cat === 'insecure_deserialization' || cat === 'deserialization') return analyzeDeserialization({ traffic, artifactTexts: artifacts, oastReceipts, oastDnsReceipts });
+  if (cat === 'dom_xss') return analyzeDomXss({ traffic, artifactTexts: artifacts, oastReceipts, oastDnsReceipts });
+  if (cat === 'subdomain_takeover') return analyzeSubdomainTakeover({ traffic, artifactTexts: artifacts, oastReceipts, oastDnsReceipts });
   if (['idor', 'bola', 'bfla', 'authz', 'tenant_isolation', 'privilege_escalation', 'auth'].includes(cat)) return analyzeAuthz(cat, traffic);
   if (cat === 'jwt') return analyzeJwt(traffic);
   if (cat === 'oauth') return analyzeOAuth(traffic);
@@ -1839,7 +2143,7 @@ export function analyzeVulnerabilityEvidence(input: { category: string; traffic:
   if (cat === 'cache_deception') return analyzeCacheDeception(traffic);
   if (cat === 'hpp') return analyzeHpp(traffic);
   if (cat === 'prototype_pollution') return analyzePrototypePollution(traffic);
-  if (['ssti', 'command_injection', 'path_traversal', 'lfi', 'xxe'].includes(cat)) return fallbackOast(cat, analyzeInjectionGeneric(cat, traffic, artifacts));
+  if (['ssti', 'command_injection', 'path_traversal', 'lfi'].includes(cat)) return fallbackOast(cat, analyzeInjectionGeneric(cat, traffic, artifacts));
   if (cat === 'info_disclosure') return analyzeInfoDisclosure(traffic);
   if (cat === 'file_upload') {
     const uploads = traffic.filter((t) => ['POST', 'PUT'].includes((t.method ?? '').toUpperCase()) && /multipart\/form-data|filename=/i.test(`${headerVal(t.requestHeaders, 'content-type')} ${t.requestBody ?? ''}`));

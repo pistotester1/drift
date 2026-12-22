@@ -248,3 +248,12 @@ Limitations: live TokenRouter/LLM validation and Wine/win32 validation were not 
 | Capability model | Deterministic finding capability profiles + explicit provider→consumer capability transitions for all chain relations; capability incompatibility rejects category-only pairs; chain relations/description/prerequisites expose matched capabilities; impact ranking/hypotheses/steps include capability basis | `src/server/services/capabilities.ts`, `src/server/services/chains.ts`, `src/server/services/impact.ts`, `tests/incremental-capabilities-0_5_1.test.ts` |
 | Incremental analysis cache | Persistent `analysis_cache` snapshots for chains/impacts: cached repeat, changed-finding/pair evaluation, cached pair-ground reuse, context/ledger invalidation without duplicate proposals, restart persistence, force full mode | `src/server/repositories/analysis-cache.ts`, `src/server/services/chains.ts`, `impact.ts`, test |
 | Visibility/parity | `drift_chain`/`drift_impact` `analyze`/`capabilities` actions, chain/impact events with stats, API propose responses with stats/capabilities, `GET /api/tasks/:id/capabilities`, CLI stats output | gateway/API/CLI changes, test |
+
+
+## 16. 0.6.0 milestone additions (Milestone G — end-to-end multi-target agent benchmarks, schema v8 unchanged)
+
+| Area | Added in 0.6.0 | Evidence |
+| --- | --- | --- |
+| Multi-target E2E harness | Concurrent 3-target real-agent pipeline in one platform with per-target projects and isolated scripted mock LLM providers; vulnerable web, safe control and blind OAST SSRF labs; real Pi agents through orchestrator/gateway/verification/auto-retest/quality-gate/OAST/chain-impact | `tests/helpers/multi-target-benchmark.ts`, `scripts/benchmark-0_6.mjs`, `tests/multi-target-benchmark-0_6_0.test.ts` |
+| Honest benchmark metrics | Promoted-only ground-truth TP/FP/FN + Wilson CIs, scripted-driver draft precision and false-draft blocking, ledger-verified OAST receipt binding, role/provider/task isolation checks, explicit not-executed live/real-app/competitor statuses | `docs/BENCHMARK_0_6.json`, `docs/BENCHMARK_0_6.md`, `docs/BENCHMARK_0_6_METHODOLOGY.md` |
+| Final pre-1.0 verification | Full Linux suite, typecheck/web build, benchmark run, Wine/win32 Node compatibility run; schema stays v8 and no 1.0.0 claim | `docs/TEST_REPORT.md`, final test run logs |

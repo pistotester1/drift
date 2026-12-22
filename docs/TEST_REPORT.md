@@ -1,8 +1,25 @@
-# DRIFT Test Report — current pre-1.0 line (0.5.1 Milestone F) with historical records
+# DRIFT Test Report — current pre-1.0 line (0.6.0 Milestone G) with historical records
 
 Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed.
 
-> **Versioning note:** product version is **0.5.1** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema is **8** (v5 through 0.3.1; v6 parameter-aware coverage in 0.3.2; v7 encrypted identities in 0.4.1; v8 OAST ledger + analysis cache in 0.5.0; unchanged in 0.5.1). The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+> **Versioning note:** product version is **0.6.0** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema is **8** (v5 through 0.3.1; v6 parameter-aware coverage in 0.3.2; v7 encrypted identities in 0.4.1; v8 OAST ledger + analysis cache in 0.5.0; unchanged in 0.5.1 and 0.6.0). This remains a pre-1.0 release; no 1.0.0 stability claim is made. The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+
+## 0.6.0 Milestone G — end-to-end multi-target agent benchmarks and final pre-1.0 verification (schema v8 unchanged)
+
+- Typecheck: PASS (`npm run typecheck`).
+- Web/server build: PASS (`npm run build` via full test).
+- New end-to-end multi-target benchmark (`tests/multi-target-benchmark-0_6_0.test.ts`, `tests/helpers/multi-target-benchmark.ts`; generated `docs/BENCHMARK_0_6.json` / `docs/BENCHMARK_0_6.md` via `node scripts/benchmark-0_6.mjs --rounds 1 --out docs/BENCHMARK_0_6.json`, ~6s):
+  - 3 concurrent targets × 1 round = 3 real agent task pipelines (assessment → verifier → automatic promotion retest → quality gate → post-verification stages) driven by deterministic scripted mock LLM providers (one isolated provider per target), **not model intelligence**.
+  - Tasks completed 3/3; promoted reportable findings **3 TP / 0 FP / 0 FN** vs ground truth (expected 3; promoted precision 1.0, recall 1.0 with Wilson 95% CIs in JSON).
+  - Scripted driver candidate drafts 5 total: 2 false-positive drafts on safe control (encoded XSS + ownership-enforced BOLA), both blocked from promotion (draft precision 0.6 reported separately); 2 true-positive drafts on vulnerable web target promoted; 0 promoted false positives.
+  - Blind OAST SSRF target: assessment, verifier and automatic retester each captured a persisted collaborator callback, minted HMAC-signed receipt artifacts and attached them with fresh baseline/attack traffic; **3/3 OAST receipts ledger-verified**, verifier and retest receipt proofs verified, 1/1 promoted SSRF finding.
+  - Multi-target isolation checks PASS for all targets (findings/traffic/artifacts/OAST tokens task-owned, finding origins match target labs, providers isolated, main findings API promoted-only, no cross-target prompt context in mock providers).
+  - Honest external statuses: live LLM **not executed**, full real-app benchmark **not executed**, competitor comparison **not executed** / reportedFindings null; limitations explicitly recorded.
+- New/updated regression tests: `tests/multi-target-benchmark-0_6_0.test.ts`, `tests/helpers/mock-llm.ts` opt-in `oast` profile scripted test; version assertions updated to 0.6.0.
+- Final full Linux suite at 0.6.0: **145 tests · 143 passed · 0 failed · 2 skipped** (Wine/Windows skipped by default; TokenRouter live skipped without env key), ~410s.
+- Final Wine/win32 Node compatibility run: `DRIFT_WINE_TEST=1 DRIFT_WINE_PREFIX=/var/tmp/win/prefix DRIFT_WIN_NODE=/var/tmp/win/node-v22.23.3-win-x64/node.exe node --test --test-concurrency=1 dist/tests/windows-wine.test.js` → **1 passed · 0 failed** (~79s).
+- Hosted GitHub Actions remains not executed because the GitHub token lacks `workflow` scope; `.github/workflows/ci.yml` remains untracked and tracked `docs/ci-example.yml` is retained.
+- Historical v5/0.3/0.3.1/0.3.2/0.4.0/0.4.1/0.5.0/0.5.1 artifacts and benchmark datasets remain unchanged. Version remains **0.6.0** (not 1.0.0); schema remains **8**.
 
 ## 0.5.1 Milestone F — incremental capability-based chains and impact intelligence (schema v8 unchanged)
 

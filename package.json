@@ -1,6 +1,6 @@
 {
   "name": "drift-security",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "DRIFT \u2014 unified autonomous security research platform: continuous hybrid planner, evidence-verified agents, relationship-grounded chains/impact, validation-gated lifecycle and benchmarked security intelligence",
   "type": "module",
   "bin": {
@@ -25,7 +25,8 @@
     "benchmark:v3": "npm run build:server && node scripts/benchmark-v3.mjs --repeats 3 --out docs/BENCHMARK_V3.json",
     "benchmark:v5": "npm run build:server && node scripts/benchmark-v5.mjs --repeats 1 --real-apps --out docs/BENCHMARK_V5.json",
     "benchmark:0_3": "npm run build:server && node scripts/benchmark-0_3.mjs --repeats 1 --real-apps --competitors --out docs/BENCHMARK_0_3.json",
-    "test:v5": "npm run build && node --test --test-concurrency=1 dist/tests/v5-*.test.js"
+    "test:v5": "npm run build && node --test --test-concurrency=1 dist/tests/v5-*.test.js",
+    "benchmark:0_6": "npm run build:server && node scripts/benchmark-0_6.mjs --rounds 1 --out docs/BENCHMARK_0_6.json"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",

@@ -1,5 +1,22 @@
 # DRIFT Changelog
 
+## 0.6.0 — Milestone G: end-to-end multi-target agent benchmarks and final pre-1.0 verification
+
+### Multi-target benchmark harness
+- Added `tests/helpers/multi-target-benchmark.ts`, `scripts/benchmark-0_6.mjs`, `tests/multi-target-benchmark-0_6_0.test.ts`, and generated `docs/BENCHMARK_0_6.json` / `docs/BENCHMARK_0_6.md` with methodology in `docs/BENCHMARK_0_6_METHODOLOGY.md`.
+- The harness starts three distinct authorized local targets concurrently in one platform (separate per-target projects for target-profile/memory isolation), each with its own isolated deterministic scripted OpenAI-compatible mock LLM provider driving real Pi agents through the real orchestrator/gateway/verification/automatic-retest/quality-gate/post-verification pipeline:
+  - **alpha — vulnerable web:** reflected XSS `/search?q=` + unauthenticated BOLA `/api/users/2` -> expected 2 promoted findings.
+  - **beta — safe control:** HTML-encoded `/search` with CSP + ownership-enforced `/api/users/2`; scripted agent intentionally drafts two false candidates with traffic evidence; platform must block both from promotion.
+  - **gamma — blind OAST SSRF:** `/api/blind-fetch?url=` performs server-side fetch but returns no in-band marker; assessment, verifier and automatic retester must each allocate fresh OAST tokens, capture persisted callbacks, mint HMAC-signed receipt artifacts and attach ledger-verified receipt + baseline/attack traffic evidence before promotion.
+- Metrics are separated honestly: promoted-only precision/recall vs ground truth (3 TP / 0 FP / 0 FN, precision/recall 1.0 with Wilson 95% CIs on n=3), scripted-driver candidate drafts (5 drafts, 2 false-positive drafts both blocked, draft precision 0.6), ledger-verified OAST receipts (3/3; verifier and retest receipts verified), task-level run/role/provider/token/cost summaries, and strict ownership/endpoint/provider/main-API isolation checks. All numbers are computed from actual execution in this environment; live LLM, full real-app precision/recall, and ARTEX/Strix competitor scans were **not executed** for 0.6.0 and remain explicit false/null statuses. No 99% or model-intelligence claim is made.
+- Extended `tests/helpers/mock-llm.ts` with an opt-in `profile: 'oast'` scripted workflow for the blind OAST target; standard profile behavior is unchanged.
+
+### Verification and release hygiene
+- Added npm script `benchmark:0_6`; generated `docs/BENCHMARK_0_6.{json,md}` from an executed run (`3 targets × 1 round`, ~6s).
+- Product version `0.6.0` (still controlled pre-1.0; not 1.0.0); database schema remains **8** (no schema change in 0.6.0). Historical v5/0.3/0.3.1/0.3.2/0.4.0/0.4.1/0.5.0/0.5.1 artifacts and benchmark datasets remain untouched.
+- Final verification: `npm run typecheck` PASS; full Linux suite **145 tests · 143 passed · 0 failed · 2 skipped** (~410s; Wine and live TokenRouter skipped by default); Wine/win32 Node run with `DRIFT_WINE_TEST=1` **1 passed · 0 failed** (~79s); benchmark script generated `docs/BENCHMARK_0_6.{json,md}` from an actual 3-target × 1-round run (~6s). Hosted GitHub Actions not executed (token lacks `workflow` scope; `.github/workflows/ci.yml` untracked, `docs/ci-example.yml` tracked). See `docs/TEST_REPORT.md`.
+
+
 ## 0.5.1 — Milestone F: incremental capability-based chains and impact intelligence
 
 ### Capability model

@@ -10,6 +10,7 @@ export interface MockLlmState {
   impactOutcome: 'demonstrated' | 'not_demonstrated' | 'inconclusive';
   extraCsrfFinding: boolean;
   validatorOutcome?: 'proceed' | 'reject' | 'needs_evidence';
+  profile: 'standard' | 'oast';
   requests: Array<{ ts: number; model: string; role: string; messages: any[]; tools: string[] }>;
   models: string[];
 }
@@ -26,6 +27,97 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+function planOastTurn(role: string, messages: any[], state: MockLlmState, ctx: { assistantToolTurns: number; toolResults: string[]; allText: string; lastUserText: string }): { toolCall?: { name: string; args: Record<string, unknown> }; text?: string } | null {
+  const { assistantToolTurns, toolResults, allText, lastUserText } = ctx;
+  const lab = state.labUrl.replace(/\/$/, '');
+  const lastTool = toolResults[toolResults.length - 1] || '';
+  const toolTextAt = (idx: number): string => toolResults[idx] ?? '';
+  const trafficIdsFrom = (text: string): string[] => [...new Set([...text.matchAll(/trf_[a-f0-9]{16}/g)].map((m) => m[0]))];
+  const artifactIdsFrom = (text: string): string[] => [...new Set([...text.matchAll(/art_[a-f0-9]{16}/g)].map((m) => m[0]))];
+  const lastTokenId = (text: string): string => [...text.matchAll(/\b(oastt_[a-f0-9]{16})\b/g)].map((m) => m[1]!).pop() || '';
+  const findHandles = (text: string): string[] => [...text.matchAll(/^- ((?:plan|node|coverage):[^\n]+?) —/gm)].map((m) => m[1]!.trim());
+
+  if (role === 'assessment') {
+    if (/Assessment completion recorded/.test(allText)) return { text: 'Assessment complete. Blind OAST SSRF candidate saved with signed receipt evidence for independent verification.' };
+    if (/finish blocker\(s\) are unresolved/i.test(lastTool)) {
+      const handles = findHandles(lastTool);
+      if (handles.length) return { toolCall: { name: 'drift_finish', args: { summary: 'Completed blind OAST SSRF assessment; remaining blockers explicitly waived.', coverage: ['OAST callback blind SSRF probe', 'Clean baseline control', 'Signed receipt artifact'], unresolved: ['Remaining high-value items explicitly waived after blocker inspection'], waivers: handles.map((h) => ({ blocker: h, reason: 'Deferred explicitly as outside this focused OAST blind-validation run with blocker handle bound.' })) } } };
+    }
+    switch (assistantToolTurns) {
+      case 0: return { toolCall: { name: 'drift_scope', args: {} } };
+      case 1: return { toolCall: { name: 'drift_test', args: { action: 'oast_probe', url: `${lab}/api/blind-fetch`, parameter: 'url', location: 'query', vuln_class: 'ssrf', wait_ms: 1500 } } };
+      case 2: {
+        const tokenId = lastTokenId(toolTextAt(1));
+        return { toolCall: { name: 'drift_oast', args: { action: 'receipt', token: tokenId } } };
+      }
+      case 3: {
+        const tids = trafficIdsFrom(toolTextAt(1));
+        const aid = artifactIdsFrom(toolTextAt(2))[0] || '';
+        return { toolCall: { name: 'drift_save_finding', args: {
+          title: 'Blind SSRF via OAST collaborator callback', category: 'ssrf', severity: 'high', confidence: 'high',
+          description: 'The url parameter causes a server-side fetch of an attacker-controlled URL. A clean baseline request triggered no callback while injecting a unique DRIFT OAST token triggered a persisted signed collaborator interaction.',
+          impact: 'Server-side request forgery allows requests from the server network position, enabling internal service and metadata access beyond the client.',
+          remediation: 'Restrict outbound fetches with an allowlist and block private/link-local destinations and non-HTTP schemes.',
+          endpoint: `${lab}/api/blind-fetch`, method: 'GET', parameter: 'url',
+          reproduction_steps: ['Send a clean baseline request to /api/blind-fetch and confirm no OAST callback is recorded.', 'Inject the unique OAST callback URL, observe the collaborator interaction and attach the signed receipt artifact with fresh traffic IDs.'],
+          evidence: [...tids.map((id) => ({ type: 'traffic', id, title: 'OAST baseline/attack traffic' })), ...(aid ? [{ type: 'artifact', id: aid, title: 'Signed OAST interaction receipt' }] : [])],
+        } } };
+      }
+      case 4: return { toolCall: { name: 'drift_note', args: { message: 'Blind OAST SSRF candidate saved with baseline control, callback URL injection and signed receipt artifact; submitting for independent verification.', phase: 'testing', progress: 88 } } };
+      case 5: return { toolCall: { name: 'drift_finish', args: { summary: 'Completed blind OAST SSRF assessment on /api/blind-fetch: baseline control produced no callback; unique OAST token injection produced a persisted signed collaborator interaction receipt.', coverage: ['OAST callback blind SSRF probe', 'Clean baseline control', 'Signed receipt artifact'], unresolved: ['Additional endpoints not tested in this focused blind-validation run'] } } };
+      default: return { text: 'Assessment complete.' };
+    }
+  }
+  if (role === 'validator') {
+    if (/Validation triage recorded/i.test(lastTool)) return { text: 'Validation triage submitted.' };
+    const findingId = (lastUserText.match(/fnd_[a-f0-9]{16}/) || [])[0] || '';
+    if (assistantToolTurns === 0) return { toolCall: { name: 'drift_get_finding', args: { id: findingId } } };
+    return { toolCall: { name: 'drift_validate', args: { finding_id: findingId, decision: 'proceed', reasoning: 'Signed OAST callback receipt with baseline control and fresh traffic is concrete and in scope; independent verifier should reproduce with a fresh token and receipt.', validation_plan: 'Fresh verifier must allocate a new OAST token, inject it into the URL parameter with a clean baseline control, wait for a callback, create a signed receipt artifact and attach fresh traffic and artifact evidence.' } } };
+  }
+  if (role === 'verifier') {
+    if (/Verification verdict recorded/i.test(lastTool)) return { text: 'Verification verdict submitted.' };
+    const findingId = (lastUserText.match(/fnd_[a-f0-9]{16}/) || [])[0] || '';
+    switch (assistantToolTurns) {
+      case 0: return { toolCall: { name: 'drift_get_finding', args: { id: findingId } } };
+      case 1: return { toolCall: { name: 'drift_test', args: { action: 'oast_probe', url: `${lab}/api/blind-fetch`, parameter: 'url', location: 'query', vuln_class: 'ssrf', wait_ms: 1500 } } };
+      case 2: return { toolCall: { name: 'drift_oast', args: { action: 'receipt', token: lastTokenId(toolTextAt(1)) } } };
+      default: {
+        const tids = trafficIdsFrom(toolTextAt(1));
+        const aid = artifactIdsFrom(toolTextAt(2))[0] || '';
+        return { toolCall: { name: 'drift_submit_verdict', args: {
+          finding_id: findingId, verdict: 'confirmed', confidence: 'high',
+          reasoning: 'Independent fresh verifier session allocated a new OAST token, sent matched baseline and callback-injection requests, observed a persisted collaborator interaction and minted a signed receipt artifact bound to the ledger.',
+          negative_control: 'Fresh baseline request with a non-URL value produced no OAST interaction; only the unique callback token injection triggered the collaborator callback.',
+          impact_assessment: 'Server-side fetch of the unique OAST callback URL proves blind SSRF with concrete network-position impact within the authorized lab.',
+          security_relevant: true, reproduced: true,
+          evidence: { notes: 'Fresh verifier OAST baseline/attack traffic and signed receipt artifact.', traffic_ids: tids, artifact_ids: aid ? [aid] : [] },
+        } } };
+      }
+    }
+  }
+  if (role === 'retest') {
+    if (/Retest verdict recorded/i.test(lastTool)) return { text: 'Retest verdict submitted.' };
+    const findingId = (lastUserText.match(/fnd_[a-f0-9]{16}/) || [])[0] || '';
+    switch (assistantToolTurns) {
+      case 0: return { toolCall: { name: 'drift_get_finding', args: { id: findingId } } };
+      case 1: return { toolCall: { name: 'drift_test', args: { action: 'oast_probe', url: `${lab}/api/blind-fetch`, parameter: 'url', location: 'query', vuln_class: 'ssrf', wait_ms: 1500 } } };
+      case 2: return { toolCall: { name: 'drift_oast', args: { action: 'receipt', token: lastTokenId(toolTextAt(1)) } } };
+      default: {
+        const tids = trafficIdsFrom(toolTextAt(1));
+        const aid = artifactIdsFrom(toolTextAt(2))[0] || '';
+        return { toolCall: { name: 'drift_submit_retest_verdict', args: {
+          finding_id: findingId, verdict: 'still_present',
+          summary: 'Fresh retest reproduced blind SSRF with a new OAST token callback and signed receipt artifact.',
+          reasoning: 'Independent automatic retest allocated a fresh OAST token, captured baseline and injection traffic, observed the persisted callback interaction and verified the signed receipt artifact against the ledger.',
+          comparison: 'Original finding showed a unique token callback with signed receipt; fresh retest with a new token still shows the same server-side callback and signed ledger-bound receipt.',
+          evidence: { notes: 'Fresh retest OAST traffic and signed receipt artifact.', traffic_ids: tids, artifact_ids: aid ? [aid] : [] },
+        } } };
+      }
+    }
+  }
+  return null;
+}
+
 function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: string; args: Record<string, unknown> }; text?: string } {
   const system = messages.filter((m) => m.role === 'system').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
   const lastUser = [...messages].reverse().find((m) => m.role === 'user');
@@ -37,6 +129,10 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
   const allText = toolResults.join('\n');
   const lastTrafficMatches = [...allText.matchAll(/trf_[a-f0-9]{16}/g)].map((m) => m[0]);
   const lab = state.labUrl.replace(/\/$/, '');
+  if (state.profile === 'oast') {
+    const custom = planOastTurn(role, messages, state, { assistantToolTurns, toolResults, allText, lastUserText });
+    if (custom) return custom;
+  }
 
   if (lastUserText.includes('OPERATOR REQUEST: graceful stop')) {
     const last = messages[messages.length - 1];
@@ -327,7 +423,7 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
   }
 }
 
-export function createMockLlm(opts: { expectedKey?: string; delayMs?: number; labUrl?: string; stateChangeTest?: boolean; models?: string[] } = {}): MockLlm {
+export function createMockLlm(opts: { expectedKey?: string; delayMs?: number; labUrl?: string; stateChangeTest?: boolean; models?: string[]; profile?: 'standard' | 'oast' } = {}): MockLlm {
   const state: MockLlmState = {
     delayMs: opts.delayMs ?? 0,
     expectedKey: opts.expectedKey ?? 'mock-secret-key',
@@ -337,6 +433,7 @@ export function createMockLlm(opts: { expectedKey?: string; delayMs?: number; la
     impactOutcome: (opts as any).impactOutcome ?? 'not_demonstrated',
     extraCsrfFinding: Boolean((opts as any).extraCsrfFinding),
     validatorOutcome: (opts as any).validatorOutcome ?? 'proceed',
+    profile: opts.profile ?? 'standard',
     requests: [],
     models: opts.models ?? ['mock-prover', 'mock-sonnet'],
   };

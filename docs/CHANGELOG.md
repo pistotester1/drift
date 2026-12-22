@@ -1,5 +1,16 @@
 # DRIFT Changelog
 
+## 0.6.1 — Core engineering, security & reliability hardening
+
+- **Retest run ownership:** additive `promotion_retests.run_id` column; repo/lifecycle/orchestrator/gateway persist and enforce exact run+session+task+finding ownership; strict evidence validation rejects cross-run, session reuse, stale/failed attempts, missing runId and legacy records as promotion provenance; restart fails interrupted active retests and requires fresh runs; verification loop retries safely.
+- **Evidence integrity:** artifact file hashing now opens with `O_NOFOLLOW` and fstat/hashes the same file descriptor after realpath containment, closing symlink/replacement TOCTOU; symlink-escape regression added.
+- **OAST adversarial hardening coverage:** signed-field tampering, persisted-interaction ledger tampering, artifact-ID substitution, cross-task reuse, verifier replay, 16 KB callback body cap and expiry rejection tested deterministically.
+- **Scalability/completeness:** paginated `listAll`/offset with stable tie-breakers for findings/assets/coverage/knowledge/chains/impacts; chain analysis uses 256-finding deterministic bound, category+capability pair prefilter and memory-bounded candidate/path enumeration; impact uses 400-finding bound; explicit `completeness` (`complete`, analyzed/total/omitted, limits/reasons) preserved through cache and API; no silent truncation. Scale regression uses 300 findings + 1500 assets.
+- **Benchmark methodology correction:** candidate-level outcomes/reasons, origin+category+path+method+parameter ground-truth matching, explicit blocked false-draft attribution, inconclusive not counted as detection, incomplete tasks separated, task-scoped evidence-isolation check; historical 0.6.0 artifacts preserved; corrected run written to `docs/BENCHMARK_0_6_1.{json,md}`.
+- **Audit/CI/docs:** new `docs/AUDIT_0_6_1.md` with issue inventory; expanded `.github/workflows/ci.yml` and tracked mirror `docs/ci-example.yml`; current security notes; historical audits preserved.
+- Schema remains **8** at this milestone (additive column; consolidated v9 tables arrive with 0.7.0/0.8.0). Dedicated tests: `tests/hardening-0_6_1.test.ts`, updated multi-target benchmark test.
+
+
 ## 0.6.0 — Milestone G: end-to-end multi-target agent benchmarks and final pre-1.0 verification
 
 ### Multi-target benchmark harness

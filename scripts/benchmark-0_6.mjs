@@ -17,7 +17,7 @@ if (out) {
   fs.writeFileSync(mdTarget, renderBenchmarkV6Markdown(result));
 }
 const h = result.headline;
-console.log(`DRIFT v${result.version} 0.6.0 multi-target agent benchmark (${Math.round((Date.now() - started) / 1000)}s)`);
+console.log(`DRIFT v${result.version} multi-target agent benchmark (${Math.round((Date.now() - started) / 1000)}s)`);
 console.log(`Targets: ${h.targetsPerRound} concurrent x ${h.rounds} round(s); tasks completed=${h.tasksCompleted}/${h.totalTaskRuns}; promoted=${h.promotedToolkitFindings} TP=${h.promotedTruePositives} FP=${h.promotedFalsePositives} FN=${h.promotedFalseNegatives} precision=${h.promotedPrecision} recall=${h.promotedRecall}`);
 console.log(`Scripted driver drafts=${h.candidateDrafts} falseDrafts=${h.falsePositiveDraftCandidates} blocked=${h.falsePositiveDraftsBlocked} draftPrecision=${h.draftPrecisionOfScriptedDriver}; OAST receipts verified=${h.oastReceiptsLedgerVerified}/${h.oastReceiptsTotal}; isolation=${h.multiTargetIsolationPassed ? 'PASS' : 'FAIL'}`);
 console.log(`Live LLM executed=${h.liveLlmExecuted}; real-app benchmark executed=${h.realAppBenchmarkExecuted}; competitor comparison executed=${h.competitorComparisonExecuted}`);

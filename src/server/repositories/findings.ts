@@ -397,8 +397,24 @@ export class FindingRepo {
     const limit = Math.min(Math.max(filter.limit ?? 200, 1), 1000);
     const offset = Math.max(filter.offset ?? 0, 0);
     const sql = `${this.baseSelect()} ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-      ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, f.created_at DESC LIMIT ? OFFSET ?`;
+      ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, f.created_at DESC, f.id DESC LIMIT ? OFFSET ?`;
     return this.db.all<FindingRow>(sql, ...params, limit, offset).map((r) => this.mapRow(r, false));
+  }
+
+  /** Deterministic paginated full scan for analysis pipelines; explicit maxRows prevents unbounded memory growth. */
+  listAll(filter: FindingListFilter = {}, opts: { batchSize?: number; maxRows?: number } = {}): { items: Finding[]; complete: boolean; totalScanned: number } {
+    const batchSize = Math.min(Math.max(opts.batchSize ?? 1000, 1), 1000);
+    const maxRows = Math.max(1, opts.maxRows ?? 20000);
+    const items: Finding[] = [];
+    let offset = 0;
+    while (items.length < maxRows) {
+      const batch = this.list({ ...filter, limit: batchSize, offset });
+      items.push(...batch.slice(0, maxRows - items.length));
+      offset += batch.length;
+      if (batch.length < batchSize) return { items, complete: true, totalScanned: items.length };
+      if (offset >= maxRows) break;
+    }
+    return { items, complete: false, totalScanned: items.length };
   }
 
   update(id: string, patch: FindingUpdate): Finding | undefined {

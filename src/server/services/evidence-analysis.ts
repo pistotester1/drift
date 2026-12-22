@@ -61,31 +61,34 @@ export function sha256ContainedFile(filePath: string, allowedRoots: string[] = a
 }
 
 function hashFileSync(filePath: string): { exists: boolean; sha: string; size: number; preview: string; error?: string } {
+  let fd: number | null = null;
   try {
-    const st = fs.statSync(filePath);
+    // Open with O_NOFOLLOW where available and hash/fstat the SAME file descriptor to avoid symlink/file replacement TOCTOU.
+    const flags = fs.constants.O_RDONLY | ((fs.constants.O_NOFOLLOW as number | undefined) ?? 0);
+    fd = fs.openSync(filePath, flags);
+    const st = fs.fstatSync(fd);
     if (!st.isFile()) return { exists: false, sha: '', size: 0, preview: '', error: 'not a regular file' };
-    const fd = fs.openSync(filePath, 'r');
-    try {
-      const hash = crypto.createHash('sha256');
-      const buf = Buffer.alloc(64 * 1024);
-      let total = 0;
-      const previewChunks: Buffer[] = [];
-      let previewBytes = 0;
-      while (true) {
-        const n = fs.readSync(fd, buf, 0, buf.length, null);
-        if (n <= 0) break;
-        hash.update(buf.subarray(0, n));
-        total += n;
-        if (previewBytes < 256 * 1024) {
-          const take = Math.min(n, 256 * 1024 - previewBytes);
-          previewChunks.push(Buffer.from(buf.subarray(0, take)));
-          previewBytes += take;
-        }
+    const hash = crypto.createHash('sha256');
+    const buf = Buffer.alloc(64 * 1024);
+    let total = 0;
+    const previewChunks: Buffer[] = [];
+    let previewBytes = 0;
+    while (true) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      hash.update(buf.subarray(0, n));
+      total += n;
+      if (previewBytes < 256 * 1024) {
+        const take = Math.min(n, 256 * 1024 - previewBytes);
+        previewChunks.push(Buffer.from(buf.subarray(0, take)));
+        previewBytes += take;
       }
-      return { exists: true, sha: hash.digest('hex'), size: total, preview: Buffer.concat(previewChunks).toString('utf8') };
-    } finally { fs.closeSync(fd); }
+    }
+    return { exists: true, sha: hash.digest('hex'), size: total, preview: Buffer.concat(previewChunks).toString('utf8') };
   } catch (err) {
     return { exists: false, sha: '', size: 0, preview: '', error: (err as Error).message };
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch { /* ignore */ } }
   }
 }
 
@@ -106,16 +109,10 @@ export function inspectArtifact(row: ArtifactRow, expectedSha256?: string | null
       exists = false;
       detail = contained.detail ?? 'artifact file rejected';
     } else {
-      let st: fs.Stats | null = null;
-      try { st = fs.statSync(contained.realPath); } catch { st = null; }
-      if (!st || !st.isFile()) {
-        exists = false;
-        detail = 'artifact file missing or not a regular file';
-      } else {
-        const h = hashFileSync(contained.realPath);
-        exists = h.exists; actualSha = h.sha; size = h.size; text = h.preview;
-        if (!h.exists) detail = `artifact file missing or unreadable: ${h.error ?? 'not found'}`;
-      }
+      // Hash and stat the same O_NOFOLLOW-opened fd (no check-then-open replacement/symlink race).
+      const h = hashFileSync(contained.realPath);
+      exists = h.exists; actualSha = h.sha; size = h.size; text = h.preview;
+      if (!h.exists) detail = `artifact file missing, symlink-rejected or unreadable: ${h.error ?? 'not found'}`;
     }
   } else if (row.content_text !== null && row.content_text !== undefined) {
     const buf = Buffer.from(String(row.content_text), 'utf8');

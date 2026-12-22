@@ -12,7 +12,7 @@ import { inspectArtifact, validateImpactEvidenceDeterministically } from './evid
 import { verifyOastReceiptArtifacts } from './evidence-validation.js';
 import type { OastService } from './oast.js';
 import type { AnalysisCacheRepo } from '../repositories/analysis-cache.js';
-import { deriveCapabilityProfile, type FindingCapabilityProfile } from './capabilities.js';
+import { buildCompleteness, deriveCapabilityProfile, type AnalysisCompleteness, type FindingCapabilityProfile } from './capabilities.js';
 
 interface ImpactRule {
   match: RegExp; type: string; weight: number;
@@ -125,7 +125,7 @@ function buildImpactContext(task: Task, finding: Finding, deps: { findings: Find
   }
   let related = 0; let verifiedChains = 0;
   try {
-    const others = deps.findings.list({ taskId: task.id, lifecycle: 'promoted', limit: 200 }).filter((x) => x.id !== finding.id);
+    const others = deps.findings.listAll({ taskId: task.id, lifecycle: 'promoted' }, { maxRows: 1000 }).items.filter((x) => x.id !== finding.id);
     const host = (() => { try { return new URL(finding.endpoint, 'http://local').host; } catch { return ''; } })();
     related = others.filter((x) => {
       const xh = (() => { try { return new URL(x.endpoint, 'http://local').host; } catch { return ''; } })();
@@ -186,6 +186,7 @@ export interface ImpactAnalysisStats {
   reusedFindings: number;
   created: number;
   durationMs: number;
+  completeness: AnalysisCompleteness;
 }
 
 export interface ImpactAnalysisResult {
@@ -198,15 +199,33 @@ export interface ImpactAnalysisResult {
 export class ImpactEngine {
   constructor(private readonly deps: { impact: ImpactRepo; findings: FindingRepo; traffic?: TrafficRepo; tasks?: TaskRepo; coverage?: CoverageRepo; assets?: AssetRepo; knowledge?: KnowledgeRepo; chains?: ChainRepo; oast?: OastService; cache?: AnalysisCacheRepo }) {}
 
-  private impactContextHash(task: Task): string {
-    const material = {
-      coverage: (() => { try { return (this.deps.coverage?.list(task.id, { limit: 2000 }) ?? []).map((c) => [c.id, c.status, c.updatedAt, c.parameter, c.location, c.authState, c.role, c.identityFp]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))); } catch { return []; } })(),
-      assets: (() => { try { return (this.deps.assets?.list({ projectId: task.projectId, limit: 1500 }) ?? []).map((a) => [a.id, a.type, a.value, a.lastSeen]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))); } catch { return []; } })(),
-      knowledge: (() => { try { return (this.deps.knowledge?.list({ projectId: task.projectId, limit: 500 }) ?? []).map((k) => [k.id, k.category, k.title, k.updatedAt]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))); } catch { return []; } })(),
-      chains: (() => { try { return (this.deps.chains?.list({ taskId: task.id, status: 'verified', limit: 200 }) ?? []).map((c) => [c.id, c.status, c.componentFindingIds, c.combinedImpact]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))); } catch { return []; } })(),
-    };
-    return sha256(JSON.stringify(material)).slice(0, 32);
+  private impactContextAudit(task: Task): { hash: string; truncatedInputs: string[] } {
+    const truncatedInputs: string[] = [];
+    let coverageRows: unknown[] = [];
+    let assetRows: unknown[] = [];
+    let knowledgeRows: unknown[] = [];
+    let chainRows: unknown[] = [];
+    try {
+      const cov = this.deps.coverage?.listAll(task.id, {}, { maxRows: 4000 });
+      if (cov) { coverageRows = cov.items.map((c) => [c.id, c.status, c.updatedAt, c.parameter, c.location, c.authState, c.role, c.identityFp]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))); if (!cov.complete) truncatedInputs.push('impact coverage exceeded 4000 rows'); }
+    } catch { /* optional */ }
+    try {
+      const assets = this.deps.assets?.listAll({ projectId: task.projectId }, { maxRows: 3000 });
+      if (assets) { assetRows = assets.items.map((a) => [a.id, a.type, a.value, a.lastSeen]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))); if (!assets.complete) truncatedInputs.push('impact assets exceeded 3000 rows'); }
+    } catch { /* optional */ }
+    try {
+      const knowledge = this.deps.knowledge?.listAll({ projectId: task.projectId }, { maxRows: 1000 });
+      if (knowledge) { knowledgeRows = knowledge.items.map((k) => [k.id, k.category, k.title, k.updatedAt]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))); if (!knowledge.complete) truncatedInputs.push('impact knowledge exceeded 1000 rows'); }
+    } catch { /* optional */ }
+    try {
+      const chains = this.deps.chains?.listAll({ taskId: task.id, status: 'verified' }, { maxRows: 1000 });
+      if (chains) { chainRows = chains.items.map((c) => [c.id, c.status, c.componentFindingIds, c.combinedImpact]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))); if (!chains.complete) truncatedInputs.push('impact verified chains exceeded 1000 rows'); }
+    } catch { /* optional */ }
+    const material = { coverage: coverageRows, assets: assetRows, knowledge: knowledgeRows, chains: chainRows };
+    return { hash: sha256(JSON.stringify(material)).slice(0, 32), truncatedInputs };
   }
+
+  private impactContextHash(task: Task): string { return this.impactContextAudit(task).hash; }
 
   private impactStateHash(items: ImpactAssessment[]): string {
     const material = items.map((x) => ({ id: x.id, findingId: x.findingId, type: x.escalationType, status: x.status, score: x.rankScore ?? 0 })).sort((a, b) => a.id.localeCompare(b.id));
@@ -313,23 +332,35 @@ export class ImpactEngine {
 
   analyze(task: Task, opts: { incremental?: boolean; force?: boolean } = {}): ImpactAnalysisResult {
     const started = Date.now();
-    const promoted = this.deps.findings.list({ taskId: task.id, lifecycle: 'promoted', limit: 200 }).map((f) => this.deps.findings.get(f.id) ?? f);
+    const bounds = { maxFindings: 400, maxExistingImpacts: 5000, maxCoverage: 4000, maxAssets: 3000, maxKnowledge: 1000, maxChains: 1000 };
+    const promotedScan = this.deps.findings.listAll({ taskId: task.id, lifecycle: 'promoted' }, { batchSize: 1000, maxRows: 20000 });
+    const promotedEligible = promotedScan.items.map((f) => this.deps.findings.get(f.id) ?? f);
+    const totalPromotedAvailable = promotedEligible.length;
+    const promoted = promotedEligible.slice(0, bounds.maxFindings);
+    const truncatedInputs: string[] = [];
+    if (!promotedScan.complete) truncatedInputs.push('impact promoted findings scan exceeded 20000 rows');
     const capabilities = promoted.map(deriveCapabilityProfile);
     const capById = new Map(capabilities.map((c) => [c.findingId, c]));
-    const existing = this.deps.impact.list({ taskId: task.id, limit: 1000 });
+    const existingScan = this.deps.impact.listAll({ taskId: task.id }, { batchSize: 500, maxRows: bounds.maxExistingImpacts });
+    if (!existingScan.complete) truncatedInputs.push(`existing impact assessments exceeded ${bounds.maxExistingImpacts} rows`);
+    const existing = existingScan.items;
     const totalFindings = promoted.length;
+    let completeness = buildCompleteness({ analyzedFindings: promoted.length, totalPromotedFindings: totalPromotedAvailable, bounds, truncatedInputs });
     if (!promoted.length) {
-      const stats: ImpactAnalysisStats = { mode: 'full', cacheHit: false, totalFindings: 0, changedFindingIds: [], evaluatedFindings: 0, reusedFindings: 0, created: 0, durationMs: Date.now() - started };
+      const stats: ImpactAnalysisStats = { mode: 'full', cacheHit: false, totalFindings: 0, changedFindingIds: [], evaluatedFindings: 0, reusedFindings: 0, created: 0, durationMs: Date.now() - started, completeness };
       return { created: [], stats, capabilities };
     }
     const findingHashes: Record<string, string> = Object.fromEntries(capabilities.map((c) => [c.findingId, c.hash]));
-    const contextHash = this.impactContextHash(task);
+    const contextAudit = this.impactContextAudit(task);
+    truncatedInputs.push(...contextAudit.truncatedInputs);
+    completeness = buildCompleteness({ analyzedFindings: promoted.length, totalPromotedFindings: totalPromotedAvailable, bounds, truncatedInputs });
+    const contextHash = contextAudit.hash;
     const currentStateHash = this.impactStateHash(existing);
     const inputHash = sha256(JSON.stringify({ findingHashes, contextHash, impactStateHash: currentStateHash })).slice(0, 32);
     const prev = this.deps.cache?.get(task.id, 'impact:snapshot');
     const prevData = prev?.result as { inputHash?: string; contextHash?: string; impactStateHash?: string; findingHashes?: Record<string, string> } | undefined;
     if (!opts.force && prevData && prevData.inputHash === inputHash) {
-      return { created: [], stats: { mode: 'cached', cacheHit: true, totalFindings, changedFindingIds: [], evaluatedFindings: 0, reusedFindings: totalFindings, created: 0, durationMs: Date.now() - started }, capabilities };
+      return { created: [], stats: { mode: 'cached', cacheHit: true, totalFindings, changedFindingIds: [], evaluatedFindings: 0, reusedFindings: totalFindings, created: 0, durationMs: Date.now() - started, completeness }, capabilities };
     }
     let mode: 'full' | 'incremental' = 'full';
     let changedIds = promoted.map((f) => f.id);
@@ -363,12 +394,12 @@ export class ImpactEngine {
         created.push(this.deps.impact.create({ taskId: task.id, projectId: task.projectId, findingId: f.id, escalationType: rule.type, hypothesis, suggestedSteps, rankScore: score, rationale }));
       }
     }
-    const stats: ImpactAnalysisStats = { mode, cacheHit: false, totalFindings, changedFindingIds: changedIds, evaluatedFindings: target.length, reusedFindings: Math.max(0, totalFindings - target.length), created: created.length, durationMs: Date.now() - started };
+    const stats: ImpactAnalysisStats = { mode, cacheHit: false, totalFindings, changedFindingIds: changedIds, evaluatedFindings: target.length, reusedFindings: Math.max(0, totalFindings - target.length), created: created.length, durationMs: Date.now() - started, completeness };
     if (this.deps.cache) {
-      const after = this.deps.impact.list({ taskId: task.id, limit: 1000 });
-      const afterStateHash = this.impactStateHash(after);
+      const afterScan = this.deps.impact.listAll({ taskId: task.id }, { batchSize: 500, maxRows: bounds.maxExistingImpacts });
+      const afterStateHash = this.impactStateHash(afterScan.items);
       const snapshotInputHash = sha256(JSON.stringify({ findingHashes, contextHash, impactStateHash: afterStateHash })).slice(0, 32);
-      this.deps.cache.set(task.id, 'impact:snapshot', snapshotInputHash, { inputHash: snapshotInputHash, contextHash, impactStateHash: afterStateHash, findingHashes, updatedAt: nowIso() });
+      this.deps.cache.set(task.id, 'impact:snapshot', snapshotInputHash, { inputHash: snapshotInputHash, contextHash, impactStateHash: afterStateHash, findingHashes, completeness, updatedAt: nowIso() });
       this.deps.cache.set(task.id, 'impact:last_stats', snapshotInputHash, stats as unknown as Record<string, unknown>);
     }
     return { created, stats, capabilities };

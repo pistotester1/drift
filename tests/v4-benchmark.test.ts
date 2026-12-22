@@ -4,7 +4,7 @@ import { runBenchmarkV4 } from './helpers/benchmark-v4.js';
 
 test('v4 benchmark: 18-class deterministic engine, full lifecycle assurance, chain/impact/policy/prompt-injection checks, scripted mock pipeline and honest live status', { timeout: 240000 }, async () => {
   const result = await runBenchmarkV4({ repeats: 1, includeScripted: true }) as any;
-  assert.equal(result.version, '0.6.0');
+  assert.equal(result.version, '0.6.1');
   assert.ok(result.datasets.deterministicEngine.executed);
   assert.equal(result.datasets.deterministicEngine.metrics.scenarios, 36);
   assert.equal(result.datasets.deterministicEngine.metrics.classes, 18);

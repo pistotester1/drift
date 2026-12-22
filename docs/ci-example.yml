@@ -23,21 +23,44 @@ jobs:
         uses: browser-actions/setup-chrome@v1
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
-      - name: Build server, CLI, tests and dashboard
-        run: npm run build
       - name: Typecheck server and dashboard
         run: npm run typecheck
-      - name: Run full test suite natively on ${{ matrix.os }}
+      - name: Build server, CLI, tests and dashboard
+        run: npm run build
+      - name: Full deterministic test suite (includes migrations, security regressions and dashboard)
         run: npm test
         env:
           DRIFT_BROWSER_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
-      - name: Reproducible v5 benchmark (deterministic/lifecycle/mock datasets; real-app dataset honest status)
-        run: node scripts/benchmark-v5.mjs --repeats 1 --out benchmark-v5-ci.json
-      - name: Reproducible v4 baseline benchmark
-        run: node scripts/benchmark-v4.mjs --repeats 1 --out benchmark-v4-ci.json
-      - name: Reproducible v3 baseline benchmark
-        run: node scripts/benchmark-v3.mjs --repeats 1 --out benchmark-v3-ci.json
+      - name: Dashboard browser tests (explicit gate)
+        run: node --test --test-concurrency=1 dist/tests/dashboard.test.js
+        env:
+          DRIFT_BROWSER_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+      - name: Database migration and recovery tests
+        run: node --test --test-concurrency=1 dist/tests/hardening-0_2_1.test.js dist/tests/v5-resilience-tools.test.js dist/tests/coverage-intelligence-0_3_2.test.js dist/tests/hardening-0_6_1.test.js
+      - name: Security regression tests
+        run: node --test --test-concurrency=1 dist/tests/evidence-integrity-0_3_1.test.js dist/tests/evidence-hardening.test.js dist/tests/oast-blind-0_5_0.test.js dist/tests/hardening-0_6_1.test.js
+      - name: Benchmark smoke (0.6 multi-target scripted-mock agent pipeline)
+        run: node scripts/benchmark-0_6.mjs --rounds 1 --out benchmark-0_6-ci.json
       - name: Doctor
         run: node bin/drift.js doctor --json
         env:
           DRIFT_BROWSER_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+
+  # Live-model tests are intentionally separate/opt-in only. Configure TOKENROUTER_API_KEY as a
+  # repository secret and trigger manually when a real live-model evaluation is intended.
+  live-benchmark:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.3'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:server
+      - name: Live model test (opt-in)
+        if: ${{ secrets.TOKENROUTER_API_KEY != '' }}
+        run: npm run test:unit
+        env:
+          TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}

@@ -26,12 +26,29 @@ export class ChainRepo {
     const rows = this.db.all<{ id: string }>(`SELECT id FROM chains WHERE (task_id = ? OR project_id = ?) AND id LIKE ? LIMIT 2`, taskIdOrProject, taskIdOrProject, `${idOrPrefix}%`);
     return rows.length === 1 ? this.get(rows[0].id) : undefined;
   }
-  list(filter: { taskId?: string; projectId?: string; status?: string; limit?: number } = {}): Chain[] {
+  list(filter: { taskId?: string; projectId?: string; status?: string; limit?: number; offset?: number } = {}): Chain[] {
     const where: string[] = []; const params: (string | number)[] = [];
     if (filter.taskId) { where.push('task_id = ?'); params.push(filter.taskId); }
     if (filter.projectId) { where.push('project_id = ?'); params.push(filter.projectId); }
     if (filter.status) { where.push('status = ?'); params.push(filter.status); }
-    return this.db.all<Row>(`SELECT * FROM chains ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC LIMIT ?`, ...params, Math.min(Math.max(filter.limit ?? 200, 1), 500)).map((r) => map(r, this.components(r.id)));
+    const limit = Math.min(Math.max(filter.limit ?? 200, 1), 500);
+    const offset = Math.max(filter.offset ?? 0, 0);
+    return this.db.all<Row>(`SELECT * FROM chains ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, ...params, limit, offset).map((r) => map(r, this.components(r.id)));
+  }
+
+  listAll(filter: { taskId?: string; projectId?: string; status?: string } = {}, opts: { batchSize?: number; maxRows?: number } = {}): { items: Chain[]; complete: boolean; totalScanned: number } {
+    const batchSize = Math.min(Math.max(opts.batchSize ?? 500, 1), 500);
+    const maxRows = Math.max(1, opts.maxRows ?? 10000);
+    const items: Chain[] = [];
+    let offset = 0;
+    while (items.length < maxRows) {
+      const batch = this.list({ ...filter, limit: batchSize, offset });
+      items.push(...batch.slice(0, maxRows - items.length));
+      offset += batch.length;
+      if (batch.length < batchSize) return { items, complete: true, totalScanned: items.length };
+      if (offset >= maxRows) break;
+    }
+    return { items, complete: false, totalScanned: items.length };
   }
   componentsDetailed(chainId: string): ChainComponent[] { return this.db.all<ChainComponent>(`SELECT chain_id AS chainId, finding_id AS findingId, role_in_chain AS roleInChain, sequence_order AS sequenceOrder FROM chain_components WHERE chain_id = ? ORDER BY sequence_order`, chainId); }
   update(id: string, patch: Partial<Pick<Chain, 'title' | 'description' | 'hypothesis' | 'status' | 'severity' | 'confidence' | 'combinedImpact' | 'prerequisites' | 'sequence' | 'testSteps' | 'evidence' | 'verificationSessionId' | 'reasoning' | 'limitations' | 'verifiedAt' | 'rankScore' | 'rationale' | 'relations'>>): Chain | undefined {

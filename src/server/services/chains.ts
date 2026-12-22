@@ -6,7 +6,7 @@ import type { CoverageRepo } from '../repositories/coverage.js';
 import type { KnowledgeRepo } from '../repositories/knowledge.js';
 import type { AnalysisCacheRepo } from '../repositories/analysis-cache.js';
 import { sha256 } from '../crypto.js';
-import { capabilityPairCompatible, capabilitySummary, type FindingCapabilityProfile } from './capabilities.js';
+import { buildCompleteness, capabilityPairCompatible, capabilitySummary, type AnalysisCompleteness, type FindingCapabilityProfile } from './capabilities.js';
 
 function hostOf(endpoint: string): string {
   try { return new URL(endpoint).host; } catch { try { return new URL(endpoint, 'http://local').host; } catch { return endpoint.split('/')[0] ?? ''; } }
@@ -257,7 +257,7 @@ interface RelationshipIndex {
   knownIdentities: string[];
 }
 
-function buildRelationshipIndex(findings: Finding[], ctx: RelationshipContext = {}, onlyPairsTouching?: Set<string>): RelationshipIndex {
+function buildRelationshipIndex(findings: Finding[], ctx: RelationshipContext = {}, onlyPairsTouching?: Set<string>, pairPredicate?: (aId: string, bId: string) => boolean): RelationshipIndex {
   const profiles = new Map(findings.map((f) => [f.id, profileForFinding(f)]));
   const knownRoles = new Set<string>(); const knownTenants = new Set<string>(); const knownIdentities = new Set<string>();
   for (const c of ctx.coverage ?? []) {
@@ -331,6 +331,7 @@ function buildRelationshipIndex(findings: Finding[], ctx: RelationshipContext = 
       if (a.finding.id === b.finding.id) continue;
       // Incremental mode only recomputes grounding for pairs involving a new/changed finding.
       if (onlyPairsTouching && !onlyPairsTouching.has(a.finding.id) && !onlyPairsTouching.has(b.finding.id)) continue;
+      if (pairPredicate && !pairPredicate(a.finding.id, b.finding.id)) continue;
       const f = a.finding; const g = b.finding;
       const grounds: ChainGrounding[] = [];
       const sameHost = Boolean(a.host && a.host === b.host);
@@ -471,6 +472,7 @@ export interface ChainAnalysisStats {
   capabilityRejectedPairs: number;
   created: number;
   durationMs: number;
+  completeness: AnalysisCompleteness;
 }
 
 export interface ChainAnalysisResult {
@@ -479,21 +481,46 @@ export interface ChainAnalysisResult {
   capabilities: FindingCapabilityProfile[];
 }
 
+const CHAIN_ANALYSIS_BOUNDS = { maxFindings: 256, maxAssets: 5000, maxCoverage: 4000, maxKnowledge: 1000, maxChains: 2000, maxPairGroundsSnapshot: 5000 };
+
 /** Graph-based multi-step chain proposal engine with capability transitions and persistent incremental analysis. */
 export class ChainEngine {
   constructor(private readonly deps: { chains: ChainRepo; findings: FindingRepo; assets?: AssetRepo; coverage?: CoverageRepo; knowledge?: KnowledgeRepo; cache?: AnalysisCacheRepo }) {}
 
-  private buildContext(task: Task): RelationshipContext {
+  private buildContextAudited(task: Task): { ctx: RelationshipContext; truncatedInputs: string[] } {
     const ctx: RelationshipContext = {};
-    try { ctx.assets = this.deps.assets?.list({ projectId: task.projectId, limit: 2000 }); } catch { /* optional */ }
-    try { ctx.assetEdges = this.deps.assets?.edges(task.projectId, undefined, 2000); } catch { /* optional */ }
-    try { ctx.coverage = this.deps.coverage?.list(task.id, { limit: 2000 }); } catch { /* optional */ }
-    try { ctx.knowledge = this.deps.knowledge?.list({ projectId: task.projectId, limit: 500 }); } catch { /* optional */ }
-    return ctx;
+    const truncatedInputs: string[] = [];
+    try {
+      if (this.deps.assets) {
+        const assets = this.deps.assets.listAll({ projectId: task.projectId }, { maxRows: CHAIN_ANALYSIS_BOUNDS.maxAssets });
+        ctx.assets = assets.items;
+        if (!assets.complete) truncatedInputs.push(`assets exceeded ${CHAIN_ANALYSIS_BOUNDS.maxAssets} rows`);
+      }
+      ctx.assetEdges = this.deps.assets?.edges(task.projectId, undefined, CHAIN_ANALYSIS_BOUNDS.maxAssets);
+      if ((ctx.assetEdges?.length ?? 0) >= CHAIN_ANALYSIS_BOUNDS.maxAssets) truncatedInputs.push(`asset edges reached ${CHAIN_ANALYSIS_BOUNDS.maxAssets} row bound`);
+    } catch { /* optional */ }
+    try {
+      if (this.deps.coverage) {
+        const coverage = this.deps.coverage.listAll(task.id, {}, { maxRows: CHAIN_ANALYSIS_BOUNDS.maxCoverage });
+        ctx.coverage = coverage.items;
+        if (!coverage.complete) truncatedInputs.push(`coverage exceeded ${CHAIN_ANALYSIS_BOUNDS.maxCoverage} rows`);
+      }
+    } catch { /* optional */ }
+    try {
+      if (this.deps.knowledge) {
+        const knowledge = this.deps.knowledge.listAll({ projectId: task.projectId }, { maxRows: CHAIN_ANALYSIS_BOUNDS.maxKnowledge });
+        ctx.knowledge = knowledge.items;
+        if (!knowledge.complete) truncatedInputs.push(`knowledge exceeded ${CHAIN_ANALYSIS_BOUNDS.maxKnowledge} rows`);
+      }
+    } catch { /* optional */ }
+    return { ctx, truncatedInputs };
   }
 
-  private contextHash(task: Task): string {
-    const ctx = this.buildContext(task);
+  private buildContext(task: Task): RelationshipContext {
+    return this.buildContextAudited(task).ctx;
+  }
+
+  private contextHashOf(ctx: RelationshipContext): string {
     const material = {
       assets: (ctx.assets ?? []).map((a) => [a.id, a.type, a.normalized, a.value, a.lastSeen]).sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
       assetEdges: (ctx.assetEdges ?? []).map((e) => [e.id, e.fromAssetId, e.toAssetId, e.relation]).sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
@@ -527,16 +554,27 @@ export class ChainEngine {
 
   analyze(task: Task, opts: { incremental?: boolean; force?: boolean } = {}): ChainAnalysisResult {
     const started = Date.now();
-    const promoted = this.deps.findings.list({ taskId: task.id, lifecycle: 'promoted', limit: 200 }).map((f) => this.deps.findings.get(f.id) ?? f).filter((f) => f.evidence.length > 0 && f.retestState !== 'fixed');
+    const truncatedInputs: string[] = [];
+    const promotedScan = this.deps.findings.listAll({ taskId: task.id, lifecycle: 'promoted' }, { batchSize: 1000, maxRows: 20000 });
+    if (!promotedScan.complete) truncatedInputs.push('promoted findings scan exceeded 20000 rows (paginated scan bounded)');
+    const eligible = promotedScan.items.map((f) => this.deps.findings.get(f.id) ?? f).filter((f) => f.evidence.length > 0 && f.retestState !== 'fixed');
+    const totalPromotedAvailable = eligible.length;
+    const promoted = eligible.slice(0, CHAIN_ANALYSIS_BOUNDS.maxFindings);
     const capabilities = capabilitySummary(promoted);
     const capById = new Map(capabilities.map((c) => [c.findingId, c]));
     const totalPairs = promoted.length * (promoted.length - 1);
+    let completeness = buildCompleteness({ analyzedFindings: promoted.length, totalPromotedFindings: totalPromotedAvailable, bounds: CHAIN_ANALYSIS_BOUNDS, truncatedInputs });
     if (promoted.length < 2) {
-      const stats: ChainAnalysisStats = { mode: 'full', cacheHit: false, totalFindings: promoted.length, changedFindingIds: promoted.map((f) => f.id), evaluatedPairs: 0, reusedPairs: 0, totalPairs, capabilityRejectedPairs: 0, created: 0, durationMs: Date.now() - started };
+      const stats: ChainAnalysisStats = { mode: 'full', cacheHit: false, totalFindings: promoted.length, changedFindingIds: promoted.map((f) => f.id), evaluatedPairs: 0, reusedPairs: 0, totalPairs, capabilityRejectedPairs: 0, created: 0, durationMs: Date.now() - started, completeness };
       return { created: [], stats, capabilities };
     }
-    const prior = this.deps.chains.list({ taskId: task.id, limit: 500 });
-    const contextHash = this.contextHash(task);
+    const priorScan = this.deps.chains.listAll({ taskId: task.id }, { batchSize: 500, maxRows: CHAIN_ANALYSIS_BOUNDS.maxChains });
+    if (!priorScan.complete) { truncatedInputs.push(`chains exceeded ${CHAIN_ANALYSIS_BOUNDS.maxChains} rows`); completeness = buildCompleteness({ analyzedFindings: promoted.length, totalPromotedFindings: totalPromotedAvailable, bounds: CHAIN_ANALYSIS_BOUNDS, truncatedInputs }); }
+    const prior = priorScan.items;
+    const contextAudit = this.buildContextAudited(task);
+    truncatedInputs.push(...contextAudit.truncatedInputs);
+    completeness = buildCompleteness({ analyzedFindings: promoted.length, totalPromotedFindings: totalPromotedAvailable, bounds: CHAIN_ANALYSIS_BOUNDS, truncatedInputs });
+    const contextHash = this.contextHashOf(contextAudit.ctx);
     const currentChainStateHash = this.chainStateHash(prior);
     const findingHashes: Record<string, string> = Object.fromEntries(capabilities.map((c) => [c.findingId, c.hash]));
     const inputHash = sha256(JSON.stringify({ findingHashes, contextHash, chainStateHash: currentChainStateHash })).slice(0, 32);
@@ -547,7 +585,7 @@ export class ChainEngine {
     } | undefined;
 
     if (!opts.force && prevData && prevData.inputHash === inputHash) {
-      const stats: ChainAnalysisStats = { mode: 'cached', cacheHit: true, totalFindings: promoted.length, changedFindingIds: [], evaluatedPairs: 0, reusedPairs: totalPairs, totalPairs, capabilityRejectedPairs: 0, created: 0, durationMs: Date.now() - started };
+      const stats: ChainAnalysisStats = { mode: 'cached', cacheHit: true, totalFindings: promoted.length, changedFindingIds: [], evaluatedPairs: 0, reusedPairs: totalPairs, totalPairs, capabilityRejectedPairs: 0, created: 0, durationMs: Date.now() - started, completeness };
       return { created: [], stats, capabilities };
     }
 
@@ -573,6 +611,22 @@ export class ChainEngine {
     const evaluatedPairs = totalPairsWithChange;
     const reusedPairs = Math.max(0, totalPairs - evaluatedPairs);
 
+    // Pre-compute which directed finding pairs could form a category+capability-compatible chain edge.
+    // Relationship grounding is then computed only for those pairs (bounded memory/time) and capability-incompatible pairs are counted explicitly.
+    const relevantPairs = new Set<string>();
+    let capabilityRejectedPairs = 0;
+    for (const a of promoted) {
+      for (const b of promoted) {
+        if (a.id === b.id) continue;
+        if (mode === 'incremental' && !changedSet.has(a.id) && !changedSet.has(b.id)) continue;
+        const categoryRelations = CHAIN_RELATIONS.filter((rel) => rel.from.test(a.category) && rel.to.test(b.category));
+        if (!categoryRelations.length) continue;
+        const pa = capById.get(a.id); const pb = capById.get(b.id);
+        const compatible = Boolean(pa && pb && categoryRelations.some((rel) => capabilityPairCompatible(rel.id, pa, pb).compatible));
+        if (compatible) relevantPairs.add(`${a.id}->${b.id}`);
+        else capabilityRejectedPairs++;
+      }
+    }
     const seen = this.existingKeys(task.id, prior);
     const rejectedExact = new Set(prior.filter((c) => c.status === 'rejected').map((c) => c.componentFindingIds.join('>')));
     const pairCounterevidence = new Map<string, string[]>();
@@ -592,20 +646,30 @@ export class ChainEngine {
         pairCounterevidence.set(key, arr);
       }
     }
-    const context = this.buildContext(task);
-    const idx = buildRelationshipIndex(promoted, context, mode === 'incremental' ? changedSet : undefined);
+    const context = contextAudit.ctx;
+    const idx = buildRelationshipIndex(promoted, context, mode === 'incremental' ? changedSet : undefined, (aId, bId) => relevantPairs.has(`${aId}->${bId}`));
     if (mode === 'incremental') {
       const merged = new Map(basePairGrounds);
       for (const [k, v] of idx.pairGrounds) merged.set(k, v);
       idx.pairGrounds = merged;
     }
     const created: Chain[] = [];
-    let capabilityRejectedPairs = 0;
+    let candidateEnumerationCapped = false;
+    let candidateAdditions = 0;
+    let pathExpansionChecks = 0;
     const candidates: Array<{ path: GroundedPath; title: string; severity: Severity; combinedImpact: string; score: number; rationale: string[]; capabilityMatches: Array<{ rule: string; providerId: string; consumerId: string; providerCapability: string; consumerCapability: string; reason: string }> }> = [];
 
+    const candidateAnswerLimitHit = (): boolean => {
+      if (candidateEnumerationCapped) return true;
+      candidateAdditions += 1;
+      if (candidateAdditions > 3000) { candidateEnumerationCapped = true; return true; }
+      return false;
+    };
     const addCandidate = (findingsPath: Finding[], relations: ChainRelation[], edgeGrounds: ChainGrounding[][]) => {
       const first = findingsPath[0]; const last = findingsPath[findingsPath.length - 1];
       if (!first || !last) return;
+      if (candidateAnswerLimitHit()) return;
+      if (candidateAnswerLimitHit()) return;
       if (mode === 'incremental' && !findingsPath.some((f) => changedSet.has(f.id))) return;
       if (findingsPath.map((f) => f.id).join('>') && rejectedExact.has(findingsPath.map((f) => f.id).join('>'))) return;
       const key = findingsPath.map((f) => f.id).sort().join('|') + '|rules:' + relations.map((r) => r.id).join('>');
@@ -616,9 +680,9 @@ export class ChainEngine {
         const rel = relations[i]!;
         const provider = capById.get(findingsPath[i]!.id);
         const consumer = capById.get(findingsPath[i + 1]!.id);
-        if (!provider || !consumer) { capabilityRejectedPairs++; return; }
+        if (!provider || !consumer) { return; }
         const compat = capabilityPairCompatible(rel.id, provider, consumer);
-        if (!compat.compatible) { capabilityRejectedPairs++; return; }
+        if (!compat.compatible) { return; }
         capabilityMatches.push({ rule: rel.id, providerId: provider.findingId, consumerId: consumer.findingId, providerCapability: compat.matchedProvider ?? '', consumerCapability: compat.matchedConsumer ?? '', reason: compat.reason });
       }
       const counterevidence: string[] = [];
@@ -656,9 +720,11 @@ export class ChainEngine {
       }
     }
     const visit = (path: Finding[], rels: ChainRelation[], grounds: ChainGrounding[][], depth: number, maxDepth: number) => {
-      if (depth >= 3 || depth >= maxDepth) return;
+      if (candidateEnumerationCapped || depth >= 3 || depth >= maxDepth) return;
       const last = path[path.length - 1]!;
       for (const next of promoted) {
+        pathExpansionChecks += 1;
+        if (pathExpansionChecks > 150000) { candidateEnumerationCapped = true; return; }
         if (path.some((p) => p.id === next.id)) continue;
         if (path.some((p) => p.category === next.category)) continue;
         const pairGrounds = idx.pairGrounds.get(`${last.id}->${next.id}`) ?? [];
@@ -713,14 +779,18 @@ export class ChainEngine {
       });
       created.push(chain);
     }
-    const stats: ChainAnalysisStats = { mode, cacheHit: false, totalFindings: promoted.length, changedFindingIds: changedIds, evaluatedPairs, reusedPairs, totalPairs, capabilityRejectedPairs, created: created.length, durationMs: Date.now() - started };
+    if (candidateEnumerationCapped) truncatedInputs.push('chain candidate/path enumeration capped for memory-bounded analysis (top-ranked proposals only)');
+    const pairGroundsStored = Math.min(idx.pairGrounds.size, CHAIN_ANALYSIS_BOUNDS.maxPairGroundsSnapshot);
+    if (idx.pairGrounds.size > CHAIN_ANALYSIS_BOUNDS.maxPairGroundsSnapshot) truncatedInputs.push(`pair-ground snapshot capped at ${CHAIN_ANALYSIS_BOUNDS.maxPairGroundsSnapshot} of ${idx.pairGrounds.size} grounded pairs (current analysis still evaluated all analyzed findings)`);
+    completeness = buildCompleteness({ analyzedFindings: promoted.length, totalPromotedFindings: totalPromotedAvailable, bounds: CHAIN_ANALYSIS_BOUNDS, truncatedInputs });
+    const stats: ChainAnalysisStats = { mode, cacheHit: false, totalFindings: promoted.length, changedFindingIds: changedIds, evaluatedPairs, reusedPairs, totalPairs, capabilityRejectedPairs, created: created.length, durationMs: Date.now() - started, completeness };
     if (this.deps.cache) {
-      const after = this.deps.chains.list({ taskId: task.id, limit: 500 });
-      const afterHash = this.chainStateHash(after);
+      const afterScan = this.deps.chains.listAll({ taskId: task.id }, { batchSize: 500, maxRows: CHAIN_ANALYSIS_BOUNDS.maxChains });
+      const afterHash = this.chainStateHash(afterScan.items);
       const snapshotInputHash = sha256(JSON.stringify({ findingHashes, contextHash, chainStateHash: afterHash })).slice(0, 32);
       this.deps.cache.set(task.id, 'chains:snapshot', snapshotInputHash, {
         inputHash: snapshotInputHash, contextHash, chainStateHash: afterHash, findingHashes,
-        pairGrounds: [...idx.pairGrounds.entries()].slice(0, 5000), updatedAt: new Date().toISOString(),
+        pairGrounds: [...idx.pairGrounds.entries()].slice(0, CHAIN_ANALYSIS_BOUNDS.maxPairGroundsSnapshot), completeness, updatedAt: new Date().toISOString(),
       });
       this.deps.cache.set(task.id, 'chains:last_stats', snapshotInputHash, stats as unknown as Record<string, unknown>);
     }
@@ -732,8 +802,13 @@ export class ChainEngine {
   }
 
   graph(taskId: string): { nodes: Array<{ findingId: string; title: string; category: string; severity: string; endpoint: string; parameter: string; evidenceCount: number }>; edges: Array<{ from: string; to: string; relation: string; relationClass?: string; rationale?: string; weight?: number; grounds?: ChainGrounding[] }>; chains: Chain[]; capabilities: FindingCapabilityProfile[] } {
-    const findings = this.deps.findings.list({ taskId, lifecycle: 'promoted', limit: 200 }).map((f) => this.deps.findings.get(f.id) ?? f);
-    const chains = this.deps.chains.list({ taskId, limit: 200 });
+    const fScan = this.deps.findings.listAll({ taskId, lifecycle: 'promoted' }, { maxRows: 1000 });
+    const findings = fScan.items.slice(0, 500).map((f) => this.deps.findings.get(f.id) ?? f);
+    const cScan = this.deps.chains.listAll({ taskId }, { maxRows: 1000 });
+    const chains = cScan.items.slice(0, 500);
+    const graphTruncated: string[] = [];
+    if (fScan.items.length > findings.length || !fScan.complete) graphTruncated.push(`graph promoted findings capped at 500 of ${fScan.items.length}`);
+    if (cScan.items.length > chains.length || !cScan.complete) graphTruncated.push(`graph chains capped at 500 of ${cScan.items.length}`);
     const projectId = findings[0]?.projectId ?? chains[0]?.projectId;
     const ctx: RelationshipContext = {};
     try { if (projectId) { ctx.assets = this.deps.assets?.list({ projectId, limit: 2000 }); ctx.assetEdges = this.deps.assets?.edges(projectId, undefined, 2000); } } catch { /* optional */ }
@@ -745,6 +820,6 @@ export class ChainEngine {
       for (const fid of c.componentFindingIds) edges.push({ from: c.id, to: fid, relation: c.status === 'verified' ? 'verified-chain-component' : 'proposed-chain-component' });
       for (const r of c.relations ?? []) edges.push({ from: c.id, to: String(r.fromFindingId ?? ''), relation: `chain-relation:${String(r.relation ?? '')}`, relationClass: String(r.relationClass ?? ''), rationale: String(r.rationale ?? ''), grounds: Array.isArray(r.grounds) ? r.grounds as ChainGrounding[] : undefined });
     }
-    return { nodes: findings.map((f) => ({ findingId: f.id, title: f.title, category: f.category, severity: f.severity, endpoint: f.endpoint, parameter: f.parameter ?? '', evidenceCount: f.evidence.length })), edges, chains, capabilities: capabilitySummary(findings) } as ReturnType<ChainEngine['graph']> & { capabilities: FindingCapabilityProfile[] };
+    return { nodes: findings.map((f) => ({ findingId: f.id, title: f.title, category: f.category, severity: f.severity, endpoint: f.endpoint, parameter: f.parameter ?? '', evidenceCount: f.evidence.length })), edges, chains, capabilities: capabilitySummary(findings), completeness: buildCompleteness({ analyzedFindings: findings.length, totalPromotedFindings: fScan.items.length, bounds: { maxGraphFindings: 500, maxGraphChains: 500 }, truncatedInputs: graphTruncated }) } as ReturnType<ChainEngine['graph']> & { capabilities: FindingCapabilityProfile[]; completeness: AnalysisCompleteness };
   }
 }

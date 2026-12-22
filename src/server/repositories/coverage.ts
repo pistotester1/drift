@@ -348,7 +348,7 @@ export class CoverageRepo {
     return r ? map(r) : undefined;
   }
 
-  list(taskId: string, filter: { vulnClass?: string; endpoint?: string; status?: string; identity?: string; asset?: string; parameter?: string; location?: string; authState?: string; methodology?: string; verificationState?: string; source?: string; limit?: number } = {}): CoverageEntry[] {
+  list(taskId: string, filter: { vulnClass?: string; endpoint?: string; status?: string; identity?: string; asset?: string; parameter?: string; location?: string; authState?: string; methodology?: string; verificationState?: string; source?: string; limit?: number; offset?: number } = {}): CoverageEntry[] {
     const where = ['task_id = ?'];
     const params: (string | number)[] = [taskId];
     if (filter.vulnClass) { where.push('vuln_class = ?'); params.push(filter.vulnClass); }
@@ -362,7 +362,24 @@ export class CoverageRepo {
     if (filter.methodology) { where.push('methodology = ?'); params.push(filter.methodology); }
     if (filter.verificationState) { where.push('verification_state = ?'); params.push(filter.verificationState); }
     if (filter.source) { where.push('source = ?'); params.push(filter.source); }
-    return this.db.all<CoverageRow>(`SELECT * FROM test_coverage WHERE ${where.join(' AND ')} ORDER BY updated_at DESC LIMIT ?`, ...params, Math.min(Math.max(filter.limit ?? 500, 1), 4000)).map(map);
+    const limit = Math.min(Math.max(filter.limit ?? 500, 1), 4000);
+    const offset = Math.max(filter.offset ?? 0, 0);
+    return this.db.all<CoverageRow>(`SELECT * FROM test_coverage WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`, ...params, limit, offset).map(map);
+  }
+
+  listAll(taskId: string, filter: { status?: string; vulnClass?: string; identity?: string; authState?: string; parameter?: string; location?: string } = {}, opts: { batchSize?: number; maxRows?: number } = {}): { items: CoverageEntry[]; complete: boolean; totalScanned: number } {
+    const batchSize = Math.min(Math.max(opts.batchSize ?? 2000, 1), 4000);
+    const maxRows = Math.max(1, opts.maxRows ?? 40000);
+    const items: CoverageEntry[] = [];
+    let offset = 0;
+    while (items.length < maxRows) {
+      const batch = this.list(taskId, { ...filter, limit: batchSize, offset });
+      items.push(...batch.slice(0, maxRows - items.length));
+      offset += batch.length;
+      if (batch.length < batchSize) return { items, complete: true, totalScanned: items.length };
+      if (offset >= maxRows) break;
+    }
+    return { items, complete: false, totalScanned: items.length };
   }
 
   listParameters(taskId: string, filter: { endpoint?: string; method?: string; parameter?: string; location?: string; source?: string; limit?: number } = {}): CoverageParameter[] {

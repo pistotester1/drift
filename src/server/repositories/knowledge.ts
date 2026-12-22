@@ -123,7 +123,7 @@ export class KnowledgeRepo {
     return rows.length === 1 ? mapRow(rows[0]) : undefined;
   }
 
-  list(filter: { projectId?: string; taskId?: string; category?: string; search?: string; limit?: number } = {}): KnowledgeEntry[] {
+  list(filter: { projectId?: string; taskId?: string; category?: string; search?: string; limit?: number; offset?: number } = {}): KnowledgeEntry[] {
     const where: string[] = [];
     const params: (string | number)[] = [];
     if (filter.projectId) {
@@ -144,9 +144,25 @@ export class KnowledgeRepo {
       params.push(q, q, q, q);
     }
     const limit = Math.min(Math.max(filter.limit ?? 100, 1), 500);
+    const offset = Math.max(filter.offset ?? 0, 0);
     return this.db
-      .all<KnowledgeRow>(`SELECT * FROM knowledge_entries ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY updated_at DESC LIMIT ?`, ...params, limit)
+      .all<KnowledgeRow>(`SELECT * FROM knowledge_entries ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`, ...params, limit, offset)
       .map(mapRow);
+  }
+
+  listAll(filter: { projectId?: string; taskId?: string; category?: string; search?: string } = {}, opts: { batchSize?: number; maxRows?: number } = {}): { items: KnowledgeEntry[]; complete: boolean; totalScanned: number } {
+    const batchSize = Math.min(Math.max(opts.batchSize ?? 500, 1), 500);
+    const maxRows = Math.max(1, opts.maxRows ?? 20000);
+    const items: KnowledgeEntry[] = [];
+    let offset = 0;
+    while (items.length < maxRows) {
+      const batch = this.list({ ...filter, limit: batchSize, offset });
+      items.push(...batch.slice(0, maxRows - items.length));
+      offset += batch.length;
+      if (batch.length < batchSize) return { items, complete: true, totalScanned: items.length };
+      if (offset >= maxRows) break;
+    }
+    return { items, complete: false, totalScanned: items.length };
   }
 
   counts(projectId: string): Record<string, number> {

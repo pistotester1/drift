@@ -422,6 +422,16 @@ export class Orchestrator {
   recoverAfterRestart(): number {
     let recovered = 0;
     try { this.deps.runs.markInterrupted(); } catch { /* best effort */ }
+    try {
+      const interruptedPromos = this.deps.promotionRetests.failInterrupted('Interrupted by server restart; old promotion retest run cannot be reused');
+      for (const pr of interruptedPromos) {
+        this.deps.lifecycleEvents?.add({ findingId: pr.findingId, taskId: pr.taskId, stage: 'automatic_promotion_retest', decision: 'interrupted', details: { promotionRetestId: pr.id, runId: pr.runId, sessionId: pr.sessionId, reason: 'Server restart interrupted active promotion retest; fresh run required' }, actor: 'system' });
+        const f = this.deps.findings.get(pr.findingId);
+        if (f && f.verificationStatus === 'confirmed' && ['retest_pending', 'verified'].includes(f.lifecycle ?? '')) {
+          this.deps.findings.update(pr.findingId, { lifecycle: 'retest_pending' });
+        }
+      }
+    } catch { /* best effort */ }
     const active = this.deps.tasks.list({ status: 'running,waiting_approval,stopping', limit: 500 });
     for (const task of active) {
       this.deps.approvals.cancelPendingForTask(task.id, 'Interrupted by server restart');
@@ -2104,6 +2114,10 @@ export class Orchestrator {
       holder.run = await this.launchPiRun(taskId, 'retest', { finding, promotionRetest: promo, purpose: 'promotion_retest' });
     });
     const run = holder.run;
+    if (run) {
+      // Persist exact run/session ownership for this retest attempt as soon as the agent run exists.
+      this.deps.promotionRetests.update(promo.id, { runId: run.runDbId, sessionId: run.sessionId ?? promo.sessionId });
+    }
     if (!run) {
       const t = this.deps.tasks.get(taskId);
       if (t) this.deps.lifecycle.failPromotionRetest(t, finding.id, promo, 'Task was not running; automatic retest was not launched');
@@ -2365,6 +2379,24 @@ export class Orchestrator {
             progressNote: `Verification & promotion pipeline: ${resolved}/${all.length} candidate(s) processed; ${promotedCount} promoted`,
           });
           this.emitTask(taskId);
+        }
+      }
+      // Recovery/resume: confirmed candidates whose pre-promotion retest was interrupted or whose lifecycle still awaits promotion are retried with a fresh run/session.
+      const retryTask = this.deps.tasks.get(taskId);
+      if (retryTask && retryTask.status === 'running') {
+        const awaiting = this.deps.findings.list({ taskId, verificationStatus: 'confirmed', lifecycle: 'verified,retest_pending,retested', limit: 1000 });
+        for (const candidate of awaiting) {
+          const latestPromo = this.deps.promotionRetests.listForFinding(candidate.id)[0];
+          const cur = this.deps.tasks.get(taskId);
+          if (!cur || cur.status !== 'running') break;
+          if (latestPromo && latestPromo.status === 'completed' && latestPromo.verdict === 'still_present') {
+            // Completed retest interrupted before quality-gate application: evaluate gate now (never re-run identical promotion unnecessarily).
+            if (!cur || cur.status !== 'running') break;
+            const refreshed = this.deps.findings.get(candidate.id);
+            if (refreshed && refreshed.lifecycle === 'retested') await this.deps.lifecycle.evaluateAndApply(cur, candidate.id, 'quality_gate');
+            continue;
+          }
+          await this.runPromotionRetestAndQualityGate(taskId, candidate);
         }
       }
       const finalTask = this.deps.tasks.get(taskId);

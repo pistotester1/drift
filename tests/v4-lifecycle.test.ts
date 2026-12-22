@@ -79,15 +79,16 @@ function createCandidate(p: Platform, task: Task, n: number, opts: CandidateOpts
   }
   if ((opts.autoRetest ?? 'still_present') !== 'none') {
     const f2 = p.findings.get(finding.id)!;
-    const promo = p.lifecycle.beginPromotionRetest(task, f2);
-    const rtBase = p.traffic.add({ taskId: task.id, role: 'retest', method: 'GET', url: endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>fresh retest baseline without payload</html>', responseTruncated: false, durationMs: 4, error: null, agentName: 'auto-retester', sessionId: 'rs-unit', runId: null, toolName: 'drift_http' });
-    const rt = p.traffic.add({ taskId: task.id, role: 'retest', method: 'GET', url: attackEndpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: opts.autoRetest === 'fixed' ? '<html>encoded &lt;script&gt;alert(1)&lt;/script&gt;</html>' : '<html>fresh retest raw <script>alert(1)</script></html>', responseTruncated: false, durationMs: 4, error: null, agentName: 'auto-retester', sessionId: 'rs-unit', runId: null, toolName: 'drift_http' });
+    const retestRunId = `run_v4_retest_${finding.id}`;
+    const promo = p.lifecycle.beginPromotionRetest(task, f2, 'rs-unit', retestRunId);
+    const rtBase = p.traffic.add({ taskId: task.id, role: 'retest', method: 'GET', url: endpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: '<html>fresh retest baseline without payload</html>', responseTruncated: false, durationMs: 4, error: null, agentName: 'auto-retester', sessionId: 'rs-unit', runId: retestRunId, toolName: 'drift_http' });
+    const rt = p.traffic.add({ taskId: task.id, role: 'retest', method: 'GET', url: attackEndpoint, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody: opts.autoRetest === 'fixed' ? '<html>encoded &lt;script&gt;alert(1)&lt;/script&gt;</html>' : '<html>fresh retest raw <script>alert(1)</script></html>', responseTruncated: false, durationMs: 4, error: null, agentName: 'auto-retester', sessionId: 'rs-unit', runId: retestRunId, toolName: 'drift_http' });
     rtId = rt.id;
     const mode = opts.autoRetest ?? 'still_present';
     if (mode === 'failed') {
       p.lifecycle.failPromotionRetest(task, finding.id, promo, 'Retest session crashed before verdict');
     } else {
-      p.lifecycle.completePromotionRetest(task, finding.id, promo, mode as 'still_present' | 'fixed' | 'inconclusive' | 'partial', `Retest outcome ${mode}: fresh evidence compared against original behavior.`, `Independently re-executed the request and observed ${mode} with fresh evidence and comparison control.`, { traffic_ids: [rtBase.id, rtId], notes: 'fresh retest evidence', sessionId: 'rs-unit' }, { original: { verifiedAt: new Date().toISOString() }, retest: { verdict: mode } });
+      p.lifecycle.completePromotionRetest(task, finding.id, promo, mode as 'still_present' | 'fixed' | 'inconclusive' | 'partial', `Retest outcome ${mode}: fresh evidence compared against original behavior.`, `Independently re-executed the request and observed ${mode} with fresh evidence and comparison control.`, { traffic_ids: [rtBase.id, rtId], notes: 'fresh retest evidence', sessionId: 'rs-unit', runId: retestRunId }, { original: { verifiedAt: new Date().toISOString() }, retest: { verdict: mode } });
     }
   }
   return { finding: p.findings.get(finding.id)!, verifyTrafficId: vtId, retestTrafficId: rtId };

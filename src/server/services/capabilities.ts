@@ -191,3 +191,36 @@ export function capabilityPairCompatible(relationId: string, provider: FindingCa
 export function capabilitySummary(findings: Finding[]): FindingCapabilityProfile[] {
   return findings.map(deriveCapabilityProfile).sort((a, b) => a.findingId.localeCompare(b.findingId));
 }
+
+export interface AnalysisCompleteness {
+  complete: boolean;
+  analyzedFindings: number;
+  totalPromotedFindings: number;
+  omittedFindings: number;
+  truncatedInputs: string[];
+  reasons: string[];
+  bounds: Record<string, number>;
+}
+
+export function buildCompleteness(input: {
+  analyzedFindings: number;
+  totalPromotedFindings: number;
+  bounds: Record<string, number>;
+  truncatedInputs?: string[];
+  additionalReasons?: string[];
+}): AnalysisCompleteness {
+  const truncatedInputs = [...new Set(input.truncatedInputs ?? [])];
+  const omittedFindings = Math.max(0, input.totalPromotedFindings - input.analyzedFindings);
+  const reasons: string[] = [...(input.additionalReasons ?? [])];
+  if (omittedFindings > 0) reasons.push(`promoted findings beyond analysis bound: analyzed ${input.analyzedFindings}/${input.totalPromotedFindings} (${omittedFindings} omitted)`);
+  for (const t of truncatedInputs) reasons.push(`input bound reached: ${t}`);
+  return {
+    complete: omittedFindings === 0 && truncatedInputs.length === 0 && reasons.length === 0,
+    analyzedFindings: input.analyzedFindings,
+    totalPromotedFindings: input.totalPromotedFindings,
+    omittedFindings,
+    truncatedInputs,
+    reasons: [...new Set(reasons)],
+    bounds: input.bounds,
+  };
+}

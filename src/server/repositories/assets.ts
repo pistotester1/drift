@@ -94,7 +94,7 @@ export class AssetRepo {
     return rows.length === 1 ? mapRow(rows[0]) : undefined;
   }
 
-  list(filter: { projectId?: string; type?: string; search?: string; limit?: number } = {}): Asset[] {
+  list(filter: { projectId?: string; type?: string; search?: string; limit?: number; offset?: number } = {}): Asset[] {
     const where: string[] = [];
     const params: (string | number)[] = [];
     if (filter.projectId) {
@@ -110,7 +110,24 @@ export class AssetRepo {
       const q = `%${filter.search}%`;
       params.push(q, q, q);
     }
-    return this.db.all<AssetRow>(`SELECT * FROM assets ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY last_seen DESC LIMIT ?`, ...params, Math.min(Math.max(filter.limit ?? 300, 1), 2000)).map(mapRow);
+    const limit = Math.min(Math.max(filter.limit ?? 300, 1), 2000);
+    const offset = Math.max(filter.offset ?? 0, 0);
+    return this.db.all<AssetRow>(`SELECT * FROM assets ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY last_seen DESC, id DESC LIMIT ? OFFSET ?`, ...params, limit, offset).map(mapRow);
+  }
+
+  listAll(filter: { projectId?: string; type?: string; search?: string } = {}, opts: { batchSize?: number; maxRows?: number } = {}): { items: Asset[]; complete: boolean; totalScanned: number } {
+    const batchSize = Math.min(Math.max(opts.batchSize ?? 1000, 1), 2000);
+    const maxRows = Math.max(1, opts.maxRows ?? 50000);
+    const items: Asset[] = [];
+    let offset = 0;
+    while (items.length < maxRows) {
+      const batch = this.list({ ...filter, limit: batchSize, offset });
+      items.push(...batch.slice(0, maxRows - items.length));
+      offset += batch.length;
+      if (batch.length < batchSize) return { items, complete: true, totalScanned: items.length };
+      if (offset >= maxRows) break;
+    }
+    return { items, complete: false, totalScanned: items.length };
   }
 
   summary(projectId?: string): { total: number; byType: Record<string, number> } {

@@ -22,13 +22,30 @@ export class ImpactRepo {
     return rows.length === 1 ? map(rows[0]) : undefined;
   }
   getByTask(taskId: string): ImpactAssessment | undefined { const r = this.db.get<Row>(`SELECT * FROM impact_assessments WHERE task_id = ? ORDER BY created_at DESC LIMIT 1`, taskId); return r ? map(r) : undefined; }
-  list(filter: { taskId?: string; findingId?: string; projectId?: string; status?: string; limit?: number } = {}): ImpactAssessment[] {
+  list(filter: { taskId?: string; findingId?: string; projectId?: string; status?: string; limit?: number; offset?: number } = {}): ImpactAssessment[] {
     const where: string[] = []; const params: (string | number)[] = [];
     if (filter.taskId) { where.push('task_id = ?'); params.push(filter.taskId); }
     if (filter.findingId) { where.push('finding_id = ?'); params.push(filter.findingId); }
     if (filter.projectId) { where.push('project_id = ?'); params.push(filter.projectId); }
     if (filter.status) { where.push('status = ?'); params.push(filter.status); }
-    return this.db.all<Row>(`SELECT * FROM impact_assessments ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC LIMIT ?`, ...params, Math.min(Math.max(filter.limit ?? 200, 1), 500)).map(map);
+    const limit = Math.min(Math.max(filter.limit ?? 200, 1), 500);
+    const offset = Math.max(filter.offset ?? 0, 0);
+    return this.db.all<Row>(`SELECT * FROM impact_assessments ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, ...params, limit, offset).map(map);
+  }
+
+  listAll(filter: { taskId?: string; findingId?: string; projectId?: string; status?: string } = {}, opts: { batchSize?: number; maxRows?: number } = {}): { items: ImpactAssessment[]; complete: boolean; totalScanned: number } {
+    const batchSize = Math.min(Math.max(opts.batchSize ?? 500, 1), 500);
+    const maxRows = Math.max(1, opts.maxRows ?? 10000);
+    const items: ImpactAssessment[] = [];
+    let offset = 0;
+    while (items.length < maxRows) {
+      const batch = this.list({ ...filter, limit: batchSize, offset });
+      items.push(...batch.slice(0, maxRows - items.length));
+      offset += batch.length;
+      if (batch.length < batchSize) return { items, complete: true, totalScanned: items.length };
+      if (offset >= maxRows) break;
+    }
+    return { items, complete: false, totalScanned: items.length };
   }
   update(id: string, patch: Partial<Pick<ImpactAssessment, 'status' | 'testedPath' | 'demonstratedImpact' | 'additionalSeverity' | 'reasoning' | 'limitations' | 'evidence' | 'verificationSessionId'>>): ImpactAssessment | undefined {
     const cur = this.get(id); if (!cur) return undefined;

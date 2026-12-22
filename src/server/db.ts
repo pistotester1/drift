@@ -693,6 +693,7 @@ export class Database {
         evidence_json TEXT NOT NULL DEFAULT '{}',
         comparison_json TEXT,
         session_id TEXT,
+        run_id TEXT,
         error TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
         completed_at TEXT
@@ -1072,6 +1073,9 @@ export class Database {
       );
 
     `);
+    // 0.6.1 additive ownership hardening: persist the exact execution run that produced each promotion retest.
+    // Legacy rows remain readable with run_id = NULL and can never satisfy strict retest provenance.
+    this.ensureColumn('promotion_retests', 'run_id', 'TEXT');
     this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '8') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
   }
 }

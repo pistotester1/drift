@@ -1,8 +1,21 @@
-# DRIFT Test Report — current pre-1.0 line (0.6.0 Milestone G) with historical records
+# DRIFT Test Report — current pre-1.0 line (0.6.1) with historical records
 
 Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed.
 
-> **Versioning note:** product version is **0.6.0** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema is **8** (v5 through 0.3.1; v6 parameter-aware coverage in 0.3.2; v7 encrypted identities in 0.4.1; v8 OAST ledger + analysis cache in 0.5.0; unchanged in 0.5.1 and 0.6.0). This remains a pre-1.0 release; no 1.0.0 stability claim is made. The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+> **Versioning note:** product version is **0.6.1** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema is **8** (v5 through 0.3.1; v6 parameter-aware coverage in 0.3.2; v7 encrypted identities in 0.4.1; v8 OAST ledger + analysis cache in 0.5.0; unchanged through 0.6.0 with additive retest run ownership column in 0.6.1). This remains a pre-1.0 release; no 1.0.0 stability claim is made. The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+
+## 0.6.1 Core engineering, security & reliability hardening
+
+- Typecheck: PASS (`npm run typecheck`); server/dashboard build PASS (`npm run build`).
+- New `tests/hardening-0_6_1.test.ts` (3 tests):
+  1. Retest run ownership: schema `promotion_retests.run_id` column, exact run/session binding pass, cross-run/session/stale failed attempt/task-finding mismatch/missing runId/legacy row rejection, restart persistence and interrupted-attempt failure/no-reuse.
+  2. Evidence/OAST integrity: symlink outside evidence directory rejected; OAST signed-field tamper, ledger interaction tamper, artifact-ID substitution, cross-task reuse, verifier replay, 16 KB callback limit (413) and expiry (404) tested.
+  3. Scale/completeness: 300 promoted findings + 1500 assets, chain bound 256 with explicit `complete:false`/omitted 44/reasons/bounds, cached repeat preserves completeness, impact 300 findings explicit complete, API lastAnalysis exposes completeness; runtime/memory diagnostics recorded in test output.
+- Updated `tests/multi-target-benchmark-0_6_0.test.ts` for corrected candidate-level methodology (2 false drafts individually identified with explicit blocking reasons, method/parameter/origin matching, incomplete-task status, task-scoped evidence isolation). Corrected benchmark artifacts generated at `docs/BENCHMARK_0_6_1.{json,md}`; historical 0.6.0 artifacts preserved.
+- Added current-version engineering audit `docs/AUDIT_0_6_1.md`; updated `docs/SECURITY.md`; expanded `.github/workflows/ci.yml` + tracked `docs/ci-example.yml`.
+- Focused verification: `tests/hardening-0_6_1.test.js`, `tests/multi-target-benchmark-0_6_0.test.js`, `tests/hardening-0_2_1.test.js`, `tests/incremental-capabilities-0_5_1.test.js`, `tests/oast-blind-0_5_0.test.js`, `tests/v4-lifecycle.test.js`, `tests/evidence-hardening.test.js`, `tests/v5-core.test.js`, `tests/v5-resilience-tools.test.js`, `tests/coverage-intelligence-0_3_2.test.js` all pass.
+- Final full Linux suite at 0.6.1: **148 tests · 146 passed · 0 failed · 2 skipped** (Wine/Windows skipped by default; live TokenRouter skipped without env key), ~420s (`npm test`, includes server+web build).
+- Wine/win32 Node compatibility re-run at 0.6.1: **1 passed · 0 failed** (~123s).
 
 ## 0.6.0 Milestone G — end-to-end multi-target agent benchmarks and final pre-1.0 verification (schema v8 unchanged)
 

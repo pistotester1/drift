@@ -125,3 +125,12 @@ Implemented in `src/server/security/network.ts` and `src/server/scope.ts`, appli
 - **Chat authorization gates:** Chat-to-Hunt creates no task without a verified policy covering the target (manual operator authorization or discovered official policy); otherwise it asks for explicit scope/authorization. Chat conversations have isolated persisted memory/context; task creation preserves authorization note, scope, policy, approval policy and autonomy. Steer/pause/resume/stop/cancel/restart/retest actions go through the same authenticated orchestrator controls and audit log.
 - **No secret exposure:** coupons/tokens/keys/prompt injection tests assert provider keys and webhook secrets never appear in API/UI/logs/reports; `TOKENROUTER_API_KEY` is only read from the environment for optional live tests and never written to files/logs/commits.
 - **Limits:** automated policy discovery only covers public sources it can safely fetch; it can miss programs requiring authentication/JS. Operators must review discovered policy before relying on it. Benchmarks are synthetic local labs and do not guarantee real-world model performance.
+
+
+## 0.6.1 current-version security hardening notes
+
+- Promotion retest evidence now requires exact persisted run/session/task/finding ownership; legacy/failed/interrupted attempts remain readable but can never satisfy automatic promotion provenance. Crash recovery marks interrupted retest runs failed and requires a fresh run.
+- Artifact verification opens files with `O_NOFOLLOW` where available and hashes the same fstat-checked file descriptor after realpath containment validation.
+- OAST receipts remain HMAC-bound to persisted ledger rows; adversarial tests cover signed-field tampering, ledger interaction mutation, artifact-ID substitution, cross-task reuse, verifier replay, callback body caps and expiry.
+- Chain/impact analyses use paginated bounded inputs with explicit completeness indicators; truncated/omitted inputs are reported and never silently dropped.
+- Historical audit documents (`AUDIT_V5.md`, etc.) are preserved as historical records; see `docs/AUDIT_0_6_1.md` for the current baseline audit.

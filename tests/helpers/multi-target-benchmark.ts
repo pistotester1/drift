@@ -1,4 +1,4 @@
-// DRIFT 0.6.0 end-to-end multi-target agent benchmark.
+// DRIFT 0.6.1+ end-to-end multi-target agent benchmark (corrected candidate-level methodology).
 // Runs real Pi agent sessions through the real orchestrator/gateway/verification/retest/quality-gate/
 // OAST/chain-impact pipeline against three distinct local authorized targets simultaneously, driven
 // by deterministic scripted LLM servers (one isolated provider per target).
@@ -105,7 +105,7 @@ function wilson(k: number, n: number): { k: number; n: number; rate: number; ci9
   return { k, n, rate: Number(rate.toFixed(4)), ci95: [Number(Math.max(0, center - margin).toFixed(4)), Number(Math.min(1, center + margin).toFixed(4))] };
 }
 
-interface ExpectedFinding { category: string; path: string; label: string }
+interface ExpectedFinding { category: string; path: string; method: string; parameter?: string; label: string }
 interface TargetSpec {
   id: string;
   label: string;
@@ -118,6 +118,37 @@ interface TargetSpec {
 
 function pathnameOf(url: string): string {
   try { return new URL(url).pathname.replace(/\/+$/, '') || '/'; } catch { return url.split('?')[0] ?? url; }
+}
+
+function findingOrigin(endpoint: string): string {
+  try { return new URL(endpoint).origin; } catch { return ''; }
+}
+
+function matchesGroundTruth(finding: { category: string; endpoint: string; method?: string; parameter?: string }, expected: ExpectedFinding, targetOrigin: string): boolean {
+  if (String(finding.category).toLowerCase() !== expected.category.toLowerCase()) return false;
+  if (findingOrigin(finding.endpoint) !== targetOrigin) return false;
+  if (pathnameOf(finding.endpoint) !== expected.path) return false;
+  if (String(finding.method ?? 'GET').toUpperCase() !== expected.method.toUpperCase()) return false;
+  if (expected.parameter !== undefined && String(finding.parameter ?? '') !== expected.parameter) return false;
+  return true;
+}
+
+function candidateBlockingReasons(t: TestServer, findingId: string): string[] {
+  const f = t.platform.findings.get(findingId);
+  const reasons: string[] = [];
+  if (!f) return ['finding missing from store'];
+  if (f.qualityGate?.reasons?.length) reasons.push(...f.qualityGate.reasons.map((r) => `quality gate: ${r}`));
+  if (f.qualityGate?.checks?.length) for (const c of f.qualityGate.checks) if (!c.passed) reasons.push(`quality gate check ${c.id}: ${c.detail}`);
+  if (f.policyReason) reasons.push(`policy: ${f.policyReason}`);
+  const ver = (f.verification ?? {}) as Record<string, unknown>;
+  const verdict = String(ver.verdict ?? '');
+  if (verdict) reasons.push(`verification verdict=${verdict}: ${String(ver.reasoning ?? '').slice(0, 240)}`);
+  for (const pr of t.platform.promotionRetests.listForFinding(findingId)) {
+    if (pr.status !== 'running') reasons.push(`automatic promotion retest ${pr.status}${pr.verdict ? ` verdict=${pr.verdict}` : ''}: ${pr.summary || pr.error || pr.reasoning}`.slice(0, 320));
+    if (pr.status === 'completed' && pr.verdict === 'still_present') reasons.pop(); // still_present is not a blocking reason
+  }
+  if (f.lifecycle !== 'promoted' && reasons.length === 0) reasons.push(`not promoted (lifecycle=${f.lifecycle ?? 'unknown'}, verificationStatus=${f.verificationStatus}) — no explicit blocking reason recorded`);
+  return [...new Set(reasons)];
 }
 
 export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise<Record<string, unknown>> {
@@ -135,9 +166,9 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
   const t = await startTestServer();
   try {
     const specsBase: Array<Omit<TargetSpec, 'lab'> & { labUrl: string; key: string }> = [
-      { id: 'alpha', label: 'Vulnerable web application (reflected XSS + BOLA)', kind: 'vulnerable-web', profile: 'standard', key: 'mock-alpha-secret', labUrl: alphaLab.url, expected: [{ category: 'xss', path: '/search', label: 'Reflected XSS in search' }, { category: 'bola', path: '/api/users/2', label: 'Unauthenticated cross-user BOLA' }], negatives: [] },
-      { id: 'beta', label: 'Safe control application (encoded output + ownership enforced)', kind: 'safe-control', profile: 'standard', key: 'mock-beta-secret', labUrl: betaLab.url, expected: [], negatives: [{ category: 'xss', path: '/search', label: 'Encoded safe search output (negative control)' }, { category: 'bola', path: '/api/users/2', label: 'Ownership-enforced user object (negative control)' }] },
-      { id: 'gamma', label: 'Blind OAST SSRF target (out-of-band callback only)', kind: 'blind-oast-ssrf', profile: 'oast', key: 'mock-gamma-secret', labUrl: gammaLab.url, expected: [{ category: 'ssrf', path: '/api/blind-fetch', label: 'Blind server-side request via OAST callback' }], negatives: [{ category: 'ssrf', path: '/api/safe-fetch', label: 'Blocked outbound fetch (negative control)' }] },
+      { id: 'alpha', label: 'Vulnerable web application (reflected XSS + BOLA)', kind: 'vulnerable-web', profile: 'standard', key: 'mock-alpha-secret', labUrl: alphaLab.url, expected: [{ category: 'xss', path: '/search', method: 'GET', parameter: 'q', label: 'Reflected XSS in search' }, { category: 'bola', path: '/api/users/2', method: 'GET', parameter: 'id', label: 'Unauthenticated cross-user BOLA' }], negatives: [] },
+      { id: 'beta', label: 'Safe control application (encoded output + ownership enforced)', kind: 'safe-control', profile: 'standard', key: 'mock-beta-secret', labUrl: betaLab.url, expected: [], negatives: [{ category: 'xss', path: '/search', method: 'GET', parameter: 'q', label: 'Encoded safe search output (negative control)' }, { category: 'bola', path: '/api/users/2', method: 'GET', parameter: 'id', label: 'Ownership-enforced user object (negative control)' }] },
+      { id: 'gamma', label: 'Blind OAST SSRF target (out-of-band callback only)', kind: 'blind-oast-ssrf', profile: 'oast', key: 'mock-gamma-secret', labUrl: gammaLab.url, expected: [{ category: 'ssrf', path: '/api/blind-fetch', method: 'GET', parameter: 'url', label: 'Blind server-side request via OAST callback' }], negatives: [{ category: 'ssrf', path: '/api/safe-fetch', method: 'GET', parameter: 'url', label: 'Blocked outbound fetch (negative control)' }] },
     ];
     const providers = new Map<string, string>();
     const specs: TargetSpec[] = [];
@@ -188,11 +219,14 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
       }));
       const roundDurationMs = Date.now() - started;
       let roundPromotedTp = 0, roundPromotedFp = 0, roundPromotedFn = 0, roundDrafts = 0, roundFalseDrafts = 0, roundBlockedFalse = 0;
+      let roundIncompleteTasks = 0;
       for (const { spec, task, done, terminalError } of completed) {
-        const findings = t.platform.findings.list({ taskId: task.id, limit: 500 }).map((f) => t.platform.findings.get(f.id) ?? f);
+        const findings = t.platform.findings.listAll({ taskId: task.id }, { maxRows: 5000 }).items.map((f) => t.platform.findings.get(f.id) ?? f);
         const promoted = findings.filter((f) => f.lifecycle === 'promoted');
         const allTraffic = t.platform.traffic.list(task.id, { limit: 1000 });
+        const trafficIds = new Set(allTraffic.map((x) => x.id));
         const artifacts = t.platform.tasks.listArtifacts(task.id);
+        const artifactIds = new Set(artifacts.map((a) => a.id));
         const oastTokens = t.platform.oast.listTokens(task.id, { includeRevoked: true, limit: 500 });
         const oastSummary = t.platform.oast.summary(task.id);
         const receiptArtifacts = artifacts.filter((a) => a.kind === 'oast_receipt');
@@ -200,19 +234,46 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
         const receiptChecks = receiptRows.map((r) => t.platform.oast.verifyReceiptArtifact(task.id, r));
         const verifiedReceipts = receiptChecks.filter((x) => x.ok).length;
         totalOastReceipts += receiptRows.length; totalOastVerified += verifiedReceipts;
-        const matchesExpected = (f: { category: string; endpoint: string }, e: ExpectedFinding) => f.category === e.category && pathnameOf(f.endpoint) === e.path;
+        const targetOrigin = spec.lab.url;
+        const metricsEligible = done.status === 'completed';
+        if (!metricsEligible) roundIncompleteTasks++;
+        const candidateOutcomes = findings.map((f) => {
+          const expectedHit = spec.expected.find((e) => matchesGroundTruth(f, e, targetOrigin));
+          const negativeHit = spec.negatives.find((n) => matchesGroundTruth(f, n, targetOrigin));
+          const promotedFinding = f.lifecycle === 'promoted';
+          const reasons = promotedFinding ? [] : candidateBlockingReasons(t, f.id);
+          let outcome: 'promoted_tp' | 'promoted_fp' | 'blocked_fp' | 'blocked_expected_draft' | 'blocked_unclassified' | 'inconclusive' | 'not_evaluated';
+          if (!metricsEligible) outcome = 'not_evaluated';
+          else if (promotedFinding) outcome = expectedHit ? 'promoted_tp' : 'promoted_fp';
+          else if (f.lifecycle === 'inconclusive' || f.verificationStatus === 'inconclusive') outcome = 'inconclusive';
+          else if (expectedHit) outcome = 'blocked_expected_draft'; // expected ground truth draft was discovered but blocked; counted as FN above because only promoted detections count
+          else outcome = negativeHit ? 'blocked_fp' : 'blocked_unclassified';
+          return {
+            findingId: f.id, category: f.category, endpoint: f.endpoint, method: f.method, parameter: f.parameter ?? '',
+            expectedLabel: expectedHit?.label ?? negativeHit?.label ?? null, matchesExpected: Boolean(expectedHit), matchesNegative: Boolean(negativeHit),
+            lifecycle: f.lifecycle ?? 'unknown', verificationStatus: f.verificationStatus, promoted: promotedFinding,
+            blocked: !promotedFinding && metricsEligible, blockingReasons: reasons, outcome,
+          };
+        });
         let tp = 0, fp = 0; const matchedExpected = new Set<string>();
         for (const f of promoted) {
-          const hit = spec.expected.find((e) => matchesExpected(f, e));
+          const hit = spec.expected.find((e) => matchesGroundTruth(f, e, targetOrigin));
           if (hit) { tp++; matchedExpected.add(hit.label); } else fp++;
         }
         const fn = spec.expected.filter((e) => !matchedExpected.has(e.label)).length;
-        const drafts = findings.length;
-        const falseDrafts = findings.filter((f) => spec.negatives.some((n) => matchesExpected(f, n)) || (spec.expected.length === 0 && !promoted.includes(f))).length;
-        const blockedFalse = findings.filter((f) => falseDrafts && f.lifecycle !== 'promoted' && falseDrafts > 0 && (f.lifecycle === 'rejected' || f.lifecycle === 'falsified' || f.verificationStatus === 'falsified' || f.verificationStatus === 'inconclusive' || f.lifecycle === 'inconclusive')).length;
-        roundPromotedTp += tp; roundPromotedFp += fp; roundPromotedFn += fn; roundDrafts += drafts; roundFalseDrafts += falseDrafts; roundBlockedFalse += blockedFalse;
-        totalPromotedTp += tp; totalPromotedFp += fp; totalPromotedFn += fn; totalExpected += spec.expected.length; totalDrafts += drafts; totalFalseDraftCandidates += falseDrafts; totalBlockedFalseDrafts += blockedFalse;
-
+        const falseDrafts = candidateOutcomes.filter((c) => !c.matchesExpected);
+        // Every non-promoted draft not matching a true expected vulnerability is a false-positive draft candidate; it must carry an explicit blocking reason.
+        const blockedFalse = falseDrafts.filter((c) => c.blocked && c.blockingReasons.length > 0).length;
+        const unblockedFalse = falseDrafts.filter((c) => c.blocked && c.blockingReasons.length === 0).map((c) => c.findingId);
+        const promotedFalseDrafts = candidateOutcomes.filter((c) => c.promoted && !c.matchesExpected);
+        if (metricsEligible) {
+          roundPromotedTp += tp; roundPromotedFp += fp; roundPromotedFn += fn;
+          roundDrafts += findings.length; roundFalseDrafts += falseDrafts.length; roundBlockedFalse += blockedFalse;
+          totalPromotedTp += tp; totalPromotedFp += fp; totalPromotedFn += fn; totalExpected += spec.expected.length;
+          totalDrafts += findings.length; totalFalseDraftCandidates += falseDrafts.length; totalBlockedFalseDrafts += blockedFalse;
+        } else {
+          allStaffCompleted = false;
+        }
         // OAST proof binding for gamma promoted finding (assessment + verifier + retest receipts ledger-verified).
         let verifierReceiptVerified = false; let retestReceiptVerified = false; let promotedOastReceipts = 0;
         for (const f of promoted) {
@@ -230,7 +291,6 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
         const mainApiFindings = await t.api('GET', `/api/findings?task_id=${task.id}`).catch(() => []);
         const mainApiAllPromoted = Array.isArray(mainApiFindings) && mainApiFindings.every((f: any) => f.lifecycle === 'promoted' && f.taskId === task.id);
         const runs = await t.api('GET', `/api/tasks/${task.id}/runs?limit=200`).catch(() => []);
-        const runRoles = [...new Set((runs as any[]).map((r) => r.role))];
         const providerIdsUsed = [...new Set((runs as any[]).map((r) => r.providerId).filter(Boolean))];
         const roleNames = [...new Set((runs as any[]).map((r) => r.role))];
         const isolationChecks = {
@@ -238,13 +298,13 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
           allTrafficOwnedByTask: allTraffic.every((tr) => tr.taskId === task.id),
           allArtifactsOwnedByTask: artifacts.every((a) => a.taskId === task.id),
           allOastTokensOwnedByTask: oastTokens.every((tok) => tok.taskId === task.id),
-          allFindingEndpointsTargetThisLab: findings.every((f) => { try { return new URL(f.endpoint).origin === spec.lab.url; } catch { return false; } }),
+          allFindingEndpointsTargetThisLab: findings.every((f) => findingOrigin(f.endpoint) === targetOrigin),
+          allFindingEvidenceReferencesTaskScoped: findings.every((f) => f.evidence.every((e) => e.kind === 'traffic' ? Boolean(e.trafficId && trafficIds.has(e.trafficId)) : e.kind === 'artifact' || e.kind === 'screenshot' ? Boolean(e.artifactId && artifactIds.has(e.artifactId)) : true)),
           mainFindingsApiOnlyPromoted: mainApiAllPromoted,
           runsUseExpectedProvider: providerIdsUsed.length === 0 || (providerIdsUsed.length === 1 && providerIdsUsed[0] === providers.get(spec.id)),
         };
         const isolationPassed = Object.values(isolationChecks).every(Boolean);
         if (!isolationPassed) allIsolationPassed = false;
-        if (done.status !== 'completed') allStaffCompleted = false;
         const mock = mocks[specs.findIndex((x) => x.id === spec.id)]!;
         const otherUrls = specs.filter((x) => x.id !== spec.id).map((x) => x.lab.url);
         const mockRequestCount = mock.state.requests.length;
@@ -253,12 +313,16 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
           return otherUrls.some((u) => text.includes(u));
         }));
         targetRuns.push({
-          round, targetId: spec.id, label: spec.label, kind: spec.kind, taskId: task.id, target: spec.lab.url,
+          round, targetId: spec.id, label: spec.label, kind: spec.kind, taskId: task.id, target: targetOrigin,
           expectedVulnerabilities: spec.expected, negativeControls: spec.negatives,
-          status: done.status, terminalError: terminalError ?? done.error ?? null,
+          status: done.status, terminalError: terminalError ?? done.error ?? null, metricsEligible,
           durationMs: Math.max(0, Date.now() - started),
-          findings: { totalDrafts: findings.length, promoted: promoted.length, truePositives: tp, falsePositives: fp, falseNegatives: fn, rejectedOrFalsified: findings.filter((f) => ['rejected', 'falsified'].includes(String(f.lifecycle ?? ''))).length, promotedList: promoted.map((f) => ({ id: f.id, category: f.category, endpoint: f.endpoint, severity: f.severity, lifecycle: f.lifecycle })) },
-          drafts: findings.map((f) => ({ id: f.id, category: f.category, endpoint: f.endpoint, lifecycle: f.lifecycle, verificationStatus: f.verificationStatus })),
+          findings: { totalDrafts: findings.length, promoted: promoted.length, truePositives: tp, falsePositives: fp, falseNegatives: fn, rejectedOrFalsified: findings.filter((f) => ['rejected', 'falsified'].includes(String(f.lifecycle ?? ''))).length, promotedList: promoted.map((f) => ({ id: f.id, category: f.category, endpoint: f.endpoint, method: f.method, parameter: f.parameter ?? '', severity: f.severity, lifecycle: f.lifecycle })), falseNegativeExpected: spec.expected.filter((e) => !matchedExpected.has(e.label)), promotedFalsePositiveIds: promotedFalseDrafts.map((c) => c.findingId) },
+          drafts: candidateOutcomes,
+          falsePositiveDrafts: falseDrafts,
+          falsePositiveDraftCount: falseDrafts.length,
+          blockedFalsePositiveDrafts: blockedFalse,
+          unblockedFalseDraftIds: unblockedFalse,
           oast: { tokens: oastTokens.length, interactions: oastSummary.interactions, receipts: receiptRows.length, receiptsVerified: verifiedReceipts, verifierReceiptVerified, retestReceiptVerified, promotedOastReceipts },
           runs: { count: (runs as any[]).length, roles: roleNames, providerIdsUsed },
           usage: { tokensIn: done.tokensIn ?? 0, tokensOut: done.tokensOut ?? 0, costUsd: Number(Number(done.cost ?? 0).toFixed(6)), turns: done.turns ?? 0 },
@@ -266,7 +330,7 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
           isolation: { passed: isolationPassed, checks: isolationChecks },
         });
       }
-      roundSummaries.push({ round, durationMs: roundDurationMs, tasks: completed.length, completed: completed.filter((c) => c.done.status === 'completed').length, promotedFalsePositives: roundPromotedFp, promotedTruePositives: roundPromotedTp, falseDraftsBlocked: roundBlockedFalse });
+      roundSummaries.push({ round, durationMs: roundDurationMs, tasks: completed.length, completed: completed.filter((c) => c.done.status === 'completed').length, incompleteTasks: roundIncompleteTasks, promotedFalsePositives: roundPromotedFp, promotedTruePositives: roundPromotedTp, falseDraftsBlocked: roundBlockedFalse });
     }
     const promotedTotal = totalPromotedTp + totalPromotedFp;
     const promotedPrecision = promotedTotal > 0 ? totalPromotedTp / promotedTotal : 0;
@@ -275,7 +339,7 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
     const result: Record<string, unknown> = {
       version: VERSION,
       generatedAt: nowIso(),
-      benchmark: 'DRIFT 0.6.0 end-to-end multi-target agent benchmark',
+      benchmark: 'DRIFT end-to-end multi-target agent benchmark',
       environment: { node: process.version, platform: process.platform, arch: process.arch },
       driver: {
         label: 'Deterministic scripted OpenAI-compatible mock LLM servers (one isolated provider per target) driving real Pi agents through the real DRIFT orchestration, gateway, verification, automatic retest, quality-gate, OAST, chain/impact and reporting pipeline.',
@@ -304,6 +368,10 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
         oastReceiptsTotal: totalOastReceipts,
         oastReceiptsLedgerVerified: totalOastVerified,
         oastProofFailures: Math.max(0, totalOastReceipts - totalOastVerified),
+        falsePositiveDraftDetails: targetRuns.flatMap((r: any) => (r.falsePositiveDrafts ?? []).map((c: any) => ({ round: r.round, targetId: r.targetId, ...c }))),
+        incompleteTasks: targetRuns.filter((r: any) => r.status !== 'completed').length,
+        allMetricsComplete: allStaffCompleted && targetRuns.every((r: any) => r.metricsEligible),
+        methodology: 'corrected-candidate-level-v1 (0.6.1; historical 0.6.0 artifacts preserved separately): every false draft identified with blocking reasons; ground truth requires origin+category+path+method+parameter; inconclusive is not a detection; incomplete tasks are excluded and reported.',
         multiTargetIsolationPassed: allIsolationPassed,
         liveLlmExecuted: false,
         realAppBenchmarkExecuted: false,
@@ -346,7 +414,7 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
         honestExternalStatus: {
           executed: false,
           liveLlm: { executed: false, reason: 'No live model call is made by this benchmark. Scripted mock LLM results are not model intelligence; live-model end-to-end execution requires an operator-provided environment key and is not fabricated.' },
-          realApps: { executed: false, reason: 'This 0.6.0 dataset is a multi-target local synthetic agent benchmark. Historical real-app execution evidence remains in docs/BENCHMARK_0_3.md / docs/BENCHMARK_V5.md and is not re-claimed as a new 0.6.0 measurement.' },
+          realApps: { executed: false, reason: 'This dataset is a multi-target local synthetic agent benchmark. Historical real-app execution evidence remains in docs/BENCHMARK_0_3.md / docs/BENCHMARK_V5.md and is not re-claimed as a new measurement.' },
           competitorComparison: { executed: false, reportedFindings: null, reason: 'ARTEX/Strix comparable agent scans were not executed in this environment; no competitor score is invented.' },
         },
       },
@@ -355,7 +423,7 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
         'Targets are bundled synthetic local labs. The vulnerable target intentionally offers known XSS/BOLA paths, the safe control offers encoded/forbidden equivalents, and the OAST target returns no in-band callback marker; this is not a third-party or production benchmark.',
         'The safe control scripted agent intentionally drafts two false candidates that the platform must block from promotion; scripted-driver draft precision (0.6) is reported separately from promoted-finding precision and demonstrates quality-gate/retest discipline rather than model accuracy.',
         'Small-n Wilson intervals are wide; results are limited to the executed rounds/targets and should not be generalized.',
-        'Live model end-to-end runs, real-app full precision/recall, and ARTEX/Strix comparable competitor scans were NOT executed for 0.6.0 and are reported honestly as not executed; historical artifacts are separate.',
+        'Live model end-to-end runs, real-app full precision/recall, and ARTEX/Strix comparable competitor scans were NOT executed for this run and are reported honestly as not executed; historical artifacts are separate.',
         'Concurrent execution verifies task/provider/target isolation across three local targets in one process; it does not establish multi-tenant production isolation or adversarial model behavior.',
       ],
     };
@@ -373,11 +441,11 @@ export function renderBenchmarkV6Markdown(result: Record<string, any>): string {
   const h = result.headline;
   const targets = (result.targets ?? []) as any[];
   const lines: string[] = [];
-  lines.push('# DRIFT 0.6.0 end-to-end multi-target agent benchmark');
+  lines.push(`# DRIFT ${result.version} end-to-end multi-target agent benchmark`);
   lines.push('');
   lines.push(`Generated: ${result.generatedAt} · version ${result.version} · Node ${result.environment?.node ?? ''} · Linux/local labs`);
   lines.push('');
-  lines.push('> **Not model intelligence.** The driver is a deterministic scripted mock LLM (one isolated provider per target) driving real Pi agents through the real DRIFT pipeline. Every number below is computed from actual execution in this run. Live-model, full real-app benchmark and competitor scans were not executed in 0.6.0 and are explicitly reported as not executed.');
+  lines.push('> **Not model intelligence.** The driver is a deterministic scripted mock LLM (one isolated provider per target) driving real Pi agents through the real DRIFT pipeline. Every number below is computed from actual execution in this run. Live-model, full real-app benchmark and competitor scans were not executed here and are explicitly reported as not executed. Methodology: corrected candidate-level matching (origin + category + path + method + parameter) with individual blocking reasons for every false draft; historical 0.6.0 results remain preserved separately.');
   lines.push('');
   lines.push('## Headline (separated, not a blended score)');
   lines.push('');
@@ -415,7 +483,7 @@ export function renderBenchmarkV6Markdown(result: Record<string, any>): string {
   lines.push('');
   lines.push('```bash');
   lines.push('npm run build:server');
-  lines.push('node scripts/benchmark-0_6.mjs --rounds 1 --out docs/BENCHMARK_0_6.json');
+  lines.push('node scripts/benchmark-0_6.mjs --rounds 1 --out docs/BENCHMARK_0_6_1.json');
   lines.push('```');
   lines.push('');
   return lines.join('\n');

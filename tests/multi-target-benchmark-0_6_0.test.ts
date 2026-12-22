@@ -4,7 +4,7 @@ import { runBenchmarkV6, renderBenchmarkV6Markdown } from './helpers/multi-targe
 
 test('0.6.0 end-to-end multi-target agent benchmark: concurrent vulnerable/safe-control/blind-OAST targets, promoted-only precision/recall, blocked false drafts, ledger-verified OAST proof, isolation and honest external status', { timeout: 180000 }, async () => {
   const result = await runBenchmarkV6({ rounds: 1 }) as any;
-  assert.equal(result.version, '0.6.0');
+  assert.equal(result.version, '0.6.1');
   const h = result.headline;
   assert.equal(h.targetsPerRound, 3);
   assert.equal(h.totalTaskRuns, 3);
@@ -24,6 +24,17 @@ test('0.6.0 end-to-end multi-target agent benchmark: concurrent vulnerable/safe-
   assert.equal(h.oastReceiptsLedgerVerified, h.oastReceiptsTotal);
   assert.equal(h.oastProofFailures, 0);
   assert.equal(h.multiTargetIsolationPassed, true);
+  assert.equal(h.incompleteTasks, 0);
+  assert.equal(h.allMetricsComplete, true);
+  assert.match(h.methodology, /corrected-candidate-level-v1/);
+  assert.ok(Array.isArray(h.falsePositiveDraftDetails) && h.falsePositiveDraftDetails.length === 2);
+  for (const fd of h.falsePositiveDraftDetails) {
+    assert.equal(fd.promoted, false);
+    assert.equal(fd.blocked, true);
+    assert.ok(Array.isArray(fd.blockingReasons) && fd.blockingReasons.length >= 1, `false draft ${fd.findingId} lacks explicit blocking reason`);
+    assert.equal(fd.matchesNegative, true);
+    assert.equal(fd.matchesExpected, false);
+  }
   assert.equal(h.liveLlmExecuted, false);
   assert.equal(h.realAppBenchmarkExecuted, false);
   assert.equal(h.competitorComparisonExecuted, false);
@@ -61,6 +72,12 @@ test('0.6.0 end-to-end multi-target agent benchmark: concurrent vulnerable/safe-
     assert.equal(tr.isolation.checks.allFindingEndpointsTargetThisLab, true);
     assert.equal(tr.isolation.checks.mainFindingsApiOnlyPromoted, true);
     assert.equal(tr.isolation.checks.runsUseExpectedProvider, true);
+    assert.equal(tr.isolation.checks.allFindingEvidenceReferencesTaskScoped, true);
+    for (const d of tr.drafts) {
+      assert.ok(d.method && d.endpoint);
+      if (!d.promoted && !d.matchesExpected) assert.ok(d.blockingReasons.length >= 1, `${d.findingId} must have per-candidate rejection reason`);
+      if (d.outcome === 'inconclusive') assert.equal(d.promoted, false, 'inconclusive candidates are never counted as detections');
+    }
     assert.equal(tr.mockLlm.noCrossTargetPromptContext, true, `${tr.targetId} mock provider saw another target context`);
     assert.ok(tr.mockLlm.requests > 0);
   }
@@ -72,7 +89,7 @@ test('0.6.0 end-to-end multi-target agent benchmark: concurrent vulnerable/safe-
   assert.ok(result.confidenceIntervals.promotedRecall.ci95.length === 2);
   assert.ok(result.limitations.length >= 6);
   const md = renderBenchmarkV6Markdown(result);
-  assert.match(md, /DRIFT 0\.6\.0 end-to-end multi-target agent benchmark/);
+  assert.match(md, /DRIFT 0\.6\.1 end-to-end multi-target agent benchmark/);
   assert.match(md, /Not model intelligence/i);
   assert.match(md, /alpha —/);
   assert.match(md, /beta —/);

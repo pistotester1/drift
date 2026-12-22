@@ -2422,7 +2422,9 @@ export class ToolGateway {
       if (verdict2 !== 'inconclusive' && comparisonText.length < 10) return { ok: false, text: 'ERROR: non-inconclusive retest verdicts require comparison notes (>=10 chars) describing original behaviour vs fresh response/control.' };
       const ev2 = this.validateEvidence(task, role, session, args, verdict2 !== 'inconclusive');
       if (!ev2.ok) return { ok: false, text: `ERROR: ${ev2.error}` };
-      const evidence2 = { notes: ev2.notes, traffic_ids: ev2.trafficIds, artifact_ids: ev2.artifactIds, comparison_notes: comparisonText || undefined, sessionId: session.id };
+      if (!session.runId || !promo.runId || session.runId !== promo.runId) return { ok: false, text: `ERROR: this automatic promotion retest is bound to run ${promo.runId ?? '(missing)'} but the submitting session run is ${session.runId ?? '(missing)'}; evidence from another run/attempt cannot complete this retest.` };
+      if (promo.sessionId && promo.sessionId !== session.id) return { ok: false, text: `ERROR: promotion retest ${promo.id} is bound to session ${promo.sessionId}, not ${session.id}.` };
+      const evidence2 = { notes: ev2.notes, traffic_ids: ev2.trafficIds, artifact_ids: ev2.artifactIds, comparison_notes: comparisonText || undefined, sessionId: session.id, runId: session.runId };
       const comparison2 = {
         original: { verificationStatus: finding.verificationStatus, confidence: finding.confidence, severity: finding.severity, description: finding.description, verifiedAt: finding.verifiedAt, originalTaskId: finding.taskId, evidenceSummary: finding.evidence.map((e) => ({ kind: e.kind, title: e.title, trafficId: e.trafficId, artifactId: e.artifactId })) },
         retest: { verdict: verdict2, summary: summary2, reasoning: reasoning2, evidence: evidence2, testedAt: nowIso(), promotionRetestId: promo.id, attempt: promo.attempt },

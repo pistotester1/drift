@@ -179,8 +179,8 @@ export class LifecycleService {
     return updated;
   }
 
-  beginPromotionRetest(task: Task, finding: Finding, sessionId?: string | null): PromotionRetest {
-    const pr = this.deps.promotionRetests.create({ findingId: finding.id, taskId: task.id, sessionId: sessionId ?? null });
+  beginPromotionRetest(task: Task, finding: Finding, sessionId?: string | null, runId?: string | null): PromotionRetest {
+    const pr = this.deps.promotionRetests.create({ findingId: finding.id, taskId: task.id, sessionId: sessionId ?? null, runId: runId ?? null });
     this.deps.findings.update(finding.id, { lifecycle: 'retest_pending' });
     this.recordEvent(finding.id, task.id, 'automatic_promotion_retest', 'started', { promotionRetestId: pr.id, attempt: pr.attempt }, 'system');
     this.deps.bus?.emit('candidate.updated', { findingId: finding.id, taskId: task.id, lifecycle: 'retest_pending' });
@@ -189,7 +189,7 @@ export class LifecycleService {
 
   completePromotionRetest(task: Task, findingId: string, promo: PromotionRetest, verdict: RetestVerdict, summary: string, reasoning: string, evidence: Record<string, unknown>, comparison: Record<string, unknown>): void {
     const sid = typeof evidence.sessionId === 'string' && evidence.sessionId ? evidence.sessionId : promo.sessionId;
-    this.deps.promotionRetests.update(promo.id, { status: 'completed', verdict, summary, reasoning, evidence, comparison, completedAt: nowIso(), sessionId: sid });
+    this.deps.promotionRetests.update(promo.id, { status: 'completed', verdict, summary, reasoning, evidence, comparison, completedAt: nowIso(), sessionId: sid, runId: typeof evidence.runId === 'string' && evidence.runId ? evidence.runId : promo.runId });
     // 'still_present' means fresh retest reproduced the vulnerability; all other verdicts stop promotion.
     const lifecycle: FindingLifecycle = verdict === 'still_present' ? 'retested' : verdict === 'inconclusive' ? 'inconclusive' : 'rejected';
     this.deps.findings.update(findingId, { lifecycle });

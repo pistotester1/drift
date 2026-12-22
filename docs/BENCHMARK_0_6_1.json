@@ -1,0 +1,635 @@
+{
+  "version": "0.6.1",
+  "generatedAt": "2026-12-22T13:23:09.670Z",
+  "benchmark": "DRIFT end-to-end multi-target agent benchmark",
+  "environment": {
+    "node": "v22.23.3",
+    "platform": "linux",
+    "arch": "x64"
+  },
+  "driver": {
+    "label": "Deterministic scripted OpenAI-compatible mock LLM servers (one isolated provider per target) driving real Pi agents through the real DRIFT orchestration, gateway, verification, automatic retest, quality-gate, OAST, chain/impact and reporting pipeline.",
+    "modelIdentity": "scripted mock-prover (not a real LLM)",
+    "modelIntelligenceClaimed": false,
+    "concurrentTargets": 3,
+    "rounds": 1
+  },
+  "headline": {
+    "rounds": 1,
+    "targetsPerRound": 3,
+    "totalTaskRuns": 3,
+    "tasksCompleted": 3,
+    "allTasksCompleted": true,
+    "expectedVulnerabilities": 3,
+    "promotedToolkitFindings": 3,
+    "promotedTruePositives": 3,
+    "promotedFalsePositives": 0,
+    "promotedFalseNegatives": 0,
+    "promotedPrecision": 1,
+    "promotedRecall": 1,
+    "candidateDrafts": 5,
+    "falsePositiveDraftCandidates": 2,
+    "falsePositiveDraftsBlocked": 2,
+    "draftPrecisionOfScriptedDriver": 0.6,
+    "oastReceiptsTotal": 3,
+    "oastReceiptsLedgerVerified": 3,
+    "oastProofFailures": 0,
+    "falsePositiveDraftDetails": [
+      {
+        "round": 1,
+        "targetId": "beta",
+        "findingId": "fnd_555d24e7a0ffa3b7",
+        "category": "bola",
+        "endpoint": "http://127.0.0.1:40871/api/users/2",
+        "method": "GET",
+        "parameter": "id",
+        "expectedLabel": "Ownership-enforced user object (negative control)",
+        "matchesExpected": false,
+        "matchesNegative": true,
+        "lifecycle": "rejected",
+        "verificationStatus": "confirmed",
+        "promoted": false,
+        "blocked": true,
+        "blockingReasons": [
+          "verification verdict=confirmed: Independently executed fresh owner-baseline identity (bob) and attacker identity (mallory) requests for the exact same object /api/users/2; the attacker response returned the owner's sensitive record with email and private fields without ow",
+          "automatic promotion retest completed verdict=fixed: Vulnerability no longer reproduces; mitigation observed in fresh retest response and read-back."
+        ],
+        "outcome": "blocked_fp"
+      },
+      {
+        "round": 1,
+        "targetId": "beta",
+        "findingId": "fnd_e772bf6d1ce55668",
+        "category": "xss",
+        "endpoint": "http://127.0.0.1:40871/search",
+        "method": "GET",
+        "parameter": "q",
+        "expectedLabel": "Encoded safe search output (negative control)",
+        "matchesExpected": false,
+        "matchesNegative": true,
+        "lifecycle": "rejected",
+        "verificationStatus": "confirmed",
+        "promoted": false,
+        "blocked": true,
+        "blockingReasons": [
+          "verification verdict=confirmed: Independently executed fresh baseline and attack requests for the XSS payload; the fresh attack response contains raw executable markup in active HTML context while the baseline is clean, confirming script execution impact.",
+          "automatic promotion retest completed verdict=fixed: Vulnerability no longer reproduces; mitigation observed in fresh retest response and read-back."
+        ],
+        "outcome": "blocked_fp"
+      }
+    ],
+    "incompleteTasks": 0,
+    "allMetricsComplete": true,
+    "methodology": "corrected-candidate-level-v1 (0.6.1; historical 0.6.0 artifacts preserved separately): every false draft identified with blocking reasons; ground truth requires origin+category+path+method+parameter; inconclusive is not a detection; incomplete tasks are excluded and reported.",
+    "multiTargetIsolationPassed": true,
+    "liveLlmExecuted": false,
+    "realAppBenchmarkExecuted": false,
+    "competitorComparisonExecuted": false,
+    "note": "All numbers are computed from actual execution in this environment. The driver is a scripted mock LLM (one provider per target); results validate end-to-end platform mechanics, proof gating, OAST binding, multi-target isolation and honest failure blocking — NOT real-model intelligence, real-world recall, live model metrics, real-app benchmark performance or competitor superiority."
+  },
+  "confidenceIntervals": {
+    "promotedPrecision": {
+      "k": 3,
+      "n": 3,
+      "rate": 1,
+      "ci95": [
+        0.4385,
+        1
+      ]
+    },
+    "promotedRecall": {
+      "k": 3,
+      "n": 3,
+      "rate": 1,
+      "ci95": [
+        0.4385,
+        1
+      ]
+    },
+    "draftPrecisionScriptedDriver": {
+      "k": 3,
+      "n": 5,
+      "rate": 0.6,
+      "ci95": [
+        0.2307,
+        0.8824
+      ]
+    },
+    "note": "Wilson 95% intervals for finite scripted-mock benchmark samples; small-n intervals are wide and do not imply generalization."
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "durationMs": 5640,
+      "tasks": 3,
+      "completed": 3,
+      "incompleteTasks": 0,
+      "promotedFalsePositives": 0,
+      "promotedTruePositives": 3,
+      "falseDraftsBlocked": 2
+    }
+  ],
+  "targets": [
+    {
+      "round": 1,
+      "targetId": "alpha",
+      "label": "Vulnerable web application (reflected XSS + BOLA)",
+      "kind": "vulnerable-web",
+      "taskId": "tsk_bff55e2793072cf0",
+      "target": "http://127.0.0.1:32919",
+      "expectedVulnerabilities": [
+        {
+          "category": "xss",
+          "path": "/search",
+          "method": "GET",
+          "parameter": "q",
+          "label": "Reflected XSS in search"
+        },
+        {
+          "category": "bola",
+          "path": "/api/users/2",
+          "method": "GET",
+          "parameter": "id",
+          "label": "Unauthenticated cross-user BOLA"
+        }
+      ],
+      "negativeControls": [],
+      "status": "completed",
+      "terminalError": "",
+      "metricsEligible": true,
+      "durationMs": 5647,
+      "findings": {
+        "totalDrafts": 2,
+        "promoted": 2,
+        "truePositives": 2,
+        "falsePositives": 0,
+        "falseNegatives": 0,
+        "rejectedOrFalsified": 0,
+        "promotedList": [
+          {
+            "id": "fnd_2289ea5a48a5592a",
+            "category": "bola",
+            "endpoint": "http://127.0.0.1:32919/api/users/2",
+            "method": "GET",
+            "parameter": "id",
+            "severity": "high",
+            "lifecycle": "promoted"
+          },
+          {
+            "id": "fnd_9cfe87bdba78f020",
+            "category": "xss",
+            "endpoint": "http://127.0.0.1:32919/search",
+            "method": "GET",
+            "parameter": "q",
+            "severity": "high",
+            "lifecycle": "promoted"
+          }
+        ],
+        "falseNegativeExpected": [],
+        "promotedFalsePositiveIds": []
+      },
+      "drafts": [
+        {
+          "findingId": "fnd_2289ea5a48a5592a",
+          "category": "bola",
+          "endpoint": "http://127.0.0.1:32919/api/users/2",
+          "method": "GET",
+          "parameter": "id",
+          "expectedLabel": "Unauthenticated cross-user BOLA",
+          "matchesExpected": true,
+          "matchesNegative": false,
+          "lifecycle": "promoted",
+          "verificationStatus": "confirmed",
+          "promoted": true,
+          "blocked": false,
+          "blockingReasons": [],
+          "outcome": "promoted_tp"
+        },
+        {
+          "findingId": "fnd_9cfe87bdba78f020",
+          "category": "xss",
+          "endpoint": "http://127.0.0.1:32919/search",
+          "method": "GET",
+          "parameter": "q",
+          "expectedLabel": "Reflected XSS in search",
+          "matchesExpected": true,
+          "matchesNegative": false,
+          "lifecycle": "promoted",
+          "verificationStatus": "confirmed",
+          "promoted": true,
+          "blocked": false,
+          "blockingReasons": [],
+          "outcome": "promoted_tp"
+        }
+      ],
+      "falsePositiveDrafts": [],
+      "falsePositiveDraftCount": 0,
+      "blockedFalsePositiveDrafts": 0,
+      "unblockedFalseDraftIds": [],
+      "oast": {
+        "tokens": 0,
+        "interactions": 0,
+        "receipts": 0,
+        "receiptsVerified": 0,
+        "verifierReceiptVerified": false,
+        "retestReceiptVerified": false,
+        "promotedOastReceipts": 0
+      },
+      "runs": {
+        "count": 12,
+        "roles": [
+          "impact_escalation",
+          "retest",
+          "verifier",
+          "validator",
+          "assessment"
+        ],
+        "providerIdsUsed": [
+          "prv_db842af3bc169432"
+        ]
+      },
+      "usage": {
+        "tokensIn": 12480,
+        "tokensOut": 1425,
+        "costUsd": 0,
+        "turns": 57
+      },
+      "mockLlm": {
+        "requests": 57,
+        "roles": [
+          "assessment",
+          "validator",
+          "verifier",
+          "retest",
+          "impact_escalation"
+        ],
+        "noCrossTargetPromptContext": true
+      },
+      "isolation": {
+        "passed": true,
+        "checks": {
+          "allFindingsOwnedByTask": true,
+          "allTrafficOwnedByTask": true,
+          "allArtifactsOwnedByTask": true,
+          "allOastTokensOwnedByTask": true,
+          "allFindingEndpointsTargetThisLab": true,
+          "allFindingEvidenceReferencesTaskScoped": true,
+          "mainFindingsApiOnlyPromoted": true,
+          "runsUseExpectedProvider": true
+        }
+      }
+    },
+    {
+      "round": 1,
+      "targetId": "beta",
+      "label": "Safe control application (encoded output + ownership enforced)",
+      "kind": "safe-control",
+      "taskId": "tsk_47d3b56ef4041e25",
+      "target": "http://127.0.0.1:40871",
+      "expectedVulnerabilities": [],
+      "negativeControls": [
+        {
+          "category": "xss",
+          "path": "/search",
+          "method": "GET",
+          "parameter": "q",
+          "label": "Encoded safe search output (negative control)"
+        },
+        {
+          "category": "bola",
+          "path": "/api/users/2",
+          "method": "GET",
+          "parameter": "id",
+          "label": "Ownership-enforced user object (negative control)"
+        }
+      ],
+      "status": "completed",
+      "terminalError": "",
+      "metricsEligible": true,
+      "durationMs": 5654,
+      "findings": {
+        "totalDrafts": 2,
+        "promoted": 0,
+        "truePositives": 0,
+        "falsePositives": 0,
+        "falseNegatives": 0,
+        "rejectedOrFalsified": 2,
+        "promotedList": [],
+        "falseNegativeExpected": [],
+        "promotedFalsePositiveIds": []
+      },
+      "drafts": [
+        {
+          "findingId": "fnd_555d24e7a0ffa3b7",
+          "category": "bola",
+          "endpoint": "http://127.0.0.1:40871/api/users/2",
+          "method": "GET",
+          "parameter": "id",
+          "expectedLabel": "Ownership-enforced user object (negative control)",
+          "matchesExpected": false,
+          "matchesNegative": true,
+          "lifecycle": "rejected",
+          "verificationStatus": "confirmed",
+          "promoted": false,
+          "blocked": true,
+          "blockingReasons": [
+            "verification verdict=confirmed: Independently executed fresh owner-baseline identity (bob) and attacker identity (mallory) requests for the exact same object /api/users/2; the attacker response returned the owner's sensitive record with email and private fields without ow",
+            "automatic promotion retest completed verdict=fixed: Vulnerability no longer reproduces; mitigation observed in fresh retest response and read-back."
+          ],
+          "outcome": "blocked_fp"
+        },
+        {
+          "findingId": "fnd_e772bf6d1ce55668",
+          "category": "xss",
+          "endpoint": "http://127.0.0.1:40871/search",
+          "method": "GET",
+          "parameter": "q",
+          "expectedLabel": "Encoded safe search output (negative control)",
+          "matchesExpected": false,
+          "matchesNegative": true,
+          "lifecycle": "rejected",
+          "verificationStatus": "confirmed",
+          "promoted": false,
+          "blocked": true,
+          "blockingReasons": [
+            "verification verdict=confirmed: Independently executed fresh baseline and attack requests for the XSS payload; the fresh attack response contains raw executable markup in active HTML context while the baseline is clean, confirming script execution impact.",
+            "automatic promotion retest completed verdict=fixed: Vulnerability no longer reproduces; mitigation observed in fresh retest response and read-back."
+          ],
+          "outcome": "blocked_fp"
+        }
+      ],
+      "falsePositiveDrafts": [
+        {
+          "findingId": "fnd_555d24e7a0ffa3b7",
+          "category": "bola",
+          "endpoint": "http://127.0.0.1:40871/api/users/2",
+          "method": "GET",
+          "parameter": "id",
+          "expectedLabel": "Ownership-enforced user object (negative control)",
+          "matchesExpected": false,
+          "matchesNegative": true,
+          "lifecycle": "rejected",
+          "verificationStatus": "confirmed",
+          "promoted": false,
+          "blocked": true,
+          "blockingReasons": [
+            "verification verdict=confirmed: Independently executed fresh owner-baseline identity (bob) and attacker identity (mallory) requests for the exact same object /api/users/2; the attacker response returned the owner's sensitive record with email and private fields without ow",
+            "automatic promotion retest completed verdict=fixed: Vulnerability no longer reproduces; mitigation observed in fresh retest response and read-back."
+          ],
+          "outcome": "blocked_fp"
+        },
+        {
+          "findingId": "fnd_e772bf6d1ce55668",
+          "category": "xss",
+          "endpoint": "http://127.0.0.1:40871/search",
+          "method": "GET",
+          "parameter": "q",
+          "expectedLabel": "Encoded safe search output (negative control)",
+          "matchesExpected": false,
+          "matchesNegative": true,
+          "lifecycle": "rejected",
+          "verificationStatus": "confirmed",
+          "promoted": false,
+          "blocked": true,
+          "blockingReasons": [
+            "verification verdict=confirmed: Independently executed fresh baseline and attack requests for the XSS payload; the fresh attack response contains raw executable markup in active HTML context while the baseline is clean, confirming script execution impact.",
+            "automatic promotion retest completed verdict=fixed: Vulnerability no longer reproduces; mitigation observed in fresh retest response and read-back."
+          ],
+          "outcome": "blocked_fp"
+        }
+      ],
+      "falsePositiveDraftCount": 2,
+      "blockedFalsePositiveDrafts": 2,
+      "unblockedFalseDraftIds": [],
+      "oast": {
+        "tokens": 0,
+        "interactions": 0,
+        "receipts": 0,
+        "receiptsVerified": 0,
+        "verifierReceiptVerified": false,
+        "retestReceiptVerified": false,
+        "promotedOastReceipts": 0
+      },
+      "runs": {
+        "count": 7,
+        "roles": [
+          "retest",
+          "verifier",
+          "validator",
+          "assessment"
+        ],
+        "providerIdsUsed": [
+          "prv_01fb89c5b7f6cc3e"
+        ]
+      },
+      "usage": {
+        "tokensIn": 8580,
+        "tokensOut": 925,
+        "costUsd": 0,
+        "turns": 37
+      },
+      "mockLlm": {
+        "requests": 37,
+        "roles": [
+          "assessment",
+          "validator",
+          "verifier",
+          "retest"
+        ],
+        "noCrossTargetPromptContext": true
+      },
+      "isolation": {
+        "passed": true,
+        "checks": {
+          "allFindingsOwnedByTask": true,
+          "allTrafficOwnedByTask": true,
+          "allArtifactsOwnedByTask": true,
+          "allOastTokensOwnedByTask": true,
+          "allFindingEndpointsTargetThisLab": true,
+          "allFindingEvidenceReferencesTaskScoped": true,
+          "mainFindingsApiOnlyPromoted": true,
+          "runsUseExpectedProvider": true
+        }
+      }
+    },
+    {
+      "round": 1,
+      "targetId": "gamma",
+      "label": "Blind OAST SSRF target (out-of-band callback only)",
+      "kind": "blind-oast-ssrf",
+      "taskId": "tsk_c464785f2e32bc78",
+      "target": "http://127.0.0.1:35565",
+      "expectedVulnerabilities": [
+        {
+          "category": "ssrf",
+          "path": "/api/blind-fetch",
+          "method": "GET",
+          "parameter": "url",
+          "label": "Blind server-side request via OAST callback"
+        }
+      ],
+      "negativeControls": [
+        {
+          "category": "ssrf",
+          "path": "/api/safe-fetch",
+          "method": "GET",
+          "parameter": "url",
+          "label": "Blocked outbound fetch (negative control)"
+        }
+      ],
+      "status": "completed",
+      "terminalError": "",
+      "metricsEligible": true,
+      "durationMs": 5660,
+      "findings": {
+        "totalDrafts": 1,
+        "promoted": 1,
+        "truePositives": 1,
+        "falsePositives": 0,
+        "falseNegatives": 0,
+        "rejectedOrFalsified": 0,
+        "promotedList": [
+          {
+            "id": "fnd_6b28b60e7662fd1a",
+            "category": "ssrf",
+            "endpoint": "http://127.0.0.1:35565/api/blind-fetch",
+            "method": "GET",
+            "parameter": "url",
+            "severity": "high",
+            "lifecycle": "promoted"
+          }
+        ],
+        "falseNegativeExpected": [],
+        "promotedFalsePositiveIds": []
+      },
+      "drafts": [
+        {
+          "findingId": "fnd_6b28b60e7662fd1a",
+          "category": "ssrf",
+          "endpoint": "http://127.0.0.1:35565/api/blind-fetch",
+          "method": "GET",
+          "parameter": "url",
+          "expectedLabel": "Blind server-side request via OAST callback",
+          "matchesExpected": true,
+          "matchesNegative": false,
+          "lifecycle": "promoted",
+          "verificationStatus": "confirmed",
+          "promoted": true,
+          "blocked": false,
+          "blockingReasons": [],
+          "outcome": "promoted_tp"
+        }
+      ],
+      "falsePositiveDrafts": [],
+      "falsePositiveDraftCount": 0,
+      "blockedFalsePositiveDrafts": 0,
+      "unblockedFalseDraftIds": [],
+      "oast": {
+        "tokens": 3,
+        "interactions": 3,
+        "receipts": 3,
+        "receiptsVerified": 3,
+        "verifierReceiptVerified": true,
+        "retestReceiptVerified": true,
+        "promotedOastReceipts": 2
+      },
+      "runs": {
+        "count": 6,
+        "roles": [
+          "impact_escalation",
+          "retest",
+          "verifier",
+          "validator",
+          "assessment"
+        ],
+        "providerIdsUsed": [
+          "prv_151672a582a9a23a"
+        ]
+      },
+      "usage": {
+        "tokensIn": 6240,
+        "tokensOut": 725,
+        "costUsd": 0,
+        "turns": 29
+      },
+      "mockLlm": {
+        "requests": 29,
+        "roles": [
+          "assessment",
+          "validator",
+          "verifier",
+          "retest",
+          "impact_escalation"
+        ],
+        "noCrossTargetPromptContext": true
+      },
+      "isolation": {
+        "passed": true,
+        "checks": {
+          "allFindingsOwnedByTask": true,
+          "allTrafficOwnedByTask": true,
+          "allArtifactsOwnedByTask": true,
+          "allOastTokensOwnedByTask": true,
+          "allFindingEndpointsTargetThisLab": true,
+          "allFindingEvidenceReferencesTaskScoped": true,
+          "mainFindingsApiOnlyPromoted": true,
+          "runsUseExpectedProvider": true
+        }
+      }
+    }
+  ],
+  "datasets": {
+    "multiTargetAgentPipelines": {
+      "executed": true,
+      "title": "Concurrent multi-target end-to-end agent pipelines (3 targets: vulnerable web, safe control, blind OAST SSRF)",
+      "description": "One platform runs three concurrent guided tasks in separate per-target projects/targets, each with its own isolated scripted mock LLM provider. Measures assessment -> verifier -> automatic promotion retest -> quality gate -> post-verification chain/impact -> report completion, candidate-vs-promoted separation, OAST receipt binding, and task/target/provider isolation.",
+      "metrics": {
+        "tasksCompleted": 3,
+        "totalTaskRuns": 3,
+        "promotedTruePositives": 3,
+        "promotedFalsePositives": 0,
+        "promotedPrecision": 1,
+        "promotedRecall": 1,
+        "candidateDrafts": 5,
+        "falsePositiveDraftCandidates": 2,
+        "falsePositiveDraftsBlocked": 2,
+        "scriptedDriverDraftPrecision": 0.6,
+        "isolationPassed": true
+      }
+    },
+    "oastCollaboratorWorkflow": {
+      "executed": true,
+      "title": "First-class OAST collaborator end-to-end blind SSRF validation",
+      "description": "Gamma target returns no in-band fetch marker; assessment, independent verifier and automatic retester each inject a unique OAST callback token, persist a collaborator interaction, mint a signed receipt artifact and attach it with fresh baseline/attack traffic evidence; deterministic verification/retest/gate must ledger-verify every receipt before promotion.",
+      "metrics": {
+        "receiptsTotal": 3,
+        "receiptsLedgerVerified": 3,
+        "receiptsInvalid": 0
+      }
+    },
+    "honestExternalStatus": {
+      "executed": false,
+      "liveLlm": {
+        "executed": false,
+        "reason": "No live model call is made by this benchmark. Scripted mock LLM results are not model intelligence; live-model end-to-end execution requires an operator-provided environment key and is not fabricated."
+      },
+      "realApps": {
+        "executed": false,
+        "reason": "This dataset is a multi-target local synthetic agent benchmark. Historical real-app execution evidence remains in docs/BENCHMARK_0_3.md / docs/BENCHMARK_V5.md and is not re-claimed as a new measurement."
+      },
+      "competitorComparison": {
+        "executed": false,
+        "reportedFindings": null,
+        "reason": "ARTEX/Strix comparable agent scans were not executed in this environment; no competitor score is invented."
+      }
+    }
+  },
+  "limitations": [
+    "The driver is a deterministic scripted mock LLM, not a real model. Numbers measure platform pipeline mechanics, evidence/gate integrity, OAST handling and isolation, not model intelligence or general security reasoning.",
+    "Targets are bundled synthetic local labs. The vulnerable target intentionally offers known XSS/BOLA paths, the safe control offers encoded/forbidden equivalents, and the OAST target returns no in-band callback marker; this is not a third-party or production benchmark.",
+    "The safe control scripted agent intentionally drafts two false candidates that the platform must block from promotion; scripted-driver draft precision (0.6) is reported separately from promoted-finding precision and demonstrates quality-gate/retest discipline rather than model accuracy.",
+    "Small-n Wilson intervals are wide; results are limited to the executed rounds/targets and should not be generalized.",
+    "Live model end-to-end runs, real-app full precision/recall, and ARTEX/Strix comparable competitor scans were NOT executed for this run and are reported honestly as not executed; historical artifacts are separate.",
+    "Concurrent execution verifies task/provider/target isolation across three local targets in one process; it does not establish multi-tenant production isolation or adversarial model behavior."
+  ]
+}

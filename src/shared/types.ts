@@ -3,7 +3,7 @@
  * No Node-only imports here: this file is bundled into the browser app.
  */
 
-export const VERSION = '0.6.0';
+export const VERSION = '0.6.1';
 
 export const TASK_STATUSES = [
   'queued',
@@ -1051,6 +1051,8 @@ export interface PromotionRetest {
   evidence: Record<string, unknown>;
   comparison: Record<string, unknown> | null;
   sessionId: string | null;
+  /** Execution run that produced this promotion retest attempt; null only for legacy records. */
+  runId: string | null;
   error: string;
   createdAt: string;
   completedAt: string | null;

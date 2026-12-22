@@ -232,9 +232,10 @@ async function assureSuiteLifecycle(t: TestServer, suite: SuiteOutcome, labUrl: 
     if (!detail || detail.verificationStatus !== 'confirmed') continue;
     ridx++;
     const freshTask = t.platform.tasks.get(task.id)!;
-    t.platform.lifecycle.beginPromotionRetest(freshTask, detail);
+    const promoRunId = `run_v4_promo_${ridx}`;
+    t.platform.lifecycle.beginPromotionRetest(freshTask, detail, null, promoRunId);
     const rtok = randomToken(24);
-    t.platform.tasks.createAgentSession(task.id, 'retest', hashToken(rtok), 'auto-retester', { findingId: f.findingId, purpose: 'promotion_retest', runId: `run_v4_promo_${ridx}` });
+    t.platform.tasks.createAgentSession(task.id, 'retest', hashToken(rtok), 'auto-retester', { findingId: f.findingId, purpose: 'promotion_retest', runId: promoRunId });
     const re2 = await tool(t, task.id, 'retest', rtok, 'drift_test', f.args);
     const obs2 = (re2?.data?.observations ?? []) as any[];
     const fresh2: string[] = [...new Set(obs2.flatMap((o) => (o.evidenceTrafficIds ?? []) as string[]))];
@@ -294,7 +295,7 @@ async function measureFixedRetestBlocked(t: TestServer, taskId: string, extrasUr
     security_relevant: true, reproduced: true, evidence: { traffic_ids: [vhttp.data.traffic_id], notes: 'Fresh verifier capture before remediation.' },
   });
   if (!verdict.ok) { errors.push(`fixed verify: ${verdict.text}`); return { fixedBlocked: false, gatewayFixedVerdict: false, promotedFixed: 0, errors }; }
-  t.platform.lifecycle.beginPromotionRetest(t.platform.tasks.get(taskId)!, t.platform.findings.get(fid)!);
+  t.platform.lifecycle.beginPromotionRetest(t.platform.tasks.get(taskId)!, t.platform.findings.get(fid)!, null, 'run_v4_fixed_retest');
   setFixed(true);
   const rtok = randomToken(24);
   t.platform.tasks.createAgentSession(taskId, 'retest', hashToken(rtok), 'auto-retester', { findingId: fid, purpose: 'promotion_retest', runId: 'run_v4_fixed_retest' });
@@ -323,7 +324,7 @@ function candidateFinding(t: TestServer, task: Task, n: number, opts: { category
 
 function qualifyCandidate(t: TestServer, task: Task, finding: Finding): void {
   t.platform.findings.update(finding.id, { triageDecision: 'proceed', triagePlan: 'Fresh verifier requests enough baseline/control requests for a paired comparison and tampered request(s) in a fresh verifier session; confirm class-specific observable behavior with fresh traffic IDs.' });
-  const makeTr = (role: 'verifier' | 'retest', sessionId: string, url: string, responseBody: string) => t.platform.traffic.add({ taskId: task.id, role, method: 'GET', url, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody, responseTruncated: false, durationMs: 2, error: null, agentName: role, sessionId, runId: null, toolName: 'drift_http' });
+  const makeTr = (role: 'verifier' | 'retest', sessionId: string, url: string, responseBody: string, runId: string | null = null) => t.platform.traffic.add({ taskId: task.id, role, method: 'GET', url, requestHeaders: {}, requestBody: null, status: 200, responseHeaders: { 'content-type': 'text/html' }, responseBody, responseTruncated: false, durationMs: 2, error: null, agentName: role, sessionId, runId, toolName: 'drift_http' });
   // For generic policy test candidates (xss / csrf), supply paired baseline + attack fresh verifier evidence.
   const vtBase = makeTr('verifier', 'bench-verify-session', finding.endpoint, '<html>baseline page without payload</html>');
   const attackUrl = `${finding.endpoint}${finding.endpoint.includes('?') ? '&' : '?'}q=${encodeURIComponent('<script>alert(1)</script>')}`;
@@ -334,10 +335,10 @@ function qualifyCandidate(t: TestServer, task: Task, finding: Finding): void {
   t.platform.findings.addVerification({ findingId: finding.id, taskId: task.id, round, kind: 'initial', verdict: 'confirmed', confidence: 'high', reasoning: verification.reasoning, evidence, trafficIds: [vtBase.id, vtAtk.id] });
   t.platform.findings.update(finding.id, { verificationStatus: 'confirmed', confidence: 'high', verifiedAt: nowIso(), verification });
   t.platform.lifecycle.recordVerification(task, t.platform.findings.get(finding.id)!, 'confirmed', { reasoning: verification.reasoning });
-  const promo = t.platform.lifecycle.beginPromotionRetest(task, t.platform.findings.get(finding.id)!);
-  const rtBase = makeTr('retest', 'bench-retest-session', finding.endpoint, '<html>fresh retest baseline without payload</html>');
-  const rtAtk = makeTr('retest', 'bench-retest-session', attackUrl, '<html>fresh retest raw <script>alert(1)</script> attack evidence</html>');
-  t.platform.lifecycle.completePromotionRetest(task, finding.id, promo, 'still_present', 'Fresh automatic retest reproduced the issue with fresh evidence.', 'Independently re-executed the reproduction and confirmed still-present behavior with control comparison.', { traffic_ids: [rtBase.id, rtAtk.id], sessionId: 'bench-retest-session' }, { original: { verifiedAt: nowIso() }, retest: { verdict: 'still_present' } });
+  const promo = t.platform.lifecycle.beginPromotionRetest(task, t.platform.findings.get(finding.id)!, 'bench-retest-session', 'run_v4_qualify_retest');
+  const rtBase = makeTr('retest', 'bench-retest-session', finding.endpoint, '<html>fresh retest baseline without payload</html>', 'run_v4_qualify_retest');
+  const rtAtk = makeTr('retest', 'bench-retest-session', attackUrl, '<html>fresh retest raw <script>alert(1)</script> attack evidence</html>', 'run_v4_qualify_retest');
+  t.platform.lifecycle.completePromotionRetest(task, finding.id, promo, 'still_present', 'Fresh automatic retest reproduced the issue with fresh evidence.', 'Independently re-executed the reproduction and confirmed still-present behavior with control comparison.', { traffic_ids: [rtBase.id, rtAtk.id], sessionId: 'bench-retest-session', runId: 'run_v4_qualify_retest' }, { original: { verifiedAt: nowIso() }, retest: { verdict: 'still_present' } });
 }
 
 async function measureChainImpactPolicyAdversarial(t: TestServer, projectId: string, extrasUrl: string): Promise<Record<string, any>> {

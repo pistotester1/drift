@@ -15,6 +15,7 @@ import { adaptersList, adaptersRun, evidenceCreate, evidenceList, evidenceShow, 
 import { identitiesAdd, identitiesList, identitiesRefresh, identitiesRemove } from './commands/identities.js';
 import { oastAllocate, oastAllocateDns, oastInteractions, oastInteractionsDns, oastList, oastPoll, oastPollDns, oastReceipt, oastReceiptDns, oastRevoke, oastRevokeDns } from './commands/oast.js';
 import { benchmarkView, candidatesList, candidatesShow, chainsGraph, chainsList, chainsPropose, chainsShow, conversationsCreate, conversationsDelete, conversationsList, conversationsSend, conversationsShow, explorationView, impactsList, impactsPropose, impactsShow, playbooksList, policiesAdd, policiesDelete, policiesDiscover, policiesList, policiesShow, policiesUpdate, promptsAb, promptsEval, promptsHistory, promptsList, promptsOutcomes, promptsShow } from './commands/v4.js';
+import { fpConfirm, fpDiscovered, fpDismiss, fpMine } from './commands/fp.js';
 
 function collect(value: string, previous: string[]): string[] {
   return [...(previous ?? []), value];
@@ -62,7 +63,7 @@ export function buildProgram(): Command {
     .option('--port <port>', 'Server TCP port (default 4310, or DRIFT_PORT)')
     .option('--host <host>', 'Server bind address (default 127.0.0.1)')
     .option('--json', 'Output machine-readable JSON (where supported)')
-    .addHelpText('after', `\nExamples:\n  drift start\n  drift doctor\n  drift providers list\n  drift providers set-key prv_xxx\n  drift projects create "Client Lab" --client "Acme"\n  drift tasks create --project prj_xxx --title "Web lab" --target http://127.0.0.1:3000 --authorized --authorization-note "Owned lab" --start\n  drift tasks watch tsk_xxx\n  drift findings list --verification confirmed\n  drift findings retest fnd_xxx\n  drift approvals list\n  drift reports create --task tsk_xxx --format all\n  drift repl\n\nMost commands auto-start the background server if it is not running. Global options\n(--url, --data-dir, --json) may be placed before or after the subcommand.\n`);
+    .addHelpText('after', `\nExamples:\n  drift start\n  drift doctor\n  drift providers list\n  drift providers set-key prv_xxx\n  drift projects create "Client Lab" --client "Acme"\n  drift tasks create --project prj_xxx --title "Web lab" --target http://127.0.0.1:3000 --authorized --authorization-note "Owned lab" --start\n  drift tasks watch tsk_xxx\n  drift findings list --verification confirmed\n  drift fp mine\n  drift findings retest fnd_xxx\n  drift approvals list\n  drift reports create --task tsk_xxx --format all\n  drift repl\n\nMost commands auto-start the background server if it is not running. Global options\n(--url, --data-dir, --json) may be placed before or after the subcommand.\n`);
 
   // ---------------- Server lifecycle ----------------
   program
@@ -924,6 +925,39 @@ export function buildProgram(): Command {
         await settingsSet(await getClient(g), { ...g, ...opts });
       }),
     );
+
+  // ---------------- False-positive pattern intelligence ----------------
+  const fpCmd = program.command('fp').description('Discovered false-positive pattern mining and human review (pending candidates never affect lessons until confirmed)');
+  fpCmd
+    .command('mine')
+    .description('Mine recurring rejection-reason clusters across all tasks/engagements; creates pending candidates only')
+    .action(action(async (_opts, cmd) => fpMine(await getClient(globals(cmd)), globals(cmd))));
+  fpCmd
+    .command('discovered')
+    .description('List discovered patterns with status/member/task provenance (auditable; includes dismissed patterns)')
+    .addOption(new Option('--status <status>', 'Filter by status').choices(['pending', 'confirmed', 'dismissed']))
+    .option('--category <category>', 'Filter by dominant finding category')
+    .option('--limit <n>', 'Maximum rows', '200')
+    .action(action(async (opts, cmd) => {
+      const g = globals(cmd);
+      await fpDiscovered(await getClient(g), { ...g, status: opts.status, category: opts.category, limit: intOpt(opts.limit) });
+    }));
+  fpCmd
+    .command('confirm <id>')
+    .description('Human-confirm a pending discovered pattern so lessonsFor() includes it tagged [discovered]')
+    .option('--note <note>', 'Review note preserved for audit')
+    .action(action(async (id, opts, cmd) => {
+      const g = globals(cmd);
+      await fpConfirm(await getClient(g), id, { ...g, note: opts.note });
+    }));
+  fpCmd
+    .command('dismiss <id>')
+    .description('Dismiss a pending discovered pattern (kept auditable; never influences lessonsFor())')
+    .option('--note <note>', 'Review note preserved for audit')
+    .action(action(async (id, opts, cmd) => {
+      const g = globals(cmd);
+      await fpDismiss(await getClient(g), id, { ...g, note: opts.note });
+    }));
 
   // ---------------- Audit ----------------
   program

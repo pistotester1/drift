@@ -409,3 +409,18 @@ drift recon <task> subdomain_takeover --args '{"subdomains":[{"host":"app.exampl
 ```
 
 The CLI prints the same observation JSON (`status`, `candidate`/`negative`/`inconclusive`, proof metadata, `evidenceTrafficIds`, artifact IDs) as the REST/agent tool response; OAST receipt minting uses the existing `drift oast receipt` / `receipt-dns` commands. See `docs/XXE_0_7_1.md`, `docs/HTTP_SMUGGLING_0_7_1.md`, `docs/DESERIALIZATION_0_7_1.md`, `docs/DOM_XSS_0_7_1.md`, `docs/SUBDOMAIN_TAKEOVER_0_7_1.md`.
+
+
+## False-positive pattern mining & review (0.8.0)
+
+```bash
+drift fp mine                         # global cross-task mining; creates/updates PENDING candidates only
+drift fp discovered [--status pending|confirmed|dismissed] [--category xss] [--limit 200]
+drift fp confirm <pattern-id> [--note "Operator review rationale"]
+drift fp dismiss <pattern-id> [--note "Reason kept for audit"]
+```
+
+- `fp mine` scans rejected/falsified lifecycle reasons across all tasks and projects (never scoped to a current task), clusters with shared noise normalization + Jaccard similarity, applies >=5-member/>=2-task eligibility and curated-pattern exclusion, and never auto-confirms. `--json` prints the full diagnostics stats/patterns.
+- `fp discovered` lists patterns with member count, distinct tasks, category, status, first/last seen and representative text; dismissed/confirmed rows remain auditable.
+- `fp confirm` / `fp dismiss` are final human review decisions (pending only; conflicting re-review errors; repeat same decision is idempotent). Confirmed patterns appear in `lessonsFor()` tagged `[discovered]`; curated patterns stay `[curated]`; dismissed patterns never influence lessons.
+- API equivalent: `POST /api/fp/mine`, `GET /api/fp/discovered`, `POST /api/fp/discovered/:id/confirm|dismiss`. See `docs/FP_PATTERN_MINING_0_8_0.md`.

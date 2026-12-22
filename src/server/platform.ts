@@ -45,6 +45,8 @@ import { ChatService } from './services/chat.js';
 import { PlannerCycleRepo } from './repositories/planner.js';
 import { PlaybookLoadRepo } from './repositories/playbooks.js';
 import { FalsePositiveIntelligenceService } from './services/false-positive.js';
+import { FpPatternRepo } from './repositories/fp-patterns.js';
+import { DiscoveredPatternMiner } from './services/fp-pattern-mining.js';
 import { OastService } from './services/oast.js';
 import { ReachabilityRepo } from './repositories/reachability.js';
 import { TunnelProvisioner } from './services/tunnel.js';
@@ -89,6 +91,8 @@ export interface Platform {
   plannerCycles: PlannerCycleRepo;
   playbookLoads: PlaybookLoadRepo;
   falsePositive: FalsePositiveIntelligenceService;
+  fpPatterns: FpPatternRepo;
+  fpMining: DiscoveredPatternMiner;
   promptEval: PromptEvaluationService;
   exploration: ExplorationRepo;
   collab: CollabRepo;
@@ -177,7 +181,9 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const policies = new PolicyRepo(db);
   const lifecycle = new LifecycleService({ findings, promotionRetests, lifecycleEvents, policies, tasks, traffic, audit, bus, oast });
   const planner = new PlannerService({ exploration, coverage, assets, findings, knowledge, collab, plannerCycles });
-  const falsePositive = new FalsePositiveIntelligenceService({ findings, lifecycleEvents });
+  const fpPatterns = new FpPatternRepo(db);
+  const falsePositive = new FalsePositiveIntelligenceService({ findings, lifecycleEvents, patterns: fpPatterns });
+  const fpMining = new DiscoveredPatternMiner({ falsePositive, patterns: fpPatterns });
   const promptEval = new PromptEvaluationService({ prompts, findings, runs, tasks });
   const chainEngine = new ChainEngine({ chains, findings, assets, coverage, knowledge, cache: analysisCache });
   const impactEngine = new ImpactEngine({ impact, findings, traffic, tasks, coverage, assets, knowledge, chains, oast, cache: analysisCache });
@@ -269,6 +275,8 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
     plannerCycles,
     playbookLoads,
     falsePositive,
+    fpPatterns,
+    fpMining,
     promptEval,
     exploration,
     collab,

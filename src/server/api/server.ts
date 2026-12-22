@@ -22,6 +22,7 @@ import { AGENT_PROMPT_ROLES } from '../agent/prompting/roles.js';
 import { sortVerificationQueue } from '../services/verification-priority.js';
 import { OastError, isValidDnsZone, normalizeDnsZone } from '../services/oast.js';
 import { capabilitySummary } from '../services/capabilities.js';
+import { FpPatternReviewError } from '../services/fp-pattern-mining.js';
 
 
 function enrichFinding(f: Finding & Record<string, any>): Finding {
@@ -212,7 +213,7 @@ export async function startServer(platform: Platform, opts: StartServerOptions):
 }
 
 function createRequestHandler(platform: Platform, opts: StartServerOptions): (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> {
-  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, identities, oast, reachability, analysisCache, toolExecutions, evidence, adapters, prompts, exploration, collab, chains, impact, conversations, policies, lifecycle, planner, chainEngine, impactEngine, policyDiscovery, chat, promotionRetests, lifecycleEvents, promptEval, plannerCycles, playbookLoads, falsePositive } = platform;
+  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, identities, oast, reachability, analysisCache, toolExecutions, evidence, adapters, prompts, exploration, collab, chains, impact, conversations, policies, lifecycle, planner, chainEngine, impactEngine, policyDiscovery, chat, promotionRetests, lifecycleEvents, promptEval, plannerCycles, playbookLoads, falsePositive, fpMining } = platform;
   const webDist = webDistDir();
   const sessionExpected = sessionCookieValue(platform.apiToken);
 
@@ -1670,6 +1671,55 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
       }
       if (pathname === '/api/false-positive-intelligence' && method === 'GET') {
         sendJson(res, 200, falsePositive.summary());
+        return;
+      }
+      if (pathname === '/api/fp/discovered' && method === 'GET') {
+        const status = queryOne(url, 'status') ?? '';
+        const category = queryOne(url, 'category') ?? '';
+        try {
+          const patterns = fpMining.list({ status: status || undefined, category: category || undefined, limit: toInt(queryOne(url, 'limit'), 200) });
+          sendJson(res, 200, {
+            patterns, counts: fpMining.counts(), total: patterns.length,
+            filters: { status: status || null, category: category || null },
+            note: 'Discovered patterns are candidates only. Pending and dismissed patterns never influence lessonsFor() until an operator explicitly confirms them; decisions are auditable and final.',
+          });
+        } catch (err) {
+          if (err instanceof FpPatternReviewError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
+        return;
+      }
+      if (pathname === '/api/fp/mine' && method === 'POST') {
+        await readBody(req);
+        const mined = fpMining.mine();
+        audit.add(actor, 'fp.patterns_mined', 'fp_discovered_pattern', 'global', { created: mined.created, updated: mined.updated, eligibleClusters: mined.eligibleClusters, skippedCurated: mined.skippedCurated, skippedSmall: mined.skippedSmall, skippedSingleTask: mined.skippedSingleTask });
+        sendJson(res, 200, { ...mined, counts: fpMining.counts() });
+        return;
+      }
+      const fpReviewMatch = pathname.match(/^\/api\/fp\/discovered\/([^/]+)\/(confirm|dismiss)$/);
+      if (fpReviewMatch && method === 'POST') {
+        const body = asObject(await readBody(req));
+        const id = decodeURIComponent(fpReviewMatch[1]);
+        const note = String(body.note ?? body.review_note ?? '').slice(0, 1000);
+        try {
+          const updated = fpReviewMatch[2] === 'confirm'
+            ? fpMining.confirm(id, { reviewer: actor, note })
+            : fpMining.dismiss(id, { reviewer: actor, note });
+          audit.add(actor, fpReviewMatch[2] === 'confirm' ? 'fp.pattern_confirmed' : 'fp.pattern_dismissed', 'fp_discovered_pattern', id, { note: note.slice(0, 200) });
+          bus.emit('fp.pattern_reviewed', { id, status: updated.status, reviewedBy: updated.reviewedBy });
+          sendJson(res, 200, { pattern: updated });
+        } catch (err) {
+          if (err instanceof FpPatternReviewError) throw new HttpError(err.status, err.message);
+          throw err;
+        }
+        return;
+      }
+      const fpPatternMatch = pathname.match(/^\/api\/fp\/discovered\/([^/]+)$/);
+      if (fpPatternMatch && method === 'GET') {
+        const id = decodeURIComponent(fpPatternMatch[1]);
+        const pattern = fpMining.get(id);
+        if (!pattern) throw new HttpError(404, 'Discovered false-positive pattern not found');
+        sendJson(res, 200, { pattern });
         return;
       }
       m = pathname.match(/^\/api\/tasks\/([^/]+)\/exploration(?:\/([^/]+))?$/);

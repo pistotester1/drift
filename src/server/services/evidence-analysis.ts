@@ -9,6 +9,7 @@ import type { VerifiedOastDnsReceipt, VerifiedOastReceipt } from './oast.js';
 import type { ArtifactRow } from '../repositories/tasks.js';
 import { matchTakeoverCname, matchTakeoverResponse } from '../tools/subdomain-fingerprints.js';
 import { parseRawHttpResponses } from '../tools/adapters/raw-http-adapter.js';
+import { normalizeDynamicForCompare } from './noise-normalization.js';
 
 export interface ArtifactInspection {
   id: string;
@@ -540,21 +541,6 @@ function cspBlocksInlineExecution(header: string, payload: string): { blocked: b
   return { blocked: !res.allowed, reason: res.reason };
 }
 
-function normalizeDynamicForCompare(body: string, echoedValues: string[]): string {
-  let out = String(body ?? '');
-  for (const v of echoedValues) {
-    if (!v) continue;
-    for (const variant of [v, decodeUrl(v), encodeURIComponent(v), encodeURIComponent(v).replace(/%20/g, '+')]) {
-      if (variant && variant.length >= 2) out = out.split(variant).join('<ECHO>');
-    }
-  }
-  // Remove common dynamic noise: UUIDs, long hex ids, timestamps, CSRF/nonce fields and numeric timing values.
-  out = out.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<UUID>');
-  out = out.replace(/\b[0-9a-f]{16,}\b/gi, '<HEX>');
-  out = out.replace(/"(?:csrf|csrf_token|xsrf|nonce|request_?id|trace_?id|timestamp|server_?time)"\s*:\s*"[^"]*"/gi, '"$1":"<DYNAMIC>"');
-  out = out.replace(/\b\d{10,13}\b/g, '<TS>');
-  return out.replace(/\s+/g, ' ').trim();
-}
 
 function canonicalJsonOrText(value: string): unknown {
   try { return JSON.parse(value); } catch { return value; }

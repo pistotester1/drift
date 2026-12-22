@@ -146,12 +146,12 @@ test('0.7.0 DNS collaborator: schema v9 migration, token/FQDN/expiry, UDP respon
   let closed = false;
   try {
     // Fresh schema v9: consolidated additive tables for 0.7.0 (DNS + reachability) and 0.8.0 (FP patterns reserved).
-    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '9');
+    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '10');
     for (const table of ['oast_dns_tokens', 'oast_dns_queries', 'oast_dns_receipts', 'task_reachability', 'fp_discovered_patterns']) {
       assert.ok(t.platform.db.columnNames(table).length > 0, `${table} exists in schema v9`);
     }
     t.platform.db.migrate();
-    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '9');
+    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '10');
 
     // Settings validation and normalization.
     assert.equal((await t.request('PUT', '/api/settings', { oastDnsZone: 'bad zone!' })).status, 400);
@@ -435,7 +435,7 @@ test('0.7.0 DNS collaborator: schema v9 migration, token/FQDN/expiry, UDP respon
     }
     t = await startTestServer({ dataDir });
     closed = false;
-    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '9');
+    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '10');
     for (const table of ['oast_dns_tokens', 'oast_dns_queries', 'oast_dns_receipts', 'task_reachability', 'fp_discovered_patterns']) assert.ok(t.platform.db.columnNames(table).length > 0, `${table} recreated on v8->v9 migration`);
     assert.ok(t.platform.oast.getToken(taskId, httpTokenBefore.id, { includeRevoked: true }), 'v8 HTTP OAST token preserved across v9 migration');
     assert.equal(t.platform.projects.get(project.id)?.name, 'OAST DNS collaborator');

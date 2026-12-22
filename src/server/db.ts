@@ -1158,5 +1158,34 @@ export class Database {
       CREATE INDEX IF NOT EXISTS idx_fp_discovered_status ON fp_discovered_patterns(status, updated_at);
     `);
     this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '9') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
+    // v10 schema migration (0.8.0): activate the reserved fp_discovered_patterns table for the
+    // false-positive learning loop without altering released v9 migration history. Additive and
+    // idempotent for fresh installs and upgrades from v3-v9; ensures required columns/indexes exist.
+    this.exec(`
+      CREATE TABLE IF NOT EXISTS fp_discovered_patterns (
+        id TEXT PRIMARY KEY,
+        fingerprint TEXT NOT NULL UNIQUE,
+        representative_text TEXT NOT NULL,
+        member_ids_json TEXT NOT NULL DEFAULT '[]',
+        member_count INTEGER NOT NULL DEFAULT 0,
+        distinct_tasks INTEGER NOT NULL DEFAULT 0,
+        category TEXT NOT NULL DEFAULT 'discovered',
+        status TEXT NOT NULL DEFAULT 'pending',
+        first_seen TEXT NOT NULL,
+        last_seen TEXT NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        reviewed_at TEXT,
+        reviewed_by TEXT NOT NULL DEFAULT '',
+        review_note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_fp_discovered_status ON fp_discovered_patterns(status, updated_at);
+      CREATE INDEX IF NOT EXISTS idx_fp_discovered_category ON fp_discovered_patterns(category, status);
+    `);
+    this.ensureColumn('fp_discovered_patterns', 'reviewed_at', 'TEXT');
+    this.ensureColumn('fp_discovered_patterns', 'reviewed_by', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('fp_discovered_patterns', 'review_note', "TEXT NOT NULL DEFAULT ''");
+    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '10') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
   }
 }

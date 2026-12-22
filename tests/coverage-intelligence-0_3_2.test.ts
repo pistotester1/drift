@@ -198,7 +198,7 @@ test('coverage intelligence 0.3.2: v5 test_coverage migration to schema v6 prese
   }
   t = await startTestServer({ dataDir });
   try {
-    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '9');
+    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '10');
     assert.ok(t.platform.db.columnNames('test_coverage').includes('location'));
     assert.ok(t.platform.db.columnNames('test_coverage').includes('identity_fp'));
     assert.ok(t.platform.db.columnNames('test_coverage').includes('evidence_artifact_ids_json'));
@@ -216,7 +216,7 @@ test('coverage intelligence 0.3.2: v5 test_coverage migration to schema v6 prese
     // Reopen idempotently.
     await t.close({ keepFiles: true });
     t = await startTestServer({ dataDir });
-    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '9');
+    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '10');
     assert.equal(t.platform.coverage.listParameters(taskId).length, 1);
     assert.ok(t.platform.projects.get(projectId));
     assert.ok(t.platform.tasks.get(taskId));

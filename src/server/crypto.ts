@@ -104,13 +104,16 @@ export function isSensitiveHeader(name: string): boolean {
 }
 
 /** Redact secret-bearing HTTP headers while keeping useful metadata (names/flags). */
-export function redactHeaders(headers: Record<string, string | string[] | undefined>, options: { preserveCookieNames?: boolean } = {}): Record<string, string> {
+export function redactHeaders(headers: Record<string, string | string[] | undefined>, options: { preserveCookieNames?: boolean; sensitiveNames?: string[] } = {}): Record<string, string> {
   const out: Record<string, string> = {};
+  const extraSensitive = new Set((options.sensitiveNames ?? []).map((n) => n.toLowerCase()));
   for (const [rawName, rawValue] of Object.entries(headers)) {
     if (rawValue === undefined) continue;
     const name = rawName.toLowerCase();
     const values = Array.isArray(rawValue) ? rawValue : [rawValue];
-    if (name === 'set-cookie') {
+    if (extraSensitive.has(name)) {
+      out[name] = '[REDACTED]';
+    } else if (name === 'set-cookie') {
       out[name] = values
         .map((v) => {
           const parts = String(v).split(';');
@@ -140,9 +143,10 @@ export function redactHeaders(headers: Record<string, string | string[] | undefi
  * for identity-bearing headers. This lets deterministic evidence analyzers distinguish different cookie/token
  * contexts without storing the secret values themselves.
  */
-export function redactRequestHeaders(headers: Record<string, string | string[] | undefined>): Record<string, string> {
-  const out = redactHeaders(headers);
-  const identityNames = ['authorization', 'cookie', 'x-api-key', 'api-key', 'x-auth-token', 'x-access-token', 'x-user-id', 'x-tenant-id', 'x-role'];
+export function redactRequestHeaders(headers: Record<string, string | string[] | undefined>, extraSensitiveNames: string[] = []): Record<string, string> {
+  const out = redactHeaders(headers, { sensitiveNames: extraSensitiveNames });
+  const extra = extraSensitiveNames.map((n) => n.toLowerCase());
+  const identityNames = ['authorization', 'cookie', 'x-api-key', 'api-key', 'x-auth-token', 'x-access-token', 'x-user-id', 'x-tenant-id', 'x-role', ...extra];
   const material: string[] = [];
   for (const rawName of Object.keys(headers)) {
     const n = rawName.toLowerCase();

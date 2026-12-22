@@ -310,6 +310,28 @@ export default function driftExtension(pi) {
 
   pi.registerTool(
     makeTool(
+      'drift_identity',
+      'Encrypted test identities',
+      'Manage first-class encrypted task identities. action=list/get; action=upsert (assessment/specialist): name, headers {Cookie/Authorization/...} or safe_headers, auth_state (authenticated/anonymous/other_identity), auth_role, tenant, object_scope, notes, optional refresh {url, method, headers?, body?, responseMap:{header,path,prefix?}}; action=refresh (id/name) refreshes in-scope credentials; action=remove. Secrets are encrypted at rest and never returned. Reference stored identities in drift_http/drift_test via identity, identity_ref, identity_refs, baseline_identity_ref/attack_identity_ref or identities entries.',
+      Type.Object({
+        action: Type.Optional(Type.String({ description: 'list | get | upsert | refresh | remove' })),
+        id: Type.Optional(Type.String()),
+        name: Type.Optional(Type.String()),
+        kind: Type.Optional(Type.String()),
+        headers: Type.Optional(Type.Record(Type.String(), Type.String())),
+        safe_headers: Type.Optional(Type.Record(Type.String(), Type.String())),
+        auth_state: Type.Optional(Type.String()),
+        auth_role: Type.Optional(Type.String()),
+        tenant: Type.Optional(Type.String()),
+        object_scope: Type.Optional(Type.String()),
+        notes: Type.Optional(Type.String()),
+        refresh: Type.Optional(Type.Any()),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
       'drift_memory',
       'Project knowledge memory',
       'Read or write durable project knowledge shared across tasks and agents. action=remember (assessment/specialist only): category (finding, target, technology, endpoint, behavior, dead_end, note, credential_hint, auth, role), title, content, optional key (upsert identifier), tags, confidence. action=search: query?, category?, limit?. action=get: id. action=list. Use memory to avoid repeating dead ends and to record auth model, technologies, endpoints and behaviors.',

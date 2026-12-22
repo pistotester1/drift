@@ -25,6 +25,7 @@ import { ResourceGovernor } from './services/governor.js';
 import { EvidenceService } from './services/evidence.js';
 import { RunRepo } from './repositories/runs.js';
 import { CoverageRepo } from './repositories/coverage.js';
+import { IdentityRepo } from './repositories/identities.js';
 import { ToolExecutionRepo } from './repositories/tool-executions.js';
 import { AdapterService } from './tools/adapters/service.js';
 import { PromptRepo } from './repositories/prompts.js';
@@ -73,6 +74,7 @@ export interface Platform {
   governor: ResourceGovernor;
   runs: RunRepo;
   coverage: CoverageRepo;
+  identities: IdentityRepo;
   toolExecutions: ToolExecutionRepo;
   evidence: EvidenceService;
   adapters: AdapterService;
@@ -138,6 +140,7 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const governor = new ResourceGovernor(settings);
   const runs = new RunRepo(db);
   const coverage = new CoverageRepo(db);
+  const identities = new IdentityRepo(db, secretBox);
   const toolExecutions = new ToolExecutionRepo(db);
   const evidence = new EvidenceService(db, masterKeyHex, tasks, traffic, findings, audit, bus, paths.evidenceDir);
   const prompts = new PromptRepo(db);
@@ -161,7 +164,7 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const providers = new ProviderService(db, masterKeyHex, bus, settings, tasks, audit);
   providers.seedDefaults();
   const browser = new BrowserManager(paths.browserProfilesDir, tasks, paths.evidenceDir, () => settings.get().browserEnabled, traffic, governor);
-  const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus, assets, knowledge, plans, governor, coverage, exploration, collab, chains, impact, promotionRetests, lifecycleEvents, policies, lifecycle, planner, chainEngine, impactEngine, promptRepo: prompts, playbookLoads, falsePositive });
+  const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus, assets, knowledge, plans, governor, coverage, identities, exploration, collab, chains, impact, promotionRetests, lifecycleEvents, policies, lifecycle, planner, chainEngine, impactEngine, promptRepo: prompts, playbookLoads, falsePositive });
   const adapters = new AdapterService({ paths, tasks, traffic, assets, toolExecutions, coverage, governor, bus, scopeFor: (task) => gateway.scopeForTask(task) });
   gateway.setAdapter((task, context, args, signal) => adapters.run(task, context, args, signal));
   const reports = new ReportService({ paths, reports: reportsRepo, projects, tasks, findings, bus, audit, coverage });
@@ -242,6 +245,7 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
     governor,
     runs,
     coverage,
+    identities,
     toolExecutions,
     evidence,
     adapters,

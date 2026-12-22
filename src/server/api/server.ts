@@ -18,6 +18,7 @@ import { NotificationService } from '../services/notifications.js';
 import { rolePromptMeta, getAgentPromptRole } from '../agent/prompting/composer.js';
 import { policySummary as policySummaryString } from '../services/policy.js';
 import { AGENT_PROMPT_ROLES } from '../agent/prompting/roles.js';
+import { sortVerificationQueue } from '../services/verification-priority.js';
 
 
 function enrichFinding(f: Finding & Record<string, any>): Finding {
@@ -208,7 +209,7 @@ export async function startServer(platform: Platform, opts: StartServerOptions):
 }
 
 function createRequestHandler(platform: Platform, opts: StartServerOptions): (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> {
-  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, toolExecutions, evidence, adapters, prompts, exploration, collab, chains, impact, conversations, policies, lifecycle, planner, chainEngine, impactEngine, policyDiscovery, chat, promotionRetests, lifecycleEvents, promptEval, plannerCycles, playbookLoads, falsePositive } = platform;
+  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, identities, toolExecutions, evidence, adapters, prompts, exploration, collab, chains, impact, conversations, policies, lifecycle, planner, chainEngine, impactEngine, policyDiscovery, chat, promotionRetests, lifecycleEvents, promptEval, plannerCycles, playbookLoads, falsePositive } = platform;
   const webDist = webDistDir();
   const sessionExpected = sessionCookieValue(platform.apiToken);
 
@@ -745,6 +746,10 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           ['maxParallelSpecialists', 1, 6],
           ['discoveryMaxRequests', 1, 10000],
           ['discoveryMaxDepth', 1, 4],
+          ['maxSpecialistTurns', 2, 30],
+          ['maxSpecialistDepth', 1, 3],
+          ['taskMaxTokens', 1000, 100000000],
+          ['taskMaxCostUsd', 0.01, 10000],
           ['promptTokenBudget', 4000, 160000],
           ['providerFailureThreshold', 1, 20],
           ['providerCooldownSeconds', 1, 3600],
@@ -753,7 +758,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           if (body[key] !== undefined) {
             const n = Number(body[key]);
             if (!Number.isFinite(n)) throw new HttpError(400, `${key} must be a number`);
-            patch[key] = Math.min(max, Math.max(min, Math.round(n)));
+            patch[key] = key === 'taskMaxCostUsd' ? Math.min(max, Math.max(min, Math.round(n * 100) / 100)) : Math.min(max, Math.max(min, Math.round(n)));
           }
         }
         for (const key of ['autoVerify', 'autoReportOnComplete', 'requireApprovalForStateChanges', 'browserEnabled', 'defaultAllowStateChanges', 'autonomousPlanning', 'plannerUseLlm', 'validatorMandatory', 'providerFallbackEnabled']) {
@@ -1033,7 +1038,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         if (method === 'GET') {
           const task = orchestrator.resolveTask(id);
           const detail = tasks.get(task.id)!;
-          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), coverageParameters: coverage.listParameters(task.id, { limit: 1000 }), lifecycleState: planner.lifecycleState(task), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id), candidates: lifecycle.candidateQueue({ taskId: task.id, limit: 500 }), chains: chains.list({ taskId: task.id, limit: 100 }), impacts: impact.list({ taskId: task.id, limit: 200 }), exploration: exploration.graph(task.id), promptVersions: prompts.list({ taskId: task.id, limit: 30 }).map((p) => ({ id: p.id, agentRole: p.agentRole, version: p.version, hash: p.hash, runId: p.runId, createdAt: p.createdAt })), plannerCycles: plannerCycles.list(task.id, 50), playbookLoads: playbookLoads.summary(task.id) });
+          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), coverageParameters: coverage.listParameters(task.id, { limit: 1000 }), lifecycleState: planner.lifecycleState(task), identities: identities.list(task.id), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id), candidates: lifecycle.candidateQueue({ taskId: task.id, limit: 500 }), chains: chains.list({ taskId: task.id, limit: 100 }), impacts: impact.list({ taskId: task.id, limit: 200 }), exploration: exploration.graph(task.id), promptVersions: prompts.list({ taskId: task.id, limit: 30 }).map((p) => ({ id: p.id, agentRole: p.agentRole, version: p.version, hash: p.hash, runId: p.runId, createdAt: p.createdAt })), plannerCycles: plannerCycles.list(task.id, 50), playbookLoads: playbookLoads.summary(task.id) });
           return;
         }
         if (method === 'PATCH') {
@@ -1172,6 +1177,72 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
       if (runsMatch && method === 'GET') {
         const task = orchestrator.resolveTask(decodeURIComponent(runsMatch[1]));
         sendJson(res, 200, runs.list(task.id, toInt(queryOne(url, 'limit'), 100)));
+        return;
+      }
+      const verificationQueueMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/verification-queue$/);
+      if (verificationQueueMatch && method === 'GET') {
+        const task = orchestrator.resolveTask(decodeURIComponent(verificationQueueMatch[1]));
+        const pending = findings.list({ taskId: task.id, verificationStatus: 'pending', limit: 1000 });
+        const ordered = sortVerificationQueue(pending, { now: Date.now() });
+        sendJson(res, 200, { taskId: task.id, total: ordered.length, items: ordered.map((x) => ({ finding: x.finding, priority: x.priority })) });
+        return;
+      }
+      const identitiesTaskMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/identities$/);
+      if (identitiesTaskMatch) {
+        const task = orchestrator.resolveTask(decodeURIComponent(identitiesTaskMatch[1]));
+        if (method === 'GET') { sendJson(res, 200, identities.list(task.id)); return; }
+        if (method === 'POST') {
+          const body = asObject(await readBody(req));
+          try {
+            const item = identities.upsert(task.id, {
+              name: String(body.name ?? '').trim(),
+              kind: body.kind ? String(body.kind) : undefined,
+              headers: body.headers && typeof body.headers === 'object' ? body.headers as Record<string, unknown> : undefined,
+              safeHeaders: (body.safe_headers ?? body.safeHeaders) && typeof (body.safe_headers ?? body.safeHeaders) === 'object' ? (body.safe_headers ?? body.safeHeaders) as Record<string, unknown> : undefined,
+              credentials: body.credentials && typeof body.credentials === 'object' ? body.credentials as Record<string, unknown> : undefined,
+              authState: body.auth_state ? String(body.auth_state) : body.authState ? String(body.authState) : undefined,
+              role: body.auth_role ? String(body.auth_role) : body.role_name ? String(body.role_name) : undefined,
+              tenant: body.tenant ? String(body.tenant) : undefined,
+              objectScope: body.object_scope ? String(body.object_scope) : body.objectScope ? String(body.objectScope) : undefined,
+              notes: body.notes ? String(body.notes) : undefined,
+              refresh: body.refresh && typeof body.refresh === 'object' ? body.refresh as { url: string; method?: string; headers?: Record<string, string>; body?: string; responseMap?: { header: string; path: string; prefix?: string } } : undefined,
+            });
+            audit.add(actor, 'identity.upserted', 'task', task.id, { identityId: item.id, name: item.name, kind: item.kind, authState: item.authState, secretKeys: item.secretHint, refreshConfigured: item.refreshConfigured });
+            bus.emit('task.updated', { task: tasks.get(task.id) });
+            sendJson(res, 200, item);
+          } catch (err) { throw new HttpError(400, (err as Error).message); }
+          return;
+        }
+      }
+      const identityMatch = pathname.match(/^\/api\/identities\/([^/]+)$/);
+      if (identityMatch) {
+        const id = decodeURIComponent(identityMatch[1]);
+        const item = identities.get(id);
+        if (!item) throw new HttpError(404, 'Identity not found');
+        if (method === 'GET') { sendJson(res, 200, item); return; }
+        if (method === 'DELETE') {
+          identities.revoke(item.taskId, item.id);
+          audit.add(actor, 'identity.revoked', 'identity', item.id, { taskId: item.taskId, name: item.name });
+          sendJson(res, 200, { ok: true, identity: identities.get(item.id) });
+          return;
+        }
+      }
+      const identityRefreshMatch = pathname.match(/^\/api\/identities\/([^/]+)\/refresh$/);
+      if (identityRefreshMatch && method === 'POST') {
+        const id = decodeURIComponent(identityRefreshMatch[1]);
+        const item = identities.get(id);
+        if (!item) throw new HttpError(404, 'Identity not found');
+        const task = tasks.get(item.taskId);
+        if (!task) throw new HttpError(404, 'Task not found');
+        const target = identities.refreshTarget(task.id, item.id);
+        if (!target) throw new HttpError(400, 'Identity has no refresh configuration');
+        const allowed = await gateway.scopeForTask(task).checkUrl(target.url);
+        if (!allowed.allowed) throw new HttpError(400, `Identity refresh URL is outside task scope: ${allowed.reason}`);
+        try {
+          const refreshed = await identities.refresh(task.id, item.id);
+          audit.add(actor, 'identity.refreshed', 'identity', item.id, { taskId: task.id, name: refreshed.name, refreshStatus: refreshed.refreshStatus });
+          sendJson(res, 200, refreshed);
+        } catch (err) { throw new HttpError(400, (err as Error).message); }
         return;
       }
       const coverageParamsMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/coverage\/parameters$/);

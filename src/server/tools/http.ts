@@ -283,6 +283,8 @@ export interface HttpToolContext {
   toolName?: string;
   maxResponseBytes?: number;
   maxDecompressedBytes?: number;
+  /** Header names supplied from stored identity credentials that must always be redacted in traffic/tool output. */
+  sensitiveHeaders?: string[];
 }
 
 export interface HttpToolResult {
@@ -373,7 +375,7 @@ export async function executeHttpTool(params: HttpToolParams, ctx: HttpToolConte
       role: ctx.role,
       method: currentMethod,
       url: redactUrl(input.url),
-      requestHeaders: redactRequestHeaders(input.reqHeaders),
+      requestHeaders: redactRequestHeaders(input.reqHeaders, ctx.sensitiveHeaders ?? []),
       requestBody: input.reqBody,
       status: input.status,
       responseHeaders: redactHeaders(input.respHeaders),
@@ -559,7 +561,7 @@ export async function executeHttpTool(params: HttpToolParams, ctx: HttpToolConte
       traffic_ids: trafficIds,
       redirect_chain: redirectChain,
       pinned_address: lastPinned,
-      request: { method: currentMethod, url: redactUrl(currentUrl), headers: redactHeaders(reqHeaders), body: effectiveReqBody },
+      request: { method: currentMethod, url: redactUrl(currentUrl), headers: redactHeaders(reqHeaders, { sensitiveNames: ctx.sensitiveHeaders ?? [] }), body: effectiveReqBody },
     };
   }
 }

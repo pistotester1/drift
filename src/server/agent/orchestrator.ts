@@ -35,6 +35,7 @@ import type { PromotionRetestRepo, LifecycleEventRepo } from '../repositories/pr
 import type { PolicyRepo } from '../repositories/policies.js';
 import type { LifecycleService } from '../services/lifecycle.js';
 import { parsePlannerProposals } from '../services/planner.js';
+import { sortVerificationQueue } from '../services/verification-priority.js';
 import type { PlannerProposal, PlannerService } from '../services/planner.js';
 import type { ChainEngine } from '../services/chains.js';
 import type { ImpactEngine } from '../services/impact.js';
@@ -1108,11 +1109,32 @@ export class Orchestrator {
   // Pi process launch
   // -------------------------------------------------------------------------
 
+  /** Task-wide deterministic budget check: token, USD cost and wall-clock time budgets. */
+  private taskBudgetExceeded(task: Task): { exceeded: boolean; kind?: 'tokens' | 'cost' | 'time'; reason?: string } {
+    const settings = this.deps.settings.get();
+    const tokensUsed = Number(task.tokensIn ?? 0) + Number(task.tokensOut ?? 0);
+    const maxTokens = Number(settings.taskMaxTokens ?? 1_000_000);
+    if (Number.isFinite(maxTokens) && maxTokens > 0 && tokensUsed >= maxTokens) return { exceeded: true, kind: 'tokens', reason: `token budget exhausted (${tokensUsed}/${maxTokens})` };
+    const costUsed = Number(task.cost ?? 0);
+    const maxCost = Number(settings.taskMaxCostUsd ?? 10);
+    if (Number.isFinite(maxCost) && maxCost > 0 && costUsed >= maxCost) return { exceeded: true, kind: 'cost', reason: `USD cost budget exhausted ($${costUsed.toFixed(4)}/$${maxCost})` };
+    if (task.startedAt) {
+      const elapsed = Math.max(0, (Date.now() - Date.parse(task.startedAt)) / 1000);
+      if (task.timeoutSeconds > 0 && elapsed >= task.timeoutSeconds) return { exceeded: true, kind: 'time', reason: `time budget exhausted (${Math.round(elapsed)}s/${task.timeoutSeconds}s)` };
+    }
+    return { exceeded: false };
+  }
+
   private async launchPiRun(taskId: string, role: PromptRole, opts: { finding?: Finding; retest?: Retest; resume?: boolean; auxiliary?: { name: string; title: string; assignment: string; maxTurns: number }; promotionRetest?: PromotionRetest; chain?: Chain; impact?: ImpactAssessment; purpose?: string; promptRoleId?: string; stageMaxTurns?: number; userPromptOverride?: string } = {}): Promise<ActiveRun> {
     const auxiliary = opts.auxiliary;
     const task = this.deps.tasks.get(taskId);
     if (!task) throw new Error('Task not found');
     if (task.status !== 'running') throw new Error(`Task is ${task.status}; cannot launch agent`);
+    const budget = this.taskBudgetExceeded(task);
+    if (budget.exceeded) {
+      this.addEvent(taskId, { type: 'task_budget_exhausted', level: 'warn', source: 'system', message: `Agent launch blocked: ${budget.reason}`, data: { kind: budget.kind, reason: budget.reason, tokensIn: task.tokensIn, tokensOut: task.tokensOut, cost: task.cost, timeoutSeconds: task.timeoutSeconds } });
+      throw new Error(`Task budget exhausted: ${budget.reason}`);
+    }
     const project = this.deps.projects.get(task.projectId);
     if (!project) throw new Error('Project not found');
     const stageRole = ['planner', 'validator', 'chain_analyst', 'impact_escalation', 'reporter'].includes(String(role));
@@ -1857,6 +1879,12 @@ export class Orchestrator {
     while (cyclesExecuted < safetyCap) {
       task = this.deps.tasks.get(taskId);
       if (!task || task.status !== 'running' || task.stopRequested) { stopReason = 'task_stopped'; break; }
+      const budget = this.taskBudgetExceeded(task);
+      if (budget.exceeded) {
+        stopReason = `${budget.kind}_budget_exhausted`;
+        this.addEvent(taskId, { type: 'autonomous_planner_budget', level: 'warn', source: 'planner', message: `Autonomous planner stopped: ${budget.reason}`, data: { budgetKind: budget.kind, reason: budget.reason, tokensIn: task.tokensIn, tokensOut: task.tokensOut, cost: task.cost } });
+        break;
+      }
       const turnsCap = Math.max(1, Math.floor(task.maxTurns * 0.9));
       if (task.turns >= turnsCap) { stopReason = 'turn_budget_exhausted'; break; }
       if (maxCyclesSetting > 0 && this.deps.plannerCycles && this.deps.plannerCycles.count(taskId) >= maxCyclesSetting) {
@@ -1947,7 +1975,8 @@ export class Orchestrator {
           hb.unref?.();
           let result: Awaited<ReturnType<Orchestrator['delegate']>>;
           try {
-            result = await this.delegate(fresh, { id: 'autoplanner', role: 'assessment', name: 'planner' }, { specialist: item.node.specialist, assignment: item.assignment, max_turns: Math.min(8, Math.max(3, fresh.maxTurns - fresh.turns)), planner_node_id: item.node.id }, undefined);
+            const specialistCap = Math.max(2, Math.min(30, Number(this.deps.settings.get().maxSpecialistTurns ?? 8) || 8));
+            result = await this.delegate(fresh, { id: 'autoplanner', role: 'assessment', name: 'planner' }, { specialist: item.node.specialist, assignment: item.assignment, max_turns: Math.min(specialistCap, Math.max(2, fresh.maxTurns - fresh.turns)), planner_node_id: item.node.id }, undefined);
           } catch (err) {
             result = { ok: false, text: `Specialist dispatch failed: ${(err as Error).message}`, error: (err as Error).message, data: { partial: false } };
           } finally { clearInterval(hb); }
@@ -2229,10 +2258,27 @@ export class Orchestrator {
       while (true) {
         const task = this.deps.tasks.get(taskId);
         if (!task || task.kind === 'retest' || task.status !== 'running') return;
-        const pending = this.deps.findings.list({ taskId, verificationStatus: 'pending', limit: 1000 });
+        const rawPending = this.deps.findings.list({ taskId, verificationStatus: 'pending', limit: 1000 });
         const all = this.deps.findings.list({ taskId, limit: 1000 });
-        if (!pending.length) break;
-        const finding = pending[0];
+        if (!rawPending.length) break;
+        const budget = this.taskBudgetExceeded(task);
+        if (budget.exceeded) {
+          this.addEvent(taskId, { type: 'task_budget_exhausted', level: 'warn', source: 'system', message: `Verification queue stopped: ${budget.reason}; remaining candidate(s) marked inconclusive`, data: { kind: budget.kind, reason: budget.reason, remaining: rawPending.length } });
+          for (const f of rawPending) await this.markFindingInconclusiveBySystem(taskId, f.id, `Task budget exhausted before verification (${budget.reason}); candidate not verified and requires manual review.`);
+          break;
+        }
+        const ordered = sortVerificationQueue(rawPending, { now: Date.now() });
+        const pending = ordered.map((x) => x.finding);
+        if (ordered.length > 1) {
+          const top = ordered.slice(0, 5).map((x) => ({ findingId: x.finding.id, score: x.priority.score, band: x.priority.band, category: x.finding.category, severity: x.finding.severity, rationale: x.priority.rationale }));
+          const prev = this.deps.tasks.get(taskId)?.runState?.lastVerificationQueueOrder;
+          const orderIds = ordered.map((x) => x.finding.id);
+          if (JSON.stringify(prev) !== JSON.stringify(orderIds)) {
+            this.addEvent(taskId, { type: 'verification_queue_ordered', level: 'info', source: 'system', message: `Verification queue prioritized: ${pending[0]!.id} (${ordered[0]!.priority.score}) first of ${ordered.length} pending candidate(s)`, data: { order: orderIds, top } });
+            this.deps.tasks.update(taskId, { runState: { ...(this.deps.tasks.get(taskId)?.runState ?? {}), lastVerificationQueueOrder: orderIds } });
+          }
+        }
+        const finding = pending[0]!;
         // Pre-screen exact duplicates of already promoted findings: never spend verifier/retest budget on known duplicates.
         if (finding.duplicateOf) {
           const original = this.deps.findings.get(finding.duplicateOf);
@@ -2445,14 +2491,20 @@ export class Orchestrator {
         return { ok: false, text: `ERROR: ${(err as Error).message}`, error: (err as Error).message };
       }
       try {
-      const maxTurns = Math.min(25, Math.max(3, Number.isFinite(Number(args.max_turns)) && Number(args.max_turns) > 0 ? Math.round(Number(args.max_turns)) : spec.defaultMaxTurns));
+      const specialistSettings = this.deps.settings.get();
+      const specialistCap = Math.max(2, Math.min(30, Number(specialistSettings.maxSpecialistTurns ?? 8) || 8));
+      const maxDepth = Math.max(1, Math.min(3, Number(specialistSettings.maxSpecialistDepth ?? 1) || 1));
+      const requestedDepth = Number(args.delegation_depth ?? args.depth ?? 1);
+      const depth = Number.isFinite(requestedDepth) && requestedDepth >= 1 ? Math.floor(requestedDepth) : 1;
+      if (depth > maxDepth) return { ok: false, text: `ERROR: specialist delegation depth ${depth} exceeds configured maxSpecialistDepth=${maxDepth}.`, error: 'specialist depth budget exceeded' };
+      const maxTurns = Math.min(specialistCap, Math.max(2, Number.isFinite(Number(args.max_turns)) && Number(args.max_turns) > 0 ? Math.round(Number(args.max_turns)) : Math.min(specialistCap, spec.defaultMaxTurns)));
       const current = this.deps.tasks.get(task.id);
       if (!current || current.status !== 'running') return { ok: false, text: `ERROR: task is ${current?.status ?? 'missing'}; delegation requires a running task.`, error: 'task not running' };
       const startedTs = nowIso();
       this.addEvent(task.id, {
         type: 'delegation_started', level: 'info', source: 'delegation',
         message: `Lead delegated to ${spec.title} (${spec.id})${session.name ? ` via ${session.name}` : ''}: ${trunc(assignment, 220)}`,
-        data: { specialist: spec.id, title: spec.title, assignment: trunc(assignment, 1000), maxTurns, lead: session.name || 'assessment' },
+        data: { specialist: spec.id, title: spec.title, assignment: trunc(assignment, 1000), maxTurns, depth, maxDepth, lead: session.name || 'assessment' },
       });
       this.emitTask(task.id);
       const holder: { run: ActiveRun | null } = { run: null };

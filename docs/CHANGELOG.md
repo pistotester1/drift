@@ -1,5 +1,19 @@
 # DRIFT Changelog
 
+## 0.4.1 — Milestone D: encrypted identities, task/specialist budgets and verification prioritization
+
+### Encrypted identities (schema v7)
+- Added `task_identities` table and `IdentityRepo` using AES-256-GCM `SecretBox`: per-task named identities with encrypted supplied headers (all headers except explicit non-secret `safe_headers`), auth-state/role/tenant/object scope, optional encrypted refresh config; public views/hints never reveal secret values. Revocation destroys encrypted secret/refresh material; refresh rejects redirects to prevent scope bypass; captured traffic redacts custom stored-identity header names.
+- Added identity REST APIs (`/api/tasks/:id/identities`, `/api/identities/:id`, `/api/identities/:id/refresh`), task-detail public identity list, `drift_identity` tool/catalog/extension registration, and CLI `drift identities list|add|refresh|remove`. Stored refs resolve automatically in `drift_http`/`drift_test` via `identity`, `identity_ref`, `identity_refs`, `baseline_identity_ref`/`attack_identity_ref`/`owner_identity_ref`/`attacker_identity_ref` and `identities` refs while traffic remains redacted. Refresh performs in-scope URL check, encrypted credential update and persists status across restart.
+- Schema version bumped to **7** (additive table; coverage migration test/migration expectations updated).
+
+### Budgets and verification queue
+- Added `maxSpecialistTurns`, `maxSpecialistDepth`, `taskMaxTokens`, `taskMaxCostUsd` settings with API bounds/CLI flags; enforced specialist turn/depth caps, task token/USD/time budgets in orchestrator launch/autonomous/verification loops and active-tool gateway blocking (passive tools remain available); `drift_scope` reports budgets/usage/identities.
+- Added deterministic explainable verification priority scoring/sorting (`verification-priority.ts`): severity, category risk, evidence, confidence, endpoint value, triage, bounded staleness anti-starvation, duplicate penalty; orchestrator verification loop processes priority order and records queue events; `GET /api/tasks/:id/verification-queue` exposes queue/rationale.
+
+### Verification
+- Added `tests/identities-budgets-0_4_1.test.ts` (2 tests); focused identity/budget/priority, planner/catalog/core/benchmark suites pass. Product version `0.4.1`; schema **7**; historical artifacts untouched.
+
 ## 0.4.0 — Milestone C: lifecycle-wide discovery planning and validated structured hybrid planner proposals
 
 ### Lifecycle and discovery workflow

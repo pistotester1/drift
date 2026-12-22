@@ -3,7 +3,7 @@
  * No Node-only imports here: this file is bundled into the browser app.
  */
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.4.1';
 
 export const TASK_STATUSES = [
   'queued',
@@ -292,6 +292,10 @@ export interface AppSettings {
   maxParallelSpecialists?: number;
   discoveryMaxRequests?: number;
   discoveryMaxDepth?: number;
+  maxSpecialistTurns?: number;
+  maxSpecialistDepth?: number;
+  taskMaxTokens?: number;
+  taskMaxCostUsd?: number;
   promptTokenBudget?: number;
   validatorMandatory?: boolean;
   /** Runtime provider circuit breaker: consecutive failed agent runs before opening the circuit. */
@@ -643,6 +647,28 @@ export interface TaskRun {
 }
 
 export type CoverageStatus = 'planned' | 'testing' | 'tested' | 'negative' | 'candidate' | 'verified' | 'falsified' | 'blocked' | 'skipped';
+
+export interface TaskIdentity {
+  id: string;
+  taskId: string;
+  name: string;
+  kind: string;
+  authState: string;
+  role: string;
+  tenant: string;
+  objectScope: string;
+  safeHeaders: Record<string, string>;
+  hasSecret: boolean;
+  secretHint: string;
+  refreshConfigured: boolean;
+  lastRefreshAt: string | null;
+  refreshStatus: string;
+  refreshError: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+  revokedAt: string | null;
+}
 
 export interface CoverageEntry {
   id: string;

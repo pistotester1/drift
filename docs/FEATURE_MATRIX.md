@@ -221,3 +221,12 @@ Limitations: live TokenRouter/LLM validation and Wine/win32 validation were not 
 | Lifecycle planning | `lifecycleState()` stages discovery/mapping/testing/validation/reporting with evidence/recommendations; `drift_planner action=lifecycle`; task detail API + dashboard banner | `src/server/services/planner.ts`, `src/server/tools/gateway.ts`, `web/src/pages/TaskDetailPage.tsx` |
 | Discovery workflow + budget | Idempotent discovery nodes per scope target, persistent `discoveryActionsUsed/Max`, warning/exhausted events and blocked recon after budget, crawl depth clamp, settings `discoveryMaxRequests`/`discoveryMaxDepth` | `tests/discovery-lifecycle-0_4_0.test.ts` |
 | Structured hybrid planner proposals | Strict parse/validation of `<DRIFT_PLANNER_PROPOSALS>` JSON; prioritize/suppress/create_intent/close_hypothesis; scope/node/specialist validation; measurable scoring/selection effect; honest deterministic labeling when no proposal applied | `parsePlannerProposals`, `applyModelProposals`, tests |
+
+
+## 13. 0.4.1 milestone additions (Milestone D — encrypted identities, budgets, verification priority, schema v7)
+
+| Area | Added in 0.4.1 | Evidence |
+| --- | --- | --- |
+| Encrypted identities | `task_identities` schema v7, AES-256-GCM `IdentityRepo`, public-only API/tool/CLI views, stored refs in HTTP/hunting with redacted custom headers, revoke secret destruction, in-scope redirect-safe refresh and restart persistence | `src/server/repositories/identities.ts`, `src/cli/commands/identities.ts`, API/gateway/CLI tests |
+| Budgets | `maxSpecialistTurns`, `maxSpecialistDepth`, `taskMaxTokens`, `taskMaxCostUsd`, discovery budget settings; specialist turn/depth caps, orchestrator launch/loop enforcement, gateway active-tool blocking, scope visibility | `src/server/agent/orchestrator.ts`, `src/server/tools/gateway.ts`, tests |
+| Verification priority | Explainable deterministic scorer/sorter (severity/category/evidence/confidence/endpoint/triage/staleness/duplicate), orchestrator queue ordering event and `/api/tasks/:id/verification-queue` API | `src/server/services/verification-priority.ts`, tests |

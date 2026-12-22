@@ -1,8 +1,17 @@
-# DRIFT Test Report — current pre-1.0 line (0.4.0 Milestone C) with historical records
+# DRIFT Test Report — current pre-1.0 line (0.4.1 Milestone D) with historical records
 
 Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed.
 
-> **Versioning note:** product version is **0.4.0** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema is **6** (schema v5 was used through 0.3.1; 0.3.2 adds the additive parameter-aware coverage migration). The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+> **Versioning note:** product version is **0.4.1** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema is **7** (v5 through 0.3.1; v6 parameter-aware coverage in 0.3.2; v7 encrypted identities in 0.4.1). The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+
+## 0.4.1 Milestone D — encrypted identities, budgets and verification priority (schema v7)
+
+- Typecheck: PASS (`npm run typecheck`).
+- Full Linux suite at 0.4.1: **140 tests · 138 passed · 0 failed · 2 skipped** (Wine/Windows skipped by default; TokenRouter live skipped without env key), ~389s.
+- New `tests/identities-budgets-0_4_1.test.ts` (2 tests):
+  1. Encrypted identities: API/tool responses never expose secrets, DB row ciphertext (`v1:`), secret-free DB/disk scan, stored `identity_refs` in `authz_matrix` and `identity` in `drift_http` against local lab with redacted traffic, refresh success updates encrypted Authorization and persists across restart, out-of-scope refresh rejected, `drift_identity` list/refresh tool, task-detail public identities.
+  2. Budgets/priority: settings defaults/bounds, `drift_scope` budget+limit visibility, token/cost/time active-tool budget blocks with passive tools allowed/events logged, deterministic verification priority rationale/sort, `/api/tasks/:id/verification-queue` ordering and duplicate penalty.
+- Focused regressions green: coverage intelligence (schema migration v5→v7), v2 capabilities/catalog, v4 prompts/catalog, v5 core/planner/chat, v4 benchmark. Schema version **7**; historical artifacts untouched.
 
 ## 0.4.0 Milestone C — lifecycle/discovery planning and structured hybrid planner
 

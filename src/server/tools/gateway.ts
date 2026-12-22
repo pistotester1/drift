@@ -32,6 +32,8 @@ import { runHuntingAction } from '../hunting/engine.js';
 import { validateValidationPlan, inspectArtifact, validateChainStepCoverage, validateImpactEvidenceDeterministically } from '../services/evidence-analysis.js';
 import type { ResourceGovernor } from '../services/governor.js';
 import { coverageGapHandle, normalizeCoverageLocation, type CoverageRepo } from '../repositories/coverage.js';
+import type { IdentityRepo } from '../repositories/identities.js';
+import type { TaskIdentity } from '../../shared/types.js';
 import { ResourceLimitError } from '../services/governor.js';
 
 export type AgentRole = 'assessment' | 'verifier' | 'retest' | 'specialist' | 'planner' | 'validator' | 'chain_analyst' | 'impact_escalation' | 'reporter';
@@ -63,18 +65,18 @@ export interface ToolResponse {
   error?: string;
 }
 
-const READ_REPORT_TOOLS = ['drift_scope', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_coverage', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact'];
+const READ_REPORT_TOOLS = ['drift_scope', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_memory', 'drift_identity', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_coverage', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact'];
 const ROLE_TOOLS: Record<AgentRole, Set<string>> = {
   assessment: new Set([
     'drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding',
-    'drift_save_finding', 'drift_update_finding', 'drift_note', 'drift_finish', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_delegate', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact',
+    'drift_save_finding', 'drift_update_finding', 'drift_note', 'drift_finish', 'drift_memory', 'drift_identity', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_delegate', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact',
   ]),
   specialist: new Set([
     'drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding',
-    'drift_save_finding', 'drift_update_finding', 'drift_note', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact', 'drift_validate',
+    'drift_save_finding', 'drift_update_finding', 'drift_note', 'drift_memory', 'drift_identity', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact', 'drift_validate',
   ]),
-  verifier: new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_submit_verdict', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_collab']),
-  retest: new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_submit_retest_verdict', 'drift_memory', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_collab']),
+  verifier: new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_submit_verdict', 'drift_memory', 'drift_identity', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_collab']),
+  retest: new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_submit_retest_verdict', 'drift_memory', 'drift_identity', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_collab']),
   planner: new Set([...READ_REPORT_TOOLS, 'drift_recon']),
   validator: new Set([...READ_REPORT_TOOLS, 'drift_validate']),
   chain_analyst: new Set([...READ_REPORT_TOOLS, 'drift_http', 'drift_browser', 'drift_recon', 'drift_test', 'drift_tool', 'drift_submit_chain']),
@@ -153,6 +155,7 @@ export interface ToolGatewayDeps {
   plans: PlanRepo;
   governor?: ResourceGovernor;
   coverage?: CoverageRepo;
+  identities?: IdentityRepo;
   exploration?: ExplorationRepo;
   collab?: CollabRepo;
   chains?: ChainRepo;
@@ -276,6 +279,21 @@ export class ToolGateway {
     return { task, session: { id: sessionRow.id, role: sessionRow.role as AgentRole, name: sessionRow.name || sessionRow.role, runId: sessionRow.runId ?? null, findingId: sessionRow.findingId ?? null, purpose: sessionRow.purpose, promptVersion: sessionRow.promptVersion } };
   }
 
+  private taskBudgetBlock(task: Task): { blocked: boolean; reason?: string; kind?: 'tokens' | 'cost' | 'time' } {
+    const settings = this.deps.settings.get();
+    const tokens = Number(task.tokensIn ?? 0) + Number(task.tokensOut ?? 0);
+    const maxTokens = Number(settings.taskMaxTokens ?? 1_000_000);
+    if (Number.isFinite(maxTokens) && maxTokens > 0 && tokens >= maxTokens) return { blocked: true, kind: 'tokens', reason: `token budget exhausted (${tokens}/${maxTokens})` };
+    const cost = Number(task.cost ?? 0);
+    const maxCost = Number(settings.taskMaxCostUsd ?? 10);
+    if (Number.isFinite(maxCost) && maxCost > 0 && cost >= maxCost) return { blocked: true, kind: 'cost', reason: `USD cost budget exhausted ($${cost.toFixed(4)}/$${maxCost})` };
+    if (task.startedAt && task.timeoutSeconds > 0) {
+      const elapsed = Math.max(0, Math.round((Date.now() - Date.parse(task.startedAt)) / 1000));
+      if (elapsed >= task.timeoutSeconds) return { blocked: true, kind: 'time', reason: `time budget exhausted (${elapsed}s/${task.timeoutSeconds}s)` };
+    }
+    return { blocked: false };
+  }
+
   /** Main entrypoint used by the internal tool API. */
   async executeForAgent(input: { taskId: string; role: AgentRole; token: string; toolName: string; args: Record<string, unknown>; signal?: AbortSignal }): Promise<ToolResponse> {
     const { taskId, role, token, toolName, signal } = input;
@@ -314,6 +332,15 @@ export class ToolGateway {
       // Re-check after waiting for the per-task lock.
       task = this.deps.tasks.get(taskId) ?? task;
       if (!['running', 'waiting_approval', 'stopping'].includes(task.status)) return this.error(task, sourceLabel, toolName, `Task is ${task.status}; tool calls are not accepted.`);
+      const passiveBudgetTools = new Set(['drift_finish', 'drift_note', 'drift_scope', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_status', 'drift_assets', 'drift_skill', 'drift_coverage', 'drift_identity', 'drift_planner', 'drift_memory']);
+      if (!passiveBudgetTools.has(toolName)) {
+        const budget = this.taskBudgetBlock(task);
+        if (budget.blocked) {
+          const ev = this.deps.tasks.addEvent(taskId, { type: 'task_budget_exhausted', level: 'warn', source: sourceLabel, message: `${toolName} blocked: ${budget.reason}`, data: { tool: toolName, kind: budget.kind, reason: budget.reason, tokensIn: task.tokensIn, tokensOut: task.tokensOut, cost: task.cost, timeoutSeconds: task.timeoutSeconds } });
+          this.deps.bus.emit('task.event', { taskId, event: ev });
+          return { ok: false, text: `BUDGET LIMIT: ${budget.reason}. Summarize completed work and call drift_finish; do not continue active testing.`, error: budget.reason, data: { budgetExhausted: true, kind: budget.kind } };
+        }
+      }
       const started = Date.now();
       let decision: { approved: boolean; approvalId?: string; reason?: string };
       try {
@@ -376,7 +403,7 @@ export class ToolGateway {
   async executeOperatorTool(input: { taskId: string; toolName: string; args: Record<string, unknown>; signal?: AbortSignal }): Promise<ToolResponse> {
     const task = this.deps.tasks.get(input.taskId) ?? this.deps.tasks.resolve(input.taskId);
     if (!task) return { ok: false, text: 'ERROR: Task not found', error: 'not found' };
-    const operatorAllowed = new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_list_findings', 'drift_get_finding', 'drift_assets', 'drift_memory', 'drift_plan', 'drift_skill']);
+    const operatorAllowed = new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_list_findings', 'drift_get_finding', 'drift_assets', 'drift_memory', 'drift_identity', 'drift_plan', 'drift_skill']);
     if (!operatorAllowed.has(input.toolName)) {
       return { ok: false, text: `ERROR: Operator execution is not allowed for ${input.toolName}. Allowed tools: ${[...operatorAllowed].join(', ')}.`, error: 'tool not allowed for operator' };
     }
@@ -521,6 +548,8 @@ export class ToolGateway {
         return this.toolSubmitRetestVerdict(task, role, session, args);
       case 'drift_memory':
         return this.toolMemory(task, role, args);
+      case 'drift_identity':
+        return this.toolIdentity(task, role, args);
       case 'drift_plan':
         return this.toolPlan(task, role, args);
       case 'drift_assets':
@@ -571,7 +600,9 @@ export class ToolGateway {
       authorizationNote: task.authorizationNote,
       stateChangingPolicy: policy,
       allowDestructive: task.allowDestructive,
-      limits: { maxTurns: task.maxTurns, timeoutSeconds: task.timeoutSeconds },
+      limits: { maxTurns: task.maxTurns, timeoutSeconds: task.timeoutSeconds, taskMaxTokens: settings.taskMaxTokens ?? 1_000_000, taskMaxCostUsd: settings.taskMaxCostUsd ?? 10, maxSpecialistTurns: settings.maxSpecialistTurns ?? 8, maxSpecialistDepth: settings.maxSpecialistDepth ?? 1 },
+      budgetUsage: { tokens: task.tokensIn + task.tokensOut, costUsd: Number(task.cost.toFixed(4)), elapsedSeconds: task.startedAt ? Math.max(0, Math.round((Date.now() - Date.parse(task.startedAt)) / 1000)) : 0 },
+      identities: this.deps.identities?.list(task.id).map((x: TaskIdentity) => ({ id: x.id, name: x.name, kind: x.kind, authState: x.authState, role: x.role, tenant: x.tenant })) ?? [],
       resource: this.deps.governor?.stats(task.id) ?? null,
       coverage: this.deps.coverage?.summary(task.id) ?? null,
       policy: task.policyId ? (() => { const p = this.deps.policies?.get(task.policyId!); return p ? { id: p.id, status: p.status, sourceType: p.sourceType, sourceUrl: p.sourceUrl, rules: p.rules, retrievedAt: p.retrievedAt, version: p.version } : null; })() : null,
@@ -587,7 +618,8 @@ export class ToolGateway {
         `Scope (every request is enforced server-side):`,
         ...data.scopeLines.map((l) => `  - ${l}`),
         `State-changing action policy: ${policy}`,
-        `Budget: max ${task.maxTurns} turns, ${task.timeoutSeconds}s.`,
+        `Budget: max ${task.maxTurns} turns, ${task.timeoutSeconds}s, tokens ${task.tokensIn + task.tokensOut}/${settings.taskMaxTokens ?? 1_000_000}, cost $${task.cost.toFixed(4)}/$${settings.taskMaxCostUsd ?? 10}.`,
+        `Identities: ${(data.identities ?? []).length} configured${(data.identities ?? []).length ? ` (${(data.identities ?? []).map((x: any) => x.name).slice(0, 8).join(', ')})` : ''}.`,
         ...(this.deps.governor ? (() => { const st = this.deps.governor.stats(task.id); return [`Resource usage: requests ${st.requests}/${st.limits.maxRequestsPerTask}, tool calls ${st.toolCalls}/${st.limits.maxToolCalls}, external tools ${st.externalToolRuns}/${st.limits.maxExternalToolRuns}.`]; })() : []),
         ...(this.deps.coverage ? (() => { const cov = this.deps.coverage.summary(task.id); return [`Coverage so far: ${cov.total} cell(s) across ${cov.byEndpoint.length} endpoint(s); ${cov.gaps.length} endpoint(s) still have gaps. Use drift_test/drift_coverage to record tests and check gaps before drift_finish.`]; })() : []),
         ...(data.policy ? [`Policy ${data.policy.id} status=${data.policy.status} source=${data.policy.sourceType}${data.policy.sourceUrl ? ` (${data.policy.sourceUrl})` : ''}. Policy exclusions override scope and are enforced server-side.`] : ['No verified program policy attached; task scope entries are authoritative and permission must not be inferred from DNS/public accessibility.']),
@@ -599,6 +631,7 @@ export class ToolGateway {
   }
 
   private async toolHttp(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResponse> {
+    args = this.applyStoredIdentities(task, args);
     const scope = this.scopeFor(task);
     const ctx: HttpToolContext = {
       taskId: task.id,
@@ -612,6 +645,7 @@ export class ToolGateway {
       sessionId: session.id,
       runId: session.runId ?? null,
       toolName: 'drift_http',
+      sensitiveHeaders: this.sensitiveHeadersFromArgs(args),
       onScopeViolation: (url, reason) => {
         // Event is emitted below by the not-ok path; avoid duplicate scope_violation records.
         void url; void reason;
@@ -1340,6 +1374,159 @@ export class ToolGateway {
     return { ok: true, trafficIds, artifactIds, notes };
   }
 
+  private applyStoredIdentities(task: Task, rawArgs: Record<string, unknown>): Record<string, unknown> {
+    const repo = this.deps.identities;
+    if (!repo) return rawArgs;
+    const args: Record<string, unknown> = { ...rawArgs };
+    let changed = false;
+    const sensitiveNames = new Set<string>(Array.isArray(args.__drift_sensitive_headers) ? (args.__drift_sensitive_headers as unknown[]).map(String) : []);
+    const noteSensitive = (found: { sensitiveHeaderNames: string[] }) => {
+      // Mark encrypted stored-identity header names so custom header values never leak into captured traffic.
+      for (const name of found.sensitiveHeaderNames) sensitiveNames.add(name);
+    };
+    const resolveRef = (ref: unknown) => {
+      const found = repo.resolve(task.id, String(ref ?? '').trim());
+      if (found) noteSensitive(found);
+      return found;
+    };
+    const withLabel = (name: string, headers: Record<string, string>): Record<string, string> => ({ ...headers, 'x-drift-identity-label': headers['x-drift-identity-label'] ?? name });
+    const directRef = typeof args.identity === 'string' ? args.identity : typeof args.identity_ref === 'string' ? args.identity_ref : '';
+    if (directRef) {
+      const found = resolveRef(directRef);
+      if (found) {
+        args.headers = { ...found.headers, ...((args.headers as Record<string, string>) ?? {}) };
+        args.headers = withLabel(found.identity.name, args.headers as Record<string, string>);
+        if (!args.auth_state) args.auth_state = found.identity.authState;
+        if (!args.role_name && found.identity.role) args.role_name = found.identity.role;
+        args.identity_name = found.identity.name;
+        changed = true;
+      }
+    }
+    for (const [refKey, headerKey, nameKey] of [['baseline_identity_ref', 'baseline_headers', 'baseline_identity'], ['attack_identity_ref', 'attack_headers', 'attack_identity'], ['baseline_ref', 'baseline_headers', 'baseline_identity'], ['attack_ref', 'attack_headers', 'attack_identity'], ['owner_identity_ref', 'baseline_headers', 'baseline_session'], ['attacker_identity_ref', 'attack_headers', 'attack_session']] as const) {
+      const ref = args[refKey];
+      if (typeof ref !== 'string' || !ref.trim()) continue;
+      const found = resolveRef(ref);
+      if (!found) continue;
+      const existing = (args[headerKey] as Record<string, string> | undefined) ?? {};
+      args[headerKey] = withLabel(found.identity.name, { ...found.headers, ...existing });
+      if (!args[nameKey]) args[nameKey] = found.identity.name;
+      if (!args[headerKey + '_auth_state']) args[headerKey + '_auth_state'] = found.identity.authState;
+      changed = true;
+    }
+    const resolveIdentityEntry = (entry: unknown): unknown => {
+      let ref = '';
+      let explicitHeaders: Record<string, string> = {};
+      let base: Record<string, unknown> = {};
+      if (typeof entry === 'string') ref = entry;
+      else if (entry && typeof entry === 'object') {
+        base = { ...(entry as Record<string, unknown>) };
+        ref = String(base.ref ?? base.identity_ref ?? base.identity ?? base.name ?? '').trim();
+        explicitHeaders = (base.headers as Record<string, string> | undefined) ?? {};
+        if (explicitHeaders && Object.keys(explicitHeaders).length) {
+          // Explicit headers still allow identity_ref for metadata/label merge if a ref is given.
+          if (!base.ref && !base.identity_ref) return entry;
+        }
+      }
+      if (!ref) return entry;
+      const found = resolveRef(ref);
+      if (!found) return entry;
+      return { ...base, name: String(base.name ?? found.identity.name), headers: withLabel(found.identity.name, { ...found.headers, ...explicitHeaders }), authState: base.authState ?? found.identity.authState, role: base.role ?? found.identity.role, tenant: base.tenant ?? found.identity.tenant, identityFp: base.identityFp ?? found.identity.id };
+    };
+    if (Array.isArray(args.identities)) {
+      const currentIdentities = args.identities;
+      const next = currentIdentities.map(resolveIdentityEntry);
+      if (next.some((x, i) => x !== currentIdentities[i])) { args.identities = next; changed = true; }
+    }
+    const refs = Array.isArray(args.identity_refs) ? (args.identity_refs as unknown[]).map(String).filter(Boolean) : [];
+    if (refs.length) {
+      const resolved = refs.map((ref) => resolveIdentityEntry(ref)).filter((x) => x && typeof x === 'object') as Array<Record<string, unknown>>;
+      if (resolved.length) {
+        const action = String(args.action ?? '');
+        if (['authz_matrix', 'session_compare', 'tenant_compare'].includes(action)) {
+          if (!Array.isArray(args.identities) || !(args.identities as unknown[]).length) args.identities = resolved;
+          else args.identities = [...(args.identities as unknown[]), ...resolved];
+          if (!args.baseline_identity && resolved[0]?.name) args.baseline_identity = resolved[0].name;
+          if (!args.attack_identity && resolved[1]?.name) args.attack_identity = resolved[1].name;
+        } else {
+          if (resolved[0] && !args.baseline_headers) { args.baseline_headers = resolved[0].headers; if (!args.baseline_identity) args.baseline_identity = resolved[0].name; }
+          if (resolved[1] && !args.attack_headers) { args.attack_headers = resolved[1].headers; if (!args.attack_identity) args.attack_identity = resolved[1].name; }
+          if (!args.identity && resolved[0]) { args.identity = resolved[0].name; args.headers = { ...(resolved[0].headers as Record<string, string>), ...((args.headers as Record<string, string>) ?? {}) }; }
+        }
+        changed = true;
+      }
+    }
+    if (sensitiveNames.size) args.__drift_sensitive_headers = [...sensitiveNames];
+    return changed ? args : rawArgs;
+  }
+
+  private sensitiveHeadersFromArgs(args: Record<string, unknown>): string[] {
+    return Array.isArray(args.__drift_sensitive_headers) ? [...new Set((args.__drift_sensitive_headers as unknown[]).map(String).filter(Boolean))] : [];
+  }
+
+  private async toolIdentity(task: Task, role: AgentRole, args: Record<string, unknown>): Promise<ToolResponse> {
+    const repo = this.deps.identities;
+    if (!repo) return { ok: false, text: 'ERROR: identity service unavailable.' };
+    const action = String(args.action ?? 'list').toLowerCase();
+    if (action === 'list' || action === 'summary') {
+      const items = repo.list(task.id);
+      return { ok: true, text: items.length ? clipJson(items, 25000) : 'No stored identities configured for this task. Use drift_identity action=upsert with encrypted credentials or operator API.', data: items };
+    }
+    if (action === 'get') {
+      const id = String(args.id ?? args.name ?? '');
+      const item = repo.get(id, task.id) ?? (id ? repo.resolve(task.id, id)?.identity : undefined);
+      if (!item) return { ok: false, text: `ERROR: identity ${id} not found for this task.` };
+      return { ok: true, text: clipJson(item, 12000), data: item };
+    }
+    if (action === 'upsert' || action === 'add' || action === 'create' || action === 'update') {
+      if (!['assessment', 'specialist'].includes(role)) return { ok: false, text: 'ERROR: only assessment or specialist agents can create/update task identities.' };
+      const name = String(args.name ?? '').trim();
+      if (!name) return { ok: false, text: 'ERROR: identity name is required.' };
+      try {
+        const item = repo.upsert(task.id, {
+          name, kind: args.kind ? String(args.kind) : undefined,
+          headers: args.headers && typeof args.headers === 'object' ? args.headers as Record<string, unknown> : undefined,
+          safeHeaders: (args.safe_headers ?? args.safeHeaders) && typeof (args.safe_headers ?? args.safeHeaders) === 'object' ? (args.safe_headers ?? args.safeHeaders) as Record<string, unknown> : undefined,
+          credentials: args.credentials && typeof args.credentials === 'object' ? args.credentials as Record<string, unknown> : undefined,
+          authState: args.auth_state ? String(args.auth_state) : args.authState ? String(args.authState) : undefined,
+          role: args.auth_role ? String(args.auth_role) : args.role_name ? String(args.role_name) : undefined,
+          tenant: args.tenant ? String(args.tenant) : undefined,
+          objectScope: args.object_scope ? String(args.object_scope) : args.objectScope ? String(args.objectScope) : undefined,
+          notes: args.notes ? String(args.notes) : undefined,
+          refresh: args.refresh && typeof args.refresh === 'object' ? args.refresh as { url: string; method?: string; headers?: Record<string, string>; body?: string; responseMap?: { header: string; path: string; prefix?: string } } : undefined,
+        });
+        const ev = this.deps.tasks.addEvent(task.id, { type: 'identity_updated', level: 'info', source: role, message: `Stored identity ${item.name} (${item.kind}, ${item.authState})${item.hasSecret ? ' with encrypted credentials' : ''}`, data: { identityId: item.id, name: item.name, kind: item.kind, authState: item.authState, refreshConfigured: item.refreshConfigured } });
+        this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+        return { ok: true, text: `Identity ${item.name} stored (${item.id}): kind=${item.kind}, authState=${item.authState}, secretKeys=${item.secretHint || 'none'}, refresh=${item.refreshConfigured ? item.refreshStatus : 'disabled'}. Secrets are encrypted at rest and never returned. Reference it by name in drift_http/drift_test via identity/identity_refs.`, data: item };
+      } catch (err) { return { ok: false, text: `ERROR: ${(err as Error).message}` }; }
+    }
+    if (action === 'refresh') {
+      if (!['assessment', 'specialist'].includes(role)) return { ok: false, text: 'ERROR: only assessment or specialist agents can refresh task identities.' };
+      const ref = String(args.id ?? args.name ?? args.identity ?? '').trim();
+      if (!ref) return { ok: false, text: 'ERROR: identity id or name is required for refresh.' };
+      const target = repo.refreshTarget(task.id, ref);
+      if (!target) return { ok: false, text: `ERROR: identity ${ref} has no refresh configuration or was not found.` };
+      const allowed = await this.scopeFor(task).checkUrl(target.url);
+      if (!allowed.allowed) return { ok: false, text: `ERROR: identity refresh URL is outside task scope: ${allowed.reason}` };
+      try {
+        const item = await repo.refresh(task.id, ref);
+        const ev = this.deps.tasks.addEvent(task.id, { type: 'identity_refreshed', level: 'info', source: role, message: `Identity ${item.name} refreshed successfully (encrypted credentials updated)`, data: { identityId: item.id, name: item.name, lastRefreshAt: item.lastRefreshAt } });
+        this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+        return { ok: true, text: `Identity ${item.name} refreshed at ${item.lastRefreshAt}; encrypted credentials updated (secret keys: ${item.secretHint}).`, data: item };
+      } catch (err) { return { ok: false, text: `ERROR: ${(err as Error).message}` }; }
+    }
+    if (action === 'remove' || action === 'revoke' || action === 'delete') {
+      if (!['assessment', 'specialist'].includes(role)) return { ok: false, text: 'ERROR: only assessment or specialist agents can revoke task identities.' };
+      const ref = String(args.id ?? args.name ?? args.identity ?? '').trim();
+      if (!ref) return { ok: false, text: 'ERROR: identity id or name is required.' };
+      const ok = repo.revoke(task.id, ref);
+      if (!ok) return { ok: false, text: `ERROR: identity ${ref} not found for this task.` };
+      const ev = this.deps.tasks.addEvent(task.id, { type: 'identity_revoked', level: 'info', source: role, message: `Stored identity ${ref} revoked`, data: { ref } });
+      this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+      return { ok: true, text: `Identity ${ref} revoked; encrypted secret material is no longer resolvable.` };
+    }
+    return { ok: false, text: 'ERROR: action must be list|get|upsert|refresh|remove.' };
+  }
+
   private toolMemory(task: Task, role: AgentRole, args: Record<string, unknown>): ToolResponse {
     const action = String(args.action ?? 'search').toLowerCase();
     const category = String(args.category ?? '').toLowerCase().slice(0, 40);
@@ -1451,6 +1638,7 @@ export class ToolGateway {
   }
 
   private async toolTest(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResponse> {
+    args = this.applyStoredIdentities(task, args);
     const action = String(args.action ?? '').trim();
     if (!action) return { ok: false, text: 'ERROR: action is required (diff, xss_scan, sqli_scan, nosqli_scan, ssti_scan, command_injection, path_traversal, open_redirect, cors, host_header, cache_probe, hpp, prototype_pollution, ssrf_probe, authz_matrix, idor_scan, session_compare, tenant_compare, mass_assignment, workflow, race, jwt_trust, oauth_redirect, graphql_authz, file_upload, file_download, websocket_authz, api_methods, session_lifecycle).' };
     const scope = this.scopeFor(task);
@@ -1467,6 +1655,7 @@ export class ToolGateway {
       sessionId: session.id,
       runId: session.runId ?? null,
       toolName: 'drift_test',
+      sensitiveHeaders: this.sensitiveHeadersFromArgs(args),
       onScopeViolation: (url, reason) => { violations.push(`${reason} (${redactUrl(url)})`); },
     };
     let result;

@@ -503,6 +503,30 @@ export class Database {
       );
       CREATE INDEX IF NOT EXISTS idx_endpoint_parameters_task ON endpoint_parameters(task_id, endpoint, method);
 
+      CREATE TABLE IF NOT EXISTS task_identities (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'custom_headers',
+        auth_state TEXT NOT NULL DEFAULT 'authenticated',
+        role TEXT NOT NULL DEFAULT '',
+        tenant TEXT NOT NULL DEFAULT '',
+        object_scope TEXT NOT NULL DEFAULT '',
+        safe_headers_json TEXT NOT NULL DEFAULT '{}',
+        secret_encrypted TEXT,
+        secret_hint TEXT NOT NULL DEFAULT '',
+        refresh_encrypted TEXT,
+        last_refresh_at TEXT,
+        refresh_status TEXT NOT NULL DEFAULT 'never',
+        refresh_error TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        revoked_at TEXT,
+        UNIQUE(task_id, name)
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_identities_task ON task_identities(task_id, revoked_at);
+
       CREATE TABLE IF NOT EXISTS tool_executions (
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -903,6 +927,32 @@ export class Database {
       );
       CREATE INDEX IF NOT EXISTS idx_endpoint_parameters_task ON endpoint_parameters(task_id, endpoint, method);
     `);
-    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '6') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
+    // v7 schema migration: first-class encrypted per-task identities with optional refresh configuration.
+    this.exec(`
+      CREATE TABLE IF NOT EXISTS task_identities (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'custom_headers',
+        auth_state TEXT NOT NULL DEFAULT 'authenticated',
+        role TEXT NOT NULL DEFAULT '',
+        tenant TEXT NOT NULL DEFAULT '',
+        object_scope TEXT NOT NULL DEFAULT '',
+        safe_headers_json TEXT NOT NULL DEFAULT '{}',
+        secret_encrypted TEXT,
+        secret_hint TEXT NOT NULL DEFAULT '',
+        refresh_encrypted TEXT,
+        last_refresh_at TEXT,
+        refresh_status TEXT NOT NULL DEFAULT 'never',
+        refresh_error TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        revoked_at TEXT,
+        UNIQUE(task_id, name)
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_identities_task ON task_identities(task_id, revoked_at);
+    `);
+    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '7') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
   }
 }

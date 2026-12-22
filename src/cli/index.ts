@@ -12,6 +12,7 @@ import { runRepl } from './repl.js';
 import { settingsSet, settingsShow } from './commands/settings.js';
 import { assetsDelete, assetsEdges, assetsList, assetsSummary, catalogView, integrationsAdd, integrationsDelete, integrationsList, integrationsTest, integrationsToggle, integrationsUpdate, knowledgeAdd, knowledgeDelete, knowledgeList, knowledgeUpdate, planAdd, planDelete, planShow, planUpdate, systemHealth } from './commands/ops.js';
 import { adaptersList, adaptersRun, evidenceCreate, evidenceList, evidenceShow, evidenceVerify, tasksArtifacts, tasksCoverage, tasksRuns, tasksTestRun, tasksToolRun, tasksTools, tasksTraffic } from './commands/v3.js';
+import { identitiesAdd, identitiesList, identitiesRefresh, identitiesRemove } from './commands/identities.js';
 import { benchmarkView, candidatesList, candidatesShow, chainsGraph, chainsList, chainsPropose, chainsShow, conversationsCreate, conversationsDelete, conversationsList, conversationsSend, conversationsShow, explorationView, impactsList, impactsPropose, impactsShow, playbooksList, policiesAdd, policiesDelete, policiesDiscover, policiesList, policiesShow, policiesUpdate, promptsAb, promptsEval, promptsHistory, promptsList, promptsOutcomes, promptsShow } from './commands/v4.js';
 
 function collect(value: string, previous: string[]): string[] {
@@ -442,6 +443,43 @@ export function buildProgram(): Command {
   tasks.command('tool <id> <tool>').description('Run an operator tool (drift_test, drift_http, drift_recon, drift_coverage, drift_tool, ...) against a task').option('--args <json>', 'JSON arguments').action(action(async (id, tool, opts, cmd) => { const g = globals(cmd); await tasksToolRun(await getClient(g), id, tool, { ...g, args: opts.args }); }));
   tasks.command('test <id>').description('Run a controlled drift_test action (xss_scan, sqli_scan, authz_matrix, diff, ssrf_probe, cors, race, workflow ...)').requiredOption('--action <action>').option('--args <json>', 'Extra JSON arguments').option('--target-url <url>', 'Target URL to test (in scope)').option('--parameter <name>').option('--method <method>').action(action(async (id, opts, cmd) => { const g = globals(cmd); await tasksTestRun(await getClient(g), id, { ...g, action: opts.action, args: opts.args, url: opts.targetUrl, parameter: opts.parameter, method: opts.method }); }));
 
+  // ---------------- Identities ----------------
+  const identities = program.command('identities').description('Manage first-class encrypted per-task test identities (secrets encrypted at rest, never returned)');
+  identities
+    .command('list <task>')
+    .description('List stored identities for a task with safe metadata and secret key hints')
+    .action(action(async (task, _o, cmd) => identitiesList(await getClient(globals(cmd)), task, globals(cmd))));
+  identities
+    .command('add <task>')
+    .description('Store/update an encrypted identity with request headers and optional refresh configuration')
+    .requiredOption('--name <name>', 'Identity name (letters/digits/_.:@-)')
+    .option('--header <name:value>', 'Request header to encrypt (repeatable, e.g. "Authorization: Bearer ...")', collect, [])
+    .option('--safe-header <name:value>', 'Non-secret header stored as plaintext metadata (repeatable)', collect, [])
+    .option('--kind <kind>', 'Identity kind (cookie_session, bearer_or_auth_header, api_key, custom_headers)')
+    .option('--auth-state <state>', 'anonymous | authenticated | other_identity')
+    .option('--auth-role <role>', 'Authorization role label')
+    .option('--tenant <tenant>', 'Tenant label')
+    .option('--object-scope <scope>', 'Object scope label/description')
+    .option('--notes <text>', 'Notes (non-secret)')
+    .option('--refresh-url <url>', 'In-scope refresh endpoint URL')
+    .option('--refresh-method <method>', 'Refresh HTTP method', 'GET')
+    .option('--refresh-header <name:value>', 'Refresh request header (repeatable; encrypted config)', collect, [])
+    .option('--refresh-body <body>', 'Refresh request body')
+    .option('--refresh-response-header <header>', 'Header to update from refresh response')
+    .option('--refresh-response-path <path>', 'JSON path in refresh response (e.g. access_token)')
+    .option('--refresh-prefix <prefix>', 'Prefix for refreshed header value (e.g. "Bearer ")')
+    .action(action(async (task, opts, cmd) => identitiesAdd(await getClient(globals(cmd)), task, { ...globals(cmd), ...opts })));
+  identities
+    .command('refresh <identity>')
+    .description('Refresh an identity via its configured in-scope refresh endpoint')
+    .option('--task <taskId>', 'Task id for resolving identity by name')
+    .action(action(async (ref, opts, cmd) => identitiesRefresh(await getClient(globals(cmd)), ref, { ...globals(cmd), task: opts.task })));
+  identities
+    .command('remove <identity>')
+    .description('Revoke an identity and destroy its encrypted secret material')
+    .option('--task <taskId>', 'Task id for resolving identity by name')
+    .action(action(async (ref, opts, cmd) => identitiesRemove(await getClient(globals(cmd)), ref, { ...globals(cmd), task: opts.task })));
+
   const findings = program.command('findings').description('Inspect, triage, retest and export vulnerability findings');
   findings
     .command('list')
@@ -793,6 +831,12 @@ export function buildProgram(): Command {
     .addOption(new Option('--plannerUseLlm <on|off>', 'Enable hybrid planner-model reasoning for autonomous tasks'))
     .addOption(new Option('--plannerMaxCycles <n>', 'Maximum planner cycles per task (0 = unlimited)'))
     .addOption(new Option('--maxParallelSpecialists <n>', 'Bounded parallel specialist dispatch (1-6)'))
+    .option('--max-specialist-turns <n>', 'Maximum turns per specialist delegation (2-30)')
+    .option('--max-specialist-depth <n>', 'Maximum specialist delegation depth (1-3)')
+    .option('--task-max-tokens <n>', 'Task-wide token budget')
+    .option('--task-max-cost-usd <usd>', 'Task-wide USD cost budget')
+    .option('--discovery-max-requests <n>', 'Discovery action budget per task')
+    .option('--discovery-max-depth <n>', 'Discovery crawl depth clamp (1-4)')
     .addOption(new Option('--promptTokenBudget <n>', 'Prompt token budget for retrieved playbooks/context'))
     .addOption(new Option('--validatorMandatory <on|off>', 'Mandatory validator triage before verification'))
     .option('--autonomous-planning <on|off>', 'Enable planner-driven autonomous dispatch')

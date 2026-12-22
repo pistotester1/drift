@@ -9,6 +9,8 @@ import type { AssetRepo } from '../repositories/assets.js';
 import type { KnowledgeRepo } from '../repositories/knowledge.js';
 import type { ChainRepo } from '../repositories/chains.js';
 import { inspectArtifact, validateImpactEvidenceDeterministically } from './evidence-analysis.js';
+import { verifyOastReceiptArtifacts } from './evidence-validation.js';
+import type { OastService } from './oast.js';
 
 interface ImpactRule {
   match: RegExp; type: string; weight: number;
@@ -155,7 +157,7 @@ const DATA_RULES = new Set(['data_or_code_execution', 'internal_network_service_
 
 /** Proposes multiple ranked, controlled, authorized escalation hypotheses per promoted finding using available target/identity/control context. Verified only by fresh evidence via Impact Specialist. */
 export class ImpactEngine {
-  constructor(private readonly deps: { impact: ImpactRepo; findings: FindingRepo; traffic?: TrafficRepo; tasks?: TaskRepo; coverage?: CoverageRepo; assets?: AssetRepo; knowledge?: KnowledgeRepo; chains?: ChainRepo }) {}
+  constructor(private readonly deps: { impact: ImpactRepo; findings: FindingRepo; traffic?: TrafficRepo; tasks?: TaskRepo; coverage?: CoverageRepo; assets?: AssetRepo; knowledge?: KnowledgeRepo; chains?: ChainRepo; oast?: OastService }) {}
 
   private rank(f: Finding, rule: ImpactRule, index: number, ctx: ImpactContext): { score: number; rationale: string[] } {
     const rationale: string[] = [];
@@ -295,12 +297,14 @@ export class ImpactEngine {
       const trafficRows = trafficIds.map((id) => this.deps.traffic!.get(id));
       const artifactRows = artifactIds.map((id) => this.deps.tasks!.getArtifactRow(id));
       const inspected = artifactRows.map((row) => row ? inspectArtifact(row) : undefined);
+      const oastCheck = verifyOastReceiptArtifacts(task.id, artifactRows, this.deps.oast);
       const checks = validateImpactEvidenceDeterministically({
         findingId: finding.id, assessmentId: demo.id, assessmentCreatedAt: demo.createdAt, sessionId, evidence, traffic: trafficRows, artifacts: inspected,
         findingCategory: finding.category, findingEndpoint: finding.endpoint, findingVerifiedAt: finding.verifiedAt,
         escalationType: demo.escalationType, applicableEscalationTypes,
         additionalSeverity: demo.additionalSeverity, findingSeverity: finding.severity,
         assessmentSessionId: demo.verificationSessionId, demonstratedImpact: demo.demonstratedImpact,
+        oastReceipts: oastCheck.verified, oastReceiptProblems: oastCheck.problems,
       });
       const failed = checks.filter((c) => c.blocking && !c.passed);
       if (failed.length) return { ok: false, error: `demonstrated impact evidence failed deterministic validation: ${failed.map((c) => `${c.label}: ${c.detail}`).join('; ').slice(0, 900)}` };

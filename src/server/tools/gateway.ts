@@ -30,10 +30,12 @@ import { executeHttpTool, isStateChangingHttp, type HttpToolContext } from './ht
 import { reconAction, runPlaybook, ScopeViolation } from './recon.js';
 import { runHuntingAction } from '../hunting/engine.js';
 import { validateValidationPlan, inspectArtifact, validateChainStepCoverage, validateImpactEvidenceDeterministically } from '../services/evidence-analysis.js';
+import { looksLikeOastReceiptArtifact, verifyOastReceiptArtifacts } from '../services/evidence-validation.js';
 import type { ResourceGovernor } from '../services/governor.js';
 import { coverageGapHandle, normalizeCoverageLocation, type CoverageRepo } from '../repositories/coverage.js';
 import type { IdentityRepo } from '../repositories/identities.js';
 import type { TaskIdentity } from '../../shared/types.js';
+import type { OastService } from '../services/oast.js';
 import { ResourceLimitError } from '../services/governor.js';
 
 export type AgentRole = 'assessment' | 'verifier' | 'retest' | 'specialist' | 'planner' | 'validator' | 'chain_analyst' | 'impact_escalation' | 'reporter';
@@ -65,18 +67,18 @@ export interface ToolResponse {
   error?: string;
 }
 
-const READ_REPORT_TOOLS = ['drift_scope', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_memory', 'drift_identity', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_coverage', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact'];
+const READ_REPORT_TOOLS = ['drift_scope', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_memory', 'drift_identity', 'drift_oast', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_coverage', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact'];
 const ROLE_TOOLS: Record<AgentRole, Set<string>> = {
   assessment: new Set([
     'drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding',
-    'drift_save_finding', 'drift_update_finding', 'drift_note', 'drift_finish', 'drift_memory', 'drift_identity', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_delegate', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact',
+    'drift_save_finding', 'drift_update_finding', 'drift_note', 'drift_finish', 'drift_memory', 'drift_identity', 'drift_oast', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_delegate', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact',
   ]),
   specialist: new Set([
     'drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding',
-    'drift_save_finding', 'drift_update_finding', 'drift_note', 'drift_memory', 'drift_identity', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact', 'drift_validate',
+    'drift_save_finding', 'drift_update_finding', 'drift_note', 'drift_memory', 'drift_identity', 'drift_oast', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact', 'drift_validate',
   ]),
-  verifier: new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_submit_verdict', 'drift_memory', 'drift_identity', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_collab']),
-  retest: new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_submit_retest_verdict', 'drift_memory', 'drift_identity', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_collab']),
+  verifier: new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_submit_verdict', 'drift_memory', 'drift_identity', 'drift_oast', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_collab']),
+  retest: new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_note', 'drift_submit_retest_verdict', 'drift_memory', 'drift_identity', 'drift_oast', 'drift_plan', 'drift_assets', 'drift_skill', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_collab']),
   planner: new Set([...READ_REPORT_TOOLS, 'drift_recon']),
   validator: new Set([...READ_REPORT_TOOLS, 'drift_validate']),
   chain_analyst: new Set([...READ_REPORT_TOOLS, 'drift_http', 'drift_browser', 'drift_recon', 'drift_test', 'drift_tool', 'drift_submit_chain']),
@@ -85,7 +87,7 @@ const ROLE_TOOLS: Record<AgentRole, Set<string>> = {
 };
 
 const AGENT_ROLE_IDS = new Set(['assessment','verifier','retest','specialist','planner','validator','chain_analyst','impact_escalation','reporter','lead','web','api','auth','authz','business_logic','injection','browser','reviewer','reporter','validator']);
-const PASSIVE_ON_STOP = new Set(['drift_finish', 'drift_note', 'drift_submit_verdict', 'drift_submit_retest_verdict', 'drift_get_finding', 'drift_list_findings', 'drift_scope', 'drift_memory', 'drift_assets', 'drift_skill', 'drift_plan', 'drift_coverage', 'drift_traffic', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact']);
+const PASSIVE_ON_STOP = new Set(['drift_finish', 'drift_note', 'drift_submit_verdict', 'drift_submit_retest_verdict', 'drift_get_finding', 'drift_list_findings', 'drift_scope', 'drift_memory', 'drift_assets', 'drift_skill', 'drift_plan', 'drift_coverage', 'drift_traffic', 'drift_planner', 'drift_collab', 'drift_chain', 'drift_impact', 'drift_oast']);
 
 function truncate(s: string, max: number): string {
   return s.length > max ? s.slice(0, max) + `\n…[truncated ${s.length - max} chars]` : s;
@@ -156,6 +158,7 @@ export interface ToolGatewayDeps {
   governor?: ResourceGovernor;
   coverage?: CoverageRepo;
   identities?: IdentityRepo;
+  oast?: OastService;
   exploration?: ExplorationRepo;
   collab?: CollabRepo;
   chains?: ChainRepo;
@@ -332,7 +335,7 @@ export class ToolGateway {
       // Re-check after waiting for the per-task lock.
       task = this.deps.tasks.get(taskId) ?? task;
       if (!['running', 'waiting_approval', 'stopping'].includes(task.status)) return this.error(task, sourceLabel, toolName, `Task is ${task.status}; tool calls are not accepted.`);
-      const passiveBudgetTools = new Set(['drift_finish', 'drift_note', 'drift_scope', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_status', 'drift_assets', 'drift_skill', 'drift_coverage', 'drift_identity', 'drift_planner', 'drift_memory']);
+      const passiveBudgetTools = new Set(['drift_finish', 'drift_note', 'drift_scope', 'drift_traffic', 'drift_list_findings', 'drift_get_finding', 'drift_status', 'drift_assets', 'drift_skill', 'drift_coverage', 'drift_identity', 'drift_oast', 'drift_planner', 'drift_memory']);
       if (!passiveBudgetTools.has(toolName)) {
         const budget = this.taskBudgetBlock(task);
         if (budget.blocked) {
@@ -403,7 +406,7 @@ export class ToolGateway {
   async executeOperatorTool(input: { taskId: string; toolName: string; args: Record<string, unknown>; signal?: AbortSignal }): Promise<ToolResponse> {
     const task = this.deps.tasks.get(input.taskId) ?? this.deps.tasks.resolve(input.taskId);
     if (!task) return { ok: false, text: 'ERROR: Task not found', error: 'not found' };
-    const operatorAllowed = new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_list_findings', 'drift_get_finding', 'drift_assets', 'drift_memory', 'drift_identity', 'drift_plan', 'drift_skill']);
+    const operatorAllowed = new Set(['drift_scope', 'drift_http', 'drift_browser', 'drift_recon', 'drift_traffic', 'drift_test', 'drift_coverage', 'drift_tool', 'drift_list_findings', 'drift_get_finding', 'drift_assets', 'drift_memory', 'drift_identity', 'drift_oast', 'drift_plan', 'drift_skill']);
     if (!operatorAllowed.has(input.toolName)) {
       return { ok: false, text: `ERROR: Operator execution is not allowed for ${input.toolName}. Allowed tools: ${[...operatorAllowed].join(', ')}.`, error: 'tool not allowed for operator' };
     }
@@ -550,6 +553,8 @@ export class ToolGateway {
         return this.toolMemory(task, role, args);
       case 'drift_identity':
         return this.toolIdentity(task, role, args);
+      case 'drift_oast':
+        return this.toolOast(task, role, session, args);
       case 'drift_plan':
         return this.toolPlan(task, role, args);
       case 'drift_assets':
@@ -603,6 +608,7 @@ export class ToolGateway {
       limits: { maxTurns: task.maxTurns, timeoutSeconds: task.timeoutSeconds, taskMaxTokens: settings.taskMaxTokens ?? 1_000_000, taskMaxCostUsd: settings.taskMaxCostUsd ?? 10, maxSpecialistTurns: settings.maxSpecialistTurns ?? 8, maxSpecialistDepth: settings.maxSpecialistDepth ?? 1 },
       budgetUsage: { tokens: task.tokensIn + task.tokensOut, costUsd: Number(task.cost.toFixed(4)), elapsedSeconds: task.startedAt ? Math.max(0, Math.round((Date.now() - Date.parse(task.startedAt)) / 1000)) : 0 },
       identities: this.deps.identities?.list(task.id).map((x: TaskIdentity) => ({ id: x.id, name: x.name, kind: x.kind, authState: x.authState, role: x.role, tenant: x.tenant })) ?? [],
+      oast: this.deps.oast?.summary(task.id) ?? null,
       resource: this.deps.governor?.stats(task.id) ?? null,
       coverage: this.deps.coverage?.summary(task.id) ?? null,
       policy: task.policyId ? (() => { const p = this.deps.policies?.get(task.policyId!); return p ? { id: p.id, status: p.status, sourceType: p.sourceType, sourceUrl: p.sourceUrl, rules: p.rules, retrievedAt: p.retrievedAt, version: p.version } : null; })() : null,
@@ -620,6 +626,7 @@ export class ToolGateway {
         `State-changing action policy: ${policy}`,
         `Budget: max ${task.maxTurns} turns, ${task.timeoutSeconds}s, tokens ${task.tokensIn + task.tokensOut}/${settings.taskMaxTokens ?? 1_000_000}, cost $${task.cost.toFixed(4)}/$${settings.taskMaxCostUsd ?? 10}.`,
         `Identities: ${(data.identities ?? []).length} configured${(data.identities ?? []).length ? ` (${(data.identities ?? []).map((x: any) => x.name).slice(0, 8).join(', ')})` : ''}.`,
+        ...(data.oast ? [`OAST collaborator: ${data.oast.enabled ? 'enabled' : 'disabled'}, ${data.oast.tokens} token(s), ${data.oast.interactions} interaction(s), ${data.oast.receipts} signed receipt(s)${data.oast.publicUrlConfigured ? '' : ` (local callback base ${data.oast.publicBaseUrl}; configure oastPublicUrl for remote targets)`}. Use drift_oast to allocate tokens, poll interactions and mint signed receipt artifacts.`] : []),
         ...(this.deps.governor ? (() => { const st = this.deps.governor.stats(task.id); return [`Resource usage: requests ${st.requests}/${st.limits.maxRequestsPerTask}, tool calls ${st.toolCalls}/${st.limits.maxToolCalls}, external tools ${st.externalToolRuns}/${st.limits.maxExternalToolRuns}.`]; })() : []),
         ...(this.deps.coverage ? (() => { const cov = this.deps.coverage.summary(task.id); return [`Coverage so far: ${cov.total} cell(s) across ${cov.byEndpoint.length} endpoint(s); ${cov.gaps.length} endpoint(s) still have gaps. Use drift_test/drift_coverage to record tests and check gaps before drift_finish.`]; })() : []),
         ...(data.policy ? [`Policy ${data.policy.id} status=${data.policy.status} source=${data.policy.sourceType}${data.policy.sourceUrl ? ` (${data.policy.sourceUrl})` : ''}. Policy exclusions override scope and are enforced server-side.`] : ['No verified program policy attached; task scope entries are authoritative and permission must not be inferred from DNS/public accessibility.']),
@@ -1063,6 +1070,8 @@ export class ToolGateway {
           const aid = String(e.id ?? e.artifact_id ?? e.artifactId ?? '');
           const a = this.deps.tasks.getArtifactRow(aid);
           if (!a || a.task_id !== task.id) return { ok: false, text: `ERROR: evidence artifact ${aid} does not belong to this task.` };
+          const oastProblem = this.oastReceiptProblemForArtifact(a);
+          if (oastProblem) return { ok: false, text: `ERROR: ${oastProblem}` };
           pending.push({ kind: 'screenshot', title: String(e.title ?? a.title).slice(0, 200), contentType: a.content_type, trafficId: null, artifactId: a.id, contentText: null, filePath: a.file_path, sha256: a.sha256, size: Number(a.size) });
         } else if (type === 'note') {
           const content = String(e.content ?? e.text ?? '').trim();
@@ -1360,6 +1369,7 @@ export class ToolGateway {
       const a = this.deps.tasks.getArtifactRow(id);
       const sa = a?.session_id ?? null;
       if (!a || a.task_id !== task.id) problems.push(`artifact ${id} not found for this task`);
+      else if (this.oastReceiptProblemForArtifact(a)) problems.push(this.oastReceiptProblemForArtifact(a)!);
       else if (sa && sa === session.id) fresh++;
       else if (!sa && a.role === role) fresh++;
       else if (sa && sa !== session.id) problems.push(`artifact ${id} was created by a different execution session (${a.role}), not by this independent ${role} run`);
@@ -1463,6 +1473,14 @@ export class ToolGateway {
     return Array.isArray(args.__drift_sensitive_headers) ? [...new Set((args.__drift_sensitive_headers as unknown[]).map(String).filter(Boolean))] : [];
   }
 
+  /** Any artifact that claims to be an OAST receipt must verify against the signed collaborator ledger. */
+  private oastReceiptProblemForArtifact(row: import('../repositories/tasks.js').ArtifactRow): string | undefined {
+    if (!looksLikeOastReceiptArtifact(row)) return undefined;
+    if (!this.deps.oast) return `artifact ${row.id} claims to be an OAST receipt but the OAST verifier is unavailable`;
+    const res = this.deps.oast.verifyReceiptArtifact(row.task_id, row);
+    return res.ok ? undefined : `artifact ${row.id} OAST receipt failed verification: ${res.error}`;
+  }
+
   private async toolIdentity(task: Task, role: AgentRole, args: Record<string, unknown>): Promise<ToolResponse> {
     const repo = this.deps.identities;
     if (!repo) return { ok: false, text: 'ERROR: identity service unavailable.' };
@@ -1525,6 +1543,92 @@ export class ToolGateway {
       return { ok: true, text: `Identity ${ref} revoked; encrypted secret material is no longer resolvable.` };
     }
     return { ok: false, text: 'ERROR: action must be list|get|upsert|refresh|remove.' };
+  }
+
+  private async toolOast(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>): Promise<ToolResponse> {
+    const repo = this.deps.oast;
+    if (!repo) return { ok: false, text: 'ERROR: OAST collaborator service unavailable.' };
+    const action = String(args.action ?? 'list').toLowerCase();
+    const writeRoles = new Set<AgentRole>(['assessment', 'specialist', 'verifier', 'retest', 'chain_analyst', 'impact_escalation']);
+    if (action === 'list' || action === 'summary') {
+      const summary = repo.summary(task.id);
+      const tokens = repo.listTokens(task.id);
+      return { ok: true, text: clipJson({ summary, tokens }, 30000), data: { summary, tokens } };
+    }
+    if (action === 'get') {
+      const ref = String(args.id ?? args.token_id ?? args.token ?? '');
+      const token = repo.getToken(task.id, ref, { includeRevoked: true });
+      if (!token) return { ok: false, text: `ERROR: OAST token ${ref} not found for this task.` };
+      return { ok: true, text: clipJson(token, 12000), data: token };
+    }
+    if (action === 'allocate' || action === 'create' || action === 'new' || action === 'token') {
+      if (!writeRoles.has(role)) return { ok: false, text: 'ERROR: this role cannot allocate OAST tokens.' };
+      try {
+        const result = repo.allocate(task.id, {
+          vulnClass: args.vuln_class ? String(args.vuln_class) : args.vulnClass ? String(args.vulnClass) : undefined,
+          endpoint: args.endpoint ? String(args.endpoint) : args.url ? String(args.url) : undefined,
+          method: args.method ? String(args.method) : undefined,
+          parameter: args.parameter ? String(args.parameter) : undefined,
+          location: args.location ? String(args.location) : undefined,
+          notes: args.notes ? String(args.notes) : undefined,
+          createdByRole: role, createdBySession: session.id,
+        });
+        return {
+          ok: true,
+          text: `OAST token allocated: id=${result.token.id}, token=${result.token.token}\nCallback URL: ${result.token.callbackUrl}\nExpires: ${result.token.expiresAt}\nInject the callback URL/token into the tested input with unique payload markers; send a clean baseline control request, then poll with drift_oast action=poll, and mint a signed receipt artifact with drift_oast action=receipt (attach both fresh traffic IDs and the receipt artifact ID to findings/verdicts).${result.warning ? `\nWARNING: ${result.warning}` : ''}`,
+          data: result,
+        };
+      } catch (err) { return { ok: false, text: `ERROR: ${(err as Error).message}` }; }
+    }
+    if (action === 'interactions' || action === 'poll' || action === 'wait') {
+      const ref = String(args.token_id ?? args.token ?? args.id ?? '').trim();
+      if (!ref) {
+        const interactions = repo.listInteractions(task.id, undefined, { limit: Number(args.limit ?? 200) });
+        return { ok: true, text: interactions.length ? clipJson(interactions, 30000) : 'No OAST interactions recorded for this task yet.', data: interactions };
+      }
+      try {
+        if (action === 'interactions') {
+          const token = repo.getToken(task.id, ref, { includeRevoked: true });
+          if (!token) return { ok: false, text: `ERROR: OAST token ${ref} not found for this task.` };
+          const interactions = repo.listInteractions(task.id, token.id, { limit: Number(args.limit ?? 200) });
+          return { ok: true, text: interactions.length ? clipJson({ token, interactions }, 30000) : `No interactions yet for OAST token ${token.id}.`, data: { token, interactions } };
+        }
+        const waitMs = Math.max(0, Math.min(10000, Number(args.wait_ms ?? args.waitMs ?? 0) || 0));
+        const result = await repo.waitForInteractions(task.id, ref, { afterInteractionId: args.after_id ? String(args.after_id) : undefined, timeoutMs: waitMs });
+        const count = result.interactions.length;
+        return {
+          ok: true,
+          text: count
+            ? `OAST callback observed: ${count} interaction(s) for token ${result.token.id}${waitMs ? ` (waited ${result.waitedMs}ms)` : ''}. Create a signed evidence artifact with drift_oast action=receipt token=${result.token.token} and attach it together with the fresh attack + baseline traffic IDs.`
+            : `No OAST interactions observed for token ${result.token.id}${waitMs ? ` after waiting ${result.waitedMs}ms` : ''}. The token remains active until ${result.token.expiresAt}; poll again or inspect interactions. A missing callback is inconclusive, not automatically negative.`,
+          data: { token: result.token, interactions: result.interactions, waitedMs: result.waitedMs },
+        };
+      } catch (err) { return { ok: false, text: `ERROR: ${(err as Error).message}` }; }
+    }
+    if (action === 'receipt' || action === 'evidence' || action === 'artifact') {
+      if (!writeRoles.has(role)) return { ok: false, text: 'ERROR: this role cannot mint OAST receipt artifacts.' };
+      const ref = String(args.token_id ?? args.token ?? args.id ?? '').trim();
+      if (!ref) return { ok: false, text: 'ERROR: token id or token value is required for receipt.' };
+      try {
+        const interactionIds = Array.isArray(args.interaction_ids) ? (args.interaction_ids as unknown[]).map(String) : undefined;
+        const made = repo.createReceipt(task.id, ref, { role, sessionId: session.id, runId: session.runId, agentName: session.name || role, interactionIds });
+        return {
+          ok: true,
+          text: `Signed OAST receipt created: receipt=${made.receipt.id}, artifact_id=${made.artifactId}, interactions=${made.receipt.interactionCount}, token=${made.receipt.tokenId}. Attach artifact_id=${made.artifactId} plus the fresh attack and baseline traffic IDs as evidence; the receipt is verified against the collaborator ledger and cannot be fabricated from note text.`,
+          data: { receipt: made.receipt, artifactId: made.artifactId },
+        };
+      } catch (err) { return { ok: false, text: `ERROR: ${(err as Error).message}` }; }
+    }
+    if (action === 'revoke' || action === 'remove' || action === 'delete') {
+      if (!writeRoles.has(role)) return { ok: false, text: 'ERROR: this role cannot revoke OAST tokens.' };
+      const ref = String(args.token_id ?? args.token ?? args.id ?? '').trim();
+      if (!ref) return { ok: false, text: 'ERROR: token id or token value is required.' };
+      try {
+        const token = repo.revokeToken(task.id, ref);
+        return { ok: true, text: `OAST token ${token.id} revoked; new callbacks for it are rejected. Recorded interactions and prior signed receipts remain in the ledger.`, data: token };
+      } catch (err) { return { ok: false, text: `ERROR: ${(err as Error).message}` }; }
+    }
+    return { ok: false, text: 'ERROR: action must be list|summary|get|allocate|interactions|poll|receipt|revoke.' };
   }
 
   private toolMemory(task: Task, role: AgentRole, args: Record<string, unknown>): ToolResponse {
@@ -1655,6 +1759,7 @@ export class ToolGateway {
       sessionId: session.id,
       runId: session.runId ?? null,
       toolName: 'drift_test',
+      oast: this.deps.oast,
       sensitiveHeaders: this.sensitiveHeadersFromArgs(args),
       onScopeViolation: (url, reason) => { violations.push(`${reason} (${redactUrl(url)})`); },
     };
@@ -2155,13 +2260,16 @@ export class ToolGateway {
     const findingForImpact = this.deps.findings.get(item.findingId);
     if (status === 'demonstrated' && findingForImpact) {
       const trafficRows = ev.trafficIds.map((id) => this.deps.traffic.get(id));
-      const artifactInspections = ev.artifactIds.map((aid) => { const row = this.deps.tasks.getArtifactRow(aid); return row ? inspectArtifact(row) : undefined; });
+      const artifactRows = ev.artifactIds.map((aid) => this.deps.tasks.getArtifactRow(aid));
+      const artifactInspections = artifactRows.map((row) => row ? inspectArtifact(row) : undefined);
+      const oastCheck = verifyOastReceiptArtifacts(task.id, artifactRows, this.deps.oast);
       const determin = validateImpactEvidenceDeterministically({
         findingId: findingForImpact.id, assessmentId: item.id, assessmentCreatedAt: item.createdAt, sessionId: session.id,
         evidence: { traffic_ids: ev.trafficIds, artifact_ids: ev.artifactIds, sessionId: session.id },
         traffic: trafficRows, artifacts: artifactInspections,
         findingCategory: findingForImpact.category, findingEndpoint: findingForImpact.endpoint, findingVerifiedAt: findingForImpact.verifiedAt,
         escalationType: item.escalationType, demonstratedImpact,
+        oastReceipts: oastCheck.verified, oastReceiptProblems: oastCheck.problems,
       });
       const failed = determin.filter((c) => c.blocking && !c.passed);
       if (failed.length) return { ok: false, text: `ERROR: demonstrated impact evidence failed deterministic validation: ${failed.map((c) => `${c.label}: ${c.detail}`).join('; ').slice(0, 900)}` };

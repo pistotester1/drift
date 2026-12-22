@@ -13,6 +13,7 @@ import { settingsSet, settingsShow } from './commands/settings.js';
 import { assetsDelete, assetsEdges, assetsList, assetsSummary, catalogView, integrationsAdd, integrationsDelete, integrationsList, integrationsTest, integrationsToggle, integrationsUpdate, knowledgeAdd, knowledgeDelete, knowledgeList, knowledgeUpdate, planAdd, planDelete, planShow, planUpdate, systemHealth } from './commands/ops.js';
 import { adaptersList, adaptersRun, evidenceCreate, evidenceList, evidenceShow, evidenceVerify, tasksArtifacts, tasksCoverage, tasksRuns, tasksTestRun, tasksToolRun, tasksTools, tasksTraffic } from './commands/v3.js';
 import { identitiesAdd, identitiesList, identitiesRefresh, identitiesRemove } from './commands/identities.js';
+import { oastAllocate, oastInteractions, oastList, oastPoll, oastReceipt, oastRevoke } from './commands/oast.js';
 import { benchmarkView, candidatesList, candidatesShow, chainsGraph, chainsList, chainsPropose, chainsShow, conversationsCreate, conversationsDelete, conversationsList, conversationsSend, conversationsShow, explorationView, impactsList, impactsPropose, impactsShow, playbooksList, policiesAdd, policiesDelete, policiesDiscover, policiesList, policiesShow, policiesUpdate, promptsAb, promptsEval, promptsHistory, promptsList, promptsOutcomes, promptsShow } from './commands/v4.js';
 
 function collect(value: string, previous: string[]): string[] {
@@ -480,6 +481,42 @@ export function buildProgram(): Command {
     .option('--task <taskId>', 'Task id for resolving identity by name')
     .action(action(async (ref, opts, cmd) => identitiesRemove(await getClient(globals(cmd)), ref, { ...globals(cmd), task: opts.task })));
 
+  // ---------------- OAST collaborator ----------------
+  const oast = program.command('oast').description('Manage first-class OAST collaborator tokens, interactions and signed receipt artifacts');
+  oast
+    .command('list <task>')
+    .description('List OAST tokens, interaction counts and collaborator summary for a task')
+    .action(action(async (task, _o, cmd) => oastList(await getClient(globals(cmd)), task, globals(cmd))));
+  oast
+    .command('allocate <task>')
+    .description('Allocate a unique OAST callback token/URL for blind validation')
+    .option('--vuln-class <class>', 'Vulnerability class (ssrf, xxe, xss, command_injection, ...)', 'ssrf')
+    .option('--endpoint <endpoint>', 'Target endpoint being tested')
+    .option('--method <method>', 'Target HTTP method', 'GET')
+    .option('--parameter <name>', 'Injected parameter/location label')
+    .option('--location <loc>', 'Parameter location (query|body|json|header|path)')
+    .option('--notes <text>', 'Notes')
+    .action(action(async (task, opts, cmd) => oastAllocate(await getClient(globals(cmd)), task, { ...globals(cmd), ...opts })));
+  oast
+    .command('interactions <task> <token>')
+    .description('List persisted inbound interactions for an OAST token')
+    .action(action(async (task, token, _o, cmd) => oastInteractions(await getClient(globals(cmd)), task, token, globals(cmd))));
+  oast
+    .command('poll <task> <token>')
+    .description('Poll for inbound interactions (optionally wait up to wait-ms)')
+    .option('--wait-ms <ms>', 'Wait timeout in milliseconds (0-10000)', '0')
+    .option('--after-id <id>', 'Only return interactions received after this interaction id')
+    .action(action(async (task, token, opts, cmd) => oastPoll(await getClient(globals(cmd)), task, token, { ...globals(cmd), waitMs: intOpt(opts.waitMs), afterId: opts.afterId })));
+  oast
+    .command('receipt <task> <token>')
+    .description('Mint a signed receipt artifact from persisted token interactions')
+    .option('--interactions <ids>', 'Comma-separated interaction IDs (default all)')
+    .action(action(async (task, token, opts, cmd) => oastReceipt(await getClient(globals(cmd)), task, token, { ...globals(cmd), interactions: opts.interactions })));
+  oast
+    .command('revoke <task> <token>')
+    .description('Revoke an OAST token so new callbacks are rejected')
+    .action(action(async (task, token, _o, cmd) => oastRevoke(await getClient(globals(cmd)), task, token, globals(cmd))));
+
   const findings = program.command('findings').description('Inspect, triage, retest and export vulnerability findings');
   findings
     .command('list')
@@ -837,6 +874,11 @@ export function buildProgram(): Command {
     .option('--task-max-cost-usd <usd>', 'Task-wide USD cost budget')
     .option('--discovery-max-requests <n>', 'Discovery action budget per task')
     .option('--discovery-max-depth <n>', 'Discovery crawl depth clamp (1-4)')
+    .option('--oast-public-url <url>', 'Public/base URL for OAST callback links (empty clears)')
+    .option('--oast-enabled <on|off>', 'Enable/disable OAST collaborator')
+    .option('--oast-token-ttl <seconds>', 'OAST token TTL seconds (60-604800)')
+    .option('--oast-max-tokens <n>', 'Max OAST tokens per task (1-1000)')
+    .option('--oast-max-interactions <n>', 'Max interactions per OAST token (1-500)')
     .addOption(new Option('--promptTokenBudget <n>', 'Prompt token budget for retrieved playbooks/context'))
     .addOption(new Option('--validatorMandatory <on|off>', 'Mandatory validator triage before verification'))
     .option('--autonomous-planning <on|off>', 'Enable planner-driven autonomous dispatch')

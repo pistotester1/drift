@@ -363,9 +363,21 @@ test('evidence integrity 0.3.1: impact validation rejects weak rows/artifacts an
   const stateRead = tr({ taskId: 'tsk_evidence_031', role: 'impact_escalation', sessionId: 'is_031', url: 'https://app.example.test/api/order/1', responseBody: '{"charged":0,"discountApplied":true,"status":"paid"}', ts: new Date(Date.UTC(2026, 0, 2, 0, 0, 5)).toISOString() });
   const stateGood = validateImpactEvidenceDeterministically({ ...base, findingCategory: 'business_logic', escalationType: 'economic_or_state_abuse', applicableEscalationTypes: ['economic_or_state_abuse'], findingEndpoint: 'https://app.example.test/api/checkout', evidence: { traffic_ids: [stateAttack.id, stateRead.id], sessionId: 'is_031' }, traffic: [stateAttack, stateRead] });
   assert.equal(stateGood.every((c) => c.passed), true, JSON.stringify(stateGood));
-  const nestedArt = artifact('art_good', JSON.stringify({ endpoint: 'https://app.example.test/fetch', interactions: [{ method: 'GET', path: '/drift-ssrf-callback' }], token: 'callback-token-123456' }));
-  const internalGood = validateImpactEvidenceDeterministically({ ...base, findingCategory: 'ssrf', escalationType: 'internal_network_service_access', applicableEscalationTypes: ['internal_network_service_access'], findingEndpoint: 'https://app.example.test/fetch', evidence: { artifact_ids: [nestedArt.id], sessionId: 'is_031' }, artifacts: [nestedArt] });
+  const nestedArt = artifact('art_good', JSON.stringify({ schema: 'drift.oast.receipt/v1', endpoint: 'https://app.example.test/fetch', interactions: [{ method: 'GET', path: '/drift-ssrf-callback', id: 'oasti_test' }], token: 'oast_0123456789abcdef0123456789abcdef' }));
+  // 0.5.0 hardening: unsigned/generic interaction JSON artifact text alone is not concrete OAST proof.
+  const fabricatedInternal = validateImpactEvidenceDeterministically({ ...base, findingCategory: 'ssrf', escalationType: 'internal_network_service_access', applicableEscalationTypes: ['internal_network_service_access'], findingEndpoint: 'https://app.example.test/fetch', evidence: { artifact_ids: [nestedArt.id], sessionId: 'is_031' }, artifacts: [nestedArt] });
+  assert.equal(fabricatedInternal.some((c) => !c.passed), true, 'fabricated/inline interaction JSON without ledger verification must be rejected');
+  // Only receipts already verified against the OAST ledger/signature by OastService are accepted.
+  const verifiedReceipt = {
+    receiptId: 'oastr_test', artifactId: nestedArt.id, taskId: 'tsk_evidence_031', tokenId: 'oastt_test', token: 'oast_0123456789abcdef0123456789abcdef',
+    vulnClass: 'ssrf', endpoint: 'https://app.example.test/fetch', method: 'GET', parameter: 'url', location: 'query',
+    tokenCreatedAt: new Date(Date.UTC(2026, 0, 1)).toISOString(), tokenExpiresAt: new Date(Date.UTC(2026, 0, 2)).toISOString(), createdAt: new Date(Date.UTC(2026, 0, 1, 1)).toISOString(),
+    interactions: [{ id: 'oasti_test', tokenId: 'oastt_test', taskId: 'tsk_evidence_031', token: 'oast_0123456789abcdef0123456789abcdef', method: 'GET', path: '/oast/callback/oast_0123456789abcdef0123456789abcdef', query: '', headers: {}, bodyPreview: '', contentType: '', remoteAddress: '127.0.0.1', userAgent: '', receivedAt: new Date(Date.UTC(2026, 0, 1, 1)).toISOString() }],
+  };
+  const internalGood = validateImpactEvidenceDeterministically({ ...base, findingCategory: 'ssrf', escalationType: 'internal_network_service_access', applicableEscalationTypes: ['internal_network_service_access'], findingEndpoint: 'https://app.example.test/fetch', evidence: { artifact_ids: [nestedArt.id], sessionId: 'is_031' }, artifacts: [nestedArt], oastReceipts: [verifiedReceipt], oastReceiptProblems: [] });
   assert.equal(internalGood.every((c) => c.passed), true, JSON.stringify(internalGood));
+  const tamperedInternal = validateImpactEvidenceDeterministically({ ...base, findingCategory: 'ssrf', escalationType: 'internal_network_service_access', applicableEscalationTypes: ['internal_network_service_access'], findingEndpoint: 'https://app.example.test/fetch', evidence: { artifact_ids: [nestedArt.id], sessionId: 'is_031' }, artifacts: [nestedArt], oastReceipts: [], oastReceiptProblems: ['artifact art_good OAST receipt failed verification: invalid signature'] });
+  assert.equal(tamperedInternal.find((c) => c.id === 'impact_oast_receipt_authenticity')?.passed, false);
 });
 
 test('evidence integrity 0.3.1: finish gate requires explicit blocker-to-waiver binding and coverage writes require evidence or justified waiver', { timeout: 60000 }, async () => {

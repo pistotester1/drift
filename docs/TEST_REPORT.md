@@ -1,8 +1,18 @@
-# DRIFT Test Report — current pre-1.0 line (0.4.1 Milestone D) with historical records
+# DRIFT Test Report — current pre-1.0 line (0.5.0 Milestone E) with historical records
 
 Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed.
 
-> **Versioning note:** product version is **0.4.1** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema is **7** (v5 through 0.3.1; v6 parameter-aware coverage in 0.3.2; v7 encrypted identities in 0.4.1). The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+> **Versioning note:** product version is **0.5.0** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema is **8** (v5 through 0.3.1; v6 parameter-aware coverage in 0.3.2; v7 encrypted identities in 0.4.1; v8 OAST ledger + analysis cache in 0.5.0). The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+
+## 0.5.0 Milestone E — first-class OAST collaborator and blind validation receipts (schema v8)
+
+- Typecheck: PASS (`npm run typecheck`); web build PASS (`npm run build:web`).
+- New `tests/oast-blind-0_5_0.test.ts` (2 tests):
+  1. Schema v8 tables/idempotent migrate; settings validation/bounds (`oastPublicUrl`, TTL, token/interaction limits) and public callback base override; real blind SSRF and blind XXE probes with clean baseline controls, persisted callbacks, signed receipt artifact verification, forged/tampered receipt rejection at `drift_save_finding` and deterministic verification validation, verifier fresh token/callback deterministic pass, unsigned JSON/missing-control/no-traffic rejection, CLI `oast` list/allocate/receipt parity, revocation/unknown token 404, task-detail OAST summary, DB disk scan verifying callback Authorization header not stored, restart persistence and post-restart receipt verify/callback/poll/operator receipt.
+  2. Per-task token budget, per-token interaction cap (429), OAST disabled mode, remote-target warning without public URL, secret-free allocated output.
+- Updated `tests/evidence-integrity-0_3_1.test.ts` impact OAST fixture to distinguish fabricated inline interaction JSON (rejected) from ledger-verified receipt input (accepted) plus tampered-receipt failure check; 84 benign fixtures remain zero confirmations.
+- Focused regressions: evidence integrity/evidence hardening/coverage migration (schema v5→v8)/v5 core/identities-budgets/OAST tests 24/24 passed.
+- Full Linux suite at 0.5.0: **142 tests · 140 passed · 0 failed · 2 skipped** (Wine/Windows skipped by default; TokenRouter live skipped without env key), ~389s.
 
 ## 0.4.1 Milestone D — encrypted identities, budgets and verification priority (schema v7)
 

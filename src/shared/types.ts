@@ -3,7 +3,7 @@
  * No Node-only imports here: this file is bundled into the browser app.
  */
 
-export const VERSION = '0.4.1';
+export const VERSION = '0.5.0';
 
 export const TASK_STATUSES = [
   'queued',
@@ -296,6 +296,11 @@ export interface AppSettings {
   maxSpecialistDepth?: number;
   taskMaxTokens?: number;
   taskMaxCostUsd?: number;
+  oastEnabled?: boolean;
+  oastPublicUrl?: string;
+  oastTokenTtlSeconds?: number;
+  oastMaxTokensPerTask?: number;
+  oastMaxInteractionsPerToken?: number;
   promptTokenBudget?: number;
   validatorMandatory?: boolean;
   /** Runtime provider circuit breaker: consecutive failed agent runs before opening the circuit. */
@@ -668,6 +673,87 @@ export interface TaskIdentity {
   createdAt: string;
   updatedAt: string;
   revokedAt: string | null;
+}
+
+export interface OastToken {
+  id: string;
+  taskId: string;
+  token: string;
+  callbackUrl: string;
+  vulnClass: string;
+  endpoint: string;
+  method: string;
+  parameter: string;
+  location: string;
+  notes: string;
+  createdByRole: string;
+  createdBySession: string;
+  createdAt: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  interactionCount: number;
+  lastInteractionAt: string | null;
+}
+
+export interface OastInteraction {
+  id: string;
+  tokenId: string;
+  taskId: string;
+  token: string;
+  method: string;
+  path: string;
+  query: string;
+  headers: Record<string, string>;
+  bodyPreview: string;
+  contentType: string;
+  remoteAddress: string;
+  userAgent: string;
+  receivedAt: string;
+}
+
+export interface OastReceiptPayload {
+  schema: 'drift.oast.receipt/v1';
+  id: string;
+  taskId: string;
+  tokenId: string;
+  token: string;
+  vulnClass: string;
+  endpoint: string;
+  method: string;
+  parameter: string;
+  location: string;
+  tokenCreatedAt: string;
+  tokenExpiresAt: string;
+  createdAt: string;
+  interactions: Array<{
+    id: string;
+    method: string;
+    path: string;
+    query: string;
+    remoteAddress: string;
+    userAgent: string;
+    contentType: string;
+    bodyPreview: string;
+    receivedAt: string;
+  }>;
+  interactionCount: number;
+}
+
+export interface OastReceipt extends OastReceiptPayload {
+  digest: string;
+  signature: string;
+  artifactId?: string | null;
+}
+
+export interface OastSummary {
+  enabled: boolean;
+  publicBaseUrl: string;
+  publicUrlConfigured: boolean;
+  tokens: number;
+  activeTokens: number;
+  interactions: number;
+  receipts: number;
+  recentTokens: OastToken[];
 }
 
 export interface CoverageEntry {

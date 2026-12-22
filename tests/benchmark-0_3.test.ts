@@ -8,8 +8,8 @@ import { VERSION } from '../src/shared/types.js';
 
 test('0.3.0 expanded deterministic benchmark: 12 hunting classes + hard negatives + chain/stateful/recovery/performance/competitor datasets are separated, measured and honest', { timeout: 120000 }, async () => {
   const result = await runBenchmark03({ repeats: 1, includeRealApp: false, includeLiveLlm: false, includeCompetitors: false });
-  assert.equal(result.version, '0.4.1');
-  assert.equal(VERSION, '0.4.1');
+  assert.equal(result.version, '0.5.0');
+  assert.equal(VERSION, '0.5.0');
   const h = result.headline;
   assert.ok(h.combinedDeterministicScenarios >= 45, `expected >=45 deterministic checks, got ${h.combinedDeterministicScenarios}`);
   assert.ok(h.combinedDeterministicClasses >= 16, `expected >=16 classes, got ${h.combinedDeterministicClasses}`);
@@ -51,7 +51,7 @@ test('0.3.0 expanded deterministic benchmark: 12 hunting classes + hard negative
   }
   assert.ok(result.limitations.length >= 5);
   const md = renderBenchmark03Markdown(result);
-  assert.match(md, /DRIFT 0\.4\.1 expanded independent benchmark/i);
+  assert.match(md, /DRIFT 0\.5\.0 expanded independent benchmark/i);
   assert.match(md, /Hard negatives/);
   assert.match(md, /not executed/i);
   assert.match(md, /Limitations/);

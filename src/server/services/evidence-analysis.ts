@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { HttpTraffic } from '../../shared/types.js';
+import type { VerifiedOastReceipt } from './oast.js';
 import type { ArtifactRow } from '../repositories/tasks.js';
 
 export interface ArtifactInspection {
@@ -795,6 +796,7 @@ function echoValsFromRequest(t: HttpTraffic): string[] {
 }
 
 function analyzeSsrf(traffic: HttpTraffic[], artifactTexts: string[]): { passed: boolean; detail: string } {
+  void artifactTexts;
   if (traffic.length < 1) return { passed: false, detail: 'no fresh traffic for SSRF verification' };
   const injectedValues = (t: HttpTraffic): string[] => {
     const out: string[] = [];
@@ -820,15 +822,58 @@ function analyzeSsrf(traffic: HttpTraffic[], artifactTexts: string[]): { passed:
       if (!control.length) return { passed: false, detail: 'SSRF callback marker observed, but no fresh baseline/control request accompanies it' };
       return { passed: true, detail: 'fresh attack response contains the loopback callback server marker ("drift-ssrf-callback") that was not in the request or control responses, proving server-side fetch' };
     }
-    // External OAST evidence is acceptable only via an actual artifact whose bytes contain the callback token from the request plus a structured interaction receipt.
-    const tokenMatch = rt.match(/([a-z0-9]{12,})/i);
-    for (const text of artifactTexts) {
-      if (tokenMatch && text.includes(tokenMatch[1]!) && /(?:"interactions"\s*:\s*\[[^\]]+\]|callback\s+received|interaction\s+recorded)/i.test(text) && !/reasoning|claim/i.test(text.slice(0, 200))) {
-        return { passed: true, detail: 'fresh artifact bytes contain the callback token and a structured interaction receipt (server-side fetch/OAST interaction)' };
-      }
-    }
   }
-  return { passed: false, detail: 'no observable server-side fetch interaction (loopback callback marker or verified interaction receipt artifact) in fresh evidence; reasoning text alone is not accepted' };
+  return { passed: false, detail: 'no observable server-side fetch interaction (loopback callback marker or verified OAST receipt bound to collaborator ledger) in fresh evidence; reasoning text and unsigned JSON artifacts are not accepted' };
+}
+
+/** Request text decoded for OAST token correlation (URL/body/headers). */
+function decodedRequestText(t: HttpTraffic): string {
+  const raw = `${t.url}\n${t.requestBody ?? ''}\n${Object.entries(t.requestHeaders ?? {}).map(([k, v]) => `${k}: ${v}`).join('\n')}`;
+  let decoded = raw;
+  try { decoded = decodeURIComponent(raw); } catch { /* keep raw */ }
+  return `${raw}\n${decoded}`;
+}
+
+/**
+ * First-class OAST blind validation proof contract. Only cryptographically verified receipts already
+ * matched against persisted collaborator interactions (VerifiedOastReceipt) are accepted. Requires a
+ * fresh attack request containing the unique token, a paired clean baseline/control request without the
+ * token, and a callback interaction received after token allocation/within the attack request window.
+ */
+function analyzeOastBlind(category: string, traffic: HttpTraffic[], receipts: VerifiedOastReceipt[]): { passed: boolean; detail: string } {
+  if (!receipts.length) return { passed: false, detail: 'no verified OAST receipt artifact accompanies the fresh evidence (unsigned/fabricated interaction JSON is rejected)' };
+  if (traffic.length < 2) return { passed: false, detail: `blind OAST ${category} proof requires fresh attack traffic plus a paired baseline/control request` };
+  for (const receipt of receipts) {
+    const token = String(receipt.token ?? '');
+    if (!/^oast_[a-f0-9]{24,64}$/.test(token)) continue;
+    if (!receipt.interactions || !receipt.interactions.length) continue;
+    const attackTraffic = traffic.filter((t) => decodedRequestText(t).includes(token));
+    const controls = traffic.filter((t) => !decodedRequestText(t).includes(token));
+    if (!attackTraffic.length) continue;
+    if (!controls.length) continue;
+    const tokenCreated = Date.parse(receipt.tokenCreatedAt);
+    if (!Number.isFinite(tokenCreated)) continue;
+    const freshInteractions = receipt.interactions.filter((i) => {
+      const ts = Date.parse(i.receivedAt);
+      if (!Number.isFinite(ts) || ts < tokenCreated - 1000) return false;
+      if (!String(i.path ?? '').includes(token) && !String(i.query ?? '').includes(token)) return false;
+      return attackTraffic.some((t) => {
+        const trs = Date.parse(t.ts);
+        if (!Number.isFinite(trs)) return false;
+        if (trs < tokenCreated - 2000) return false;
+        // Interaction can occur during the attack request (before traffic.ts is recorded at completion) or asynchronously shortly after.
+        return ts >= trs - 120_000 && ts <= trs + 900_000;
+      });
+    });
+    if (!freshInteractions.length) continue;
+    const correlatedControl = controls.some((c) => attackTraffic.some((a) => endpointKey(c) === endpointKey(a) || originOfUrl(c.url) === originOfUrl(a.url)));
+    if (!correlatedControl) continue;
+    return {
+      passed: true,
+      detail: `blind OAST ${category} proof: verified signed receipt ${receipt.receiptId} (token ${token.slice(0, 14)}…) records ${freshInteractions.length} persisted collaborator interaction(s) after token allocation; fresh attack request contains the unique token while paired baseline/control request does not`,
+    };
+  }
+  return { passed: false, detail: `blind OAST ${category} proof requires a verified signed receipt with a persisted callback interaction for a token present in fresh attack traffic (but absent from paired baseline/control traffic) within the request window` };
 }
 
 function concreteSensitiveValues(body: string): Array<{ key: string; value: string; kind: string }> {
@@ -1663,10 +1708,8 @@ function analyzeInjectionGeneric(category: string, traffic: HttpTraffic[], artif
       const sig = body.match(/root:x:0:0:root:[^\n]{0,80}|daemon:x:1:1:[^\n]{0,80}|\[fonts\]|\[extensions\]/i)?.[0];
       if (sig && !controls.some((c) => bodyOf(c).includes(sig))) return { passed: true, detail: `fresh XXE attack response contains sensitive local file signature (${sig.slice(0, 50)}) absent from control; reflected entity declarations are ignored` };
     }
-    for (const text of artifactTexts) {
-      if (/"interactions"\s*:\s*\[[^\]]+\]|callback\s+received/i.test(text) && /xxe|entity|oast|callback/i.test(text)) return { passed: true, detail: 'fresh artifact contains structured XXE external-entity callback interaction receipt' };
-    }
-    return { passed: false, detail: 'fresh attack response lacks sensitive local file/entity expansion outcome absent from control; reflected <!ENTITY text and generic markers are rejected' };
+    void artifactTexts;
+    return { passed: false, detail: 'fresh attack response lacks sensitive local file/entity expansion outcome absent from control; reflected <!ENTITY text and unverified JSON artifacts are rejected (use verified OAST receipt flow for blind XXE)' };
   }
   return { passed: false, detail: `no deterministic analyzer for ${category}` };
 }
@@ -1695,13 +1738,22 @@ function analyzeInfoDisclosure(traffic: HttpTraffic[]): { passed: boolean; detai
  * Analyze class-specific fresh evidence without trusting reasoning text.
  * Returns passed=true only when observable request/response/artifact bytes demonstrate the claimed class behavior.
  */
-export function analyzeVulnerabilityEvidence(input: { category: string; traffic: HttpTraffic[]; artifactTexts?: string[]; artifactIds?: string[]; stage: 'verification' | 'retest' }): { passed: boolean; detail: string } {
-  const cat = String(input.category || '').toLowerCase();
+export function analyzeVulnerabilityEvidence(input: { category: string; traffic: HttpTraffic[]; artifactTexts?: string[]; artifactIds?: string[]; oastReceipts?: VerifiedOastReceipt[]; stage: 'verification' | 'retest' }): { passed: boolean; detail: string } {
+  const rawCat = String(input.category || '').toLowerCase();
+  const cat = rawCat.replace(/^blind_/, '');
   const traffic = input.traffic.slice().sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
   const artifacts = input.artifactTexts ?? [];
-  if (cat === 'xss') return analyzeXss(traffic, artifacts);
-  if (cat === 'sqli' || cat === 'nosqli') return analyzeSqliNoSqli(cat, traffic);
-  if (cat === 'ssrf') return analyzeSsrf(traffic, artifacts);
+  const oastReceipts = input.oastReceipts ?? [];
+  const OAST_FALLBACK_CATEGORIES = new Set(['ssrf', 'xxe', 'command_injection', 'ssti', 'xss', 'sqli']);
+  const fallbackOast = (primaryCategory: string, primary: { passed: boolean; detail: string }): { passed: boolean; detail: string } => {
+    if (primary.passed || !OAST_FALLBACK_CATEGORIES.has(primaryCategory) || !oastReceipts.length) return primary;
+    const oast = analyzeOastBlind(primaryCategory, traffic, oastReceipts);
+    if (oast.passed) return oast;
+    return { passed: false, detail: `${primary.detail}; ${oast.detail}` };
+  };
+  if (cat === 'xss') return fallbackOast('xss', analyzeXss(traffic, artifacts));
+  if (cat === 'sqli' || cat === 'nosqli') return fallbackOast('sqli', analyzeSqliNoSqli(cat, traffic));
+  if (cat === 'ssrf') return fallbackOast('ssrf', analyzeSsrf(traffic, artifacts));
   if (['idor', 'bola', 'bfla', 'authz', 'tenant_isolation', 'privilege_escalation', 'auth'].includes(cat)) return analyzeAuthz(cat, traffic);
   if (cat === 'jwt') return analyzeJwt(traffic);
   if (cat === 'oauth') return analyzeOAuth(traffic);
@@ -1719,7 +1771,7 @@ export function analyzeVulnerabilityEvidence(input: { category: string; traffic:
   if (cat === 'cache_deception') return analyzeCacheDeception(traffic);
   if (cat === 'hpp') return analyzeHpp(traffic);
   if (cat === 'prototype_pollution') return analyzePrototypePollution(traffic);
-  if (['ssti', 'command_injection', 'path_traversal', 'lfi', 'xxe'].includes(cat)) return analyzeInjectionGeneric(cat, traffic, artifacts);
+  if (['ssti', 'command_injection', 'path_traversal', 'lfi', 'xxe'].includes(cat)) return fallbackOast(cat, analyzeInjectionGeneric(cat, traffic, artifacts));
   if (cat === 'info_disclosure') return analyzeInfoDisclosure(traffic);
   if (cat === 'file_upload') {
     const uploads = traffic.filter((t) => ['POST', 'PUT'].includes((t.method ?? '').toUpperCase()) && /multipart\/form-data|filename=/i.test(`${headerVal(t.requestHeaders, 'content-type')} ${t.requestBody ?? ''}`));
@@ -1944,6 +1996,9 @@ export function validateImpactEvidenceDeterministically(params: {
   findingSeverity?: string;
   assessmentSessionId?: string | null;
   demonstratedImpact?: string;
+  /** Receipts already verified against the OAST ledger by OastService.verifyReceiptArtifact. */
+  oastReceipts?: VerifiedOastReceipt[];
+  oastReceiptProblems?: string[];
 }): EvidenceCheck[] {
   const checks: EvidenceCheck[] = [];
   const add = (id: string, label: string, passed: boolean, detail: string, blocking = true) => checks.push({ id, label, passed, blocking, detail });
@@ -2018,16 +2073,19 @@ export function validateImpactEvidenceDeterministically(params: {
           if (v && typeof v === 'object' && Object.keys(v as Record<string, unknown>).length > 0) return true;
         }
       }
-      if (Array.isArray((json as any).interactions) && (json as any).interactions.length > 0) return true;
     }
     const discl = extractDisclosureSecrets(text);
     if (discl.length > 0) return true;
     if (/root:x:0:0:root:[^\n]{0,80}|daemon:x:1:1:[^\n]{0,80}|\[fonts\]|\[extensions\]/i.test(text)) return true;
-    if (/"interactions"\s*:\s*\[[^\]]+\]|callback\s+received|interaction\s+recorded/i.test(text) && /callback|oast|token|id["']?\s*:/i.test(text)) return true;
     if (/\bexecuted_command\b\s*[:=]/i.test(text) && /output/i.test(text)) return true;
     return false;
   };
-  const concreteArtifacts = freshArtifacts.filter(artifactConcrete);
+  if (params.oastReceiptProblems !== undefined) {
+    add('impact_oast_receipt_authenticity', 'Any OAST receipt artifacts in impact evidence are signed and match the collaborator ledger', params.oastReceiptProblems.length === 0, params.oastReceiptProblems.length ? params.oastReceiptProblems.slice(0, 3).join('; ') : (params.oastReceipts?.length ? `${params.oastReceipts.length} signed OAST receipt(s) verified` : 'no OAST receipt artifacts supplied'));
+  }
+  const verifiedOastReceipts = params.oastReceipts ?? [];
+  const verifiedOastArtifactIds = new Set(verifiedOastReceipts.map((r) => r.artifactId).filter(Boolean) as string[]);
+  const concreteArtifacts = freshArtifacts.filter((a) => artifactConcrete(a) || verifiedOastArtifactIds.has(a.id));
   const substance = freshTraffic.some(meaningfulImpactTraffic) || concreteArtifacts.length > 0;
   add('impact_evidence_substance', 'Fresh impact evidence contains concrete sensitive values, changed business state, structured interaction/execution proof or verified concrete artifact content (key presence and arbitrary text rejected)', substance, substance ? 'concrete observable impact data/state verified in fresh evidence' : 'fresh impact evidence lacks concrete sensitive/state data or verifiable artifact proof (sensitive-looking key presence or arbitrary artifact text is not substance)');
 
@@ -2091,7 +2149,7 @@ export function validateImpactEvidenceDeterministically(params: {
       if (/root:x:0:0:root:[^\n]{0,80}|daemon:x:1:1:[^\n]{0,80}|\[fonts\]|\[extensions\]/i.test(body)) return true;
       if (/(?:drift)?cmd[a-f0-9]{8,}/i.test(body) && !reqText(t).includes(body.match(/(?:drift)?cmd[a-f0-9]{8,}/i)?.[0] ?? '\u0000')) return true;
     }
-    return concreteArtifacts.some((a) => /root:x:0:0:|BEGIN .*PRIVATE KEY|\b(?:cmd|executed_command|command_output|interactions)\b/i.test(a.text));
+    return concreteArtifacts.some((a) => /root:x:0:0:|BEGIN .*PRIVATE KEY|\b(?:cmd|executed_command|command_output)\b/i.test(a.text)) || verifiedOastReceipts.some((r) => r.artifactId && freshArtifacts.some((a) => a.id === r.artifactId && r.interactions.length > 0));
   };
   let typeSpecific = true; let typeDetail = 'no escalation type-specific contract supplied';
   if (impactType === 'cross_user_tenant_or_privilege' || impactType === 'account_boundary' || impactType === 'privileged_workflow_or_admin_action' || impactType === 'cross_tenant_or_workflow_chain' || impactType === 'graphql_or_schema_boundary') {
@@ -2104,13 +2162,13 @@ export function validateImpactEvidenceDeterministically(params: {
     const ok = dataExecutionConcrete();
     typeSpecific = ok; typeDetail = ok ? 'concrete secret/file content or command-execution output observed in fresh evidence' : 'requires concrete sensitive secret/file signature or command output tied to the attack request (generic text/keys rejected)';
   } else if (impactType === 'internal_network_service_access') {
-    const ok = freshTraffic.some((t) => is2xx(t) && (extractDisclosureSecrets(bodyOf(t)).length > 0 || /(?:drift-ssrf-callback|FETCHED\s+200\s+drift-ssrf-callback|metadata|internal)/i.test(bodyOf(t)) && !reqText(t).includes('drift-ssrf-callback'))) || concreteArtifacts.some((a) => /"interactions"\s*:\s*\[[^\]]+\]|callback\s+received/i.test(a.text));
-    typeSpecific = ok; typeDetail = ok ? 'concrete internal fetch response or structured callback interaction receipt observed' : 'requires concrete internal response data or structured callback/interaction receipt (arbitrary artifact text rejected)';
+    const ok = freshTraffic.some((t) => is2xx(t) && (extractDisclosureSecrets(bodyOf(t)).length > 0 || /(?:drift-ssrf-callback|FETCHED\s+200\s+drift-ssrf-callback|metadata|internal)/i.test(bodyOf(t)) && !reqText(t).includes('drift-ssrf-callback'))) || verifiedOastReceipts.some((r) => Boolean(r.artifactId) && freshArtifacts.some((a) => a.id === r.artifactId) && r.interactions.length > 0);
+    typeSpecific = ok; typeDetail = ok ? 'concrete internal fetch response or ledger-verified signed OAST callback interaction receipt observed' : 'requires concrete internal response data or ledger-verified signed OAST callback receipt (arbitrary/unsigned artifact JSON rejected)';
   } else if (impactType === 'session_or_action_compromise' || impactType === 'token_or_oauth_material_access') {
     const ok = successfulImpact.some((t) => { const body = bodyOf(t); const vals = extractSensitiveValues(body); return vals.some((v) => v.kind === 'secret') || (vals.some((v) => v.kind === 'privileged') && /"(?:session|token|email|account|admin|action|performed)"\s*:/i.test(body)); }) || concreteArtifacts.some((a) => extractDisclosureSecrets(a.text).length > 0 || /"session_token"|"access_token"|"executed_action"/i.test(a.text));
     typeSpecific = ok; typeDetail = ok ? 'concrete session/OAuth credential or privileged victim action outcome observed' : 'requires concrete session/OAuth secret value or privileged victim action state (role/admin alone or arbitrary artifact text rejected)';
   } else if (impactType === 'trust_boundary_or_cache_impact') {
-    const ok = successfulImpact.some((t) => meaningfulImpactTraffic(t)) || concreteArtifacts.some((a) => /final_url|interactions|callback|token/i.test(a.text) && artifactConcrete(a));
+    const ok = successfulImpact.some((t) => meaningfulImpactTraffic(t)) || concreteArtifacts.some((a) => /final_url|callback|token/i.test(a.text) && artifactConcrete(a));
     typeSpecific = ok; typeDetail = ok ? 'concrete trust-boundary/cache/redirect/token impact evidence observed' : 'requires concrete sensitive/state data or structured cache/redirect/token artifact tied to the impacted service';
   }
   add('impact_type_specific_evidence', 'Fresh impact evidence satisfies the escalation-type-specific concrete evidence/read-back/control contract', typeSpecific, typeDetail);

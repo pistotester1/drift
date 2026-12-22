@@ -1147,6 +1147,68 @@ async function ssrfProbe(url: string, args: Record<string, unknown>, ctx: HttpTo
   return { ok: true, action: 'ssrf_probe', observations: [obs], coverage: [{ endpoint: pathOf(url), method, vulnClass: 'ssrf', status: hit ? 'candidate' : 'negative', result: hit ? 'callback-hit' : 'no-callback', notes: `parameter=${param}`, evidenceTrafficIds: rawEvidence(res) }], data: { callbackUrl, hits, attackSummary: sum }, text: hit ? `SSRF candidate: callback listener received ${hits.length} request(s) from target after injecting ${callbackUrl}.` : `SSRF probe for parameter "${param}": no loopback callback observed (HTTP ${sum.status}).` };
 }
 
+async function oastProbe(url: string, args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
+  if (!ctx.oast) throw new Error('OAST collaborator is unavailable in this execution context');
+  const param = String(args.parameter ?? '').trim();
+  const location = String(args.location ?? 'query');
+  const method = String(args.method ?? 'GET').toUpperCase();
+  const vulnClass = String(args.vuln_class ?? args.vulnClass ?? 'ssrf').trim().toLowerCase() || 'ssrf';
+  const usesTemplates = typeof args.payload_template === 'string' || typeof args.attack_body_template === 'string' || typeof args.attack_url_template === 'string';
+  if (!param && !usesTemplates) throw new Error('parameter is required for oast_probe unless payload/attack templates are supplied');
+  const allocated = ctx.oast.allocate(ctx.taskId, {
+    vulnClass, endpoint: pathOf(url), method, parameter: param, location, notes: String(args.notes ?? '').slice(0, 500),
+    createdByRole: ctx.role, createdBySession: ctx.sessionId ?? '',
+  });
+  const token = allocated.token;
+  const callbackUrl = token.callbackUrl;
+  const replace = (s: string) => s
+    .split('{{CALLBACK_URL}}').join(callbackUrl)
+    .split('{{TOKEN}}').join(token.token)
+    .split('{{TOKEN_PATH}}').join(`/oast/callback/${token.token}`);
+  const base: HttpToolParams = { method, url, body: args.body as string | undefined, headers: args.headers as Record<string, string> | undefined, session: args.session as string | undefined, follow_redirects: false };
+  const baselineReq: HttpToolParams = typeof args.baseline_body === 'string'
+    ? { ...base, body: String(args.baseline_body) }
+    : param ? mutateRequest(base, param, location, String(args.baseline_value ?? 'driftBaselineControl')) : base;
+  const attackValue = typeof args.payload_template === 'string' ? replace(args.payload_template) : callbackUrl;
+  const attackReq: HttpToolParams = typeof args.attack_body_template === 'string'
+    ? { ...base, body: replace(args.attack_body_template), headers: { ...(base.headers ?? {}), ...(base.headers && Object.keys(base.headers).some((k) => k.toLowerCase() === 'content-type') ? {} : { 'content-type': String(args.attack_content_type ?? 'application/xml') }) } }
+    : typeof args.attack_url_template === 'string'
+      ? { ...base, url: replace(args.attack_url_template) }
+      : param ? mutateRequest(base, param, location, attackValue) : { ...base, url: replace(String(args.url ?? '')) };
+  const baselineRes = await send(ctx, baselineReq);
+  const attackRes = await send(ctx, attackReq);
+  const baselineSummary = responseSummary(baselineRes);
+  const attackSummary = responseSummary(attackRes);
+  const waitMs = Math.max(0, Math.min(8000, Number(args.wait_ms ?? args.waitMs ?? 1200) || 0));
+  const polled = await ctx.oast.waitForInteractions(ctx.taskId, token.id, { timeoutMs: waitMs, pollMs: 80 });
+  const interactions = polled.interactions;
+  const hit = interactions.length > 0;
+  const endpoint = pathOf(url);
+  const obs: TestObservation = hit ? {
+    status: 'candidate', vulnClass, endpoint, method, parameter: param, confidence: 'high',
+    summary: `OAST callback confirmed: unique token ${token.token.slice(0, 14)}… was injected into ${method} ${endpoint}${param ? ` (${param}@${location})` : ''} and the DRIFT collaborator received ${interactions.length} inbound interaction(s) (${interactions[0]!.method} ${interactions[0]!.path.slice(0, 80)}) after the attack request; baseline control did not trigger it.`,
+    details: { callbackUrl, oastTokenId: token.id, oastToken: token.token, interactions: interactions.map((x) => ({ id: x.id, method: x.method, path: x.path, query: x.query, remoteAddress: x.remoteAddress, userAgent: x.userAgent, contentType: x.contentType, receivedAt: x.receivedAt })), attackStatus: attackSummary.status, attackBytes: attackSummary.bytes, baselineStatus: baselineSummary.status, tokenExpiresAt: token.expiresAt },
+    evidenceTrafficIds: [...rawEvidence(baselineRes), ...rawEvidence(attackRes)],
+    negativeControl: { callbackHitWithoutInjection: false, callbackUrl, baselineStatus: baselineSummary.status, baselineTrafficId: baselineSummary.trafficId, interactions: 0 },
+  } : {
+    status: 'inconclusive', vulnClass, endpoint, method, parameter: param, confidence: 'low',
+    summary: `OAST callback not observed within ${waitMs}ms after injecting unique token ${token.token.slice(0, 14)}… into ${method} ${endpoint}${param ? ` (${param}@${location})` : ''} (attack HTTP ${attackSummary.status}, baseline HTTP ${baselineSummary.status}). Blind/asynchronous callbacks may still arrive; poll the token before concluding.`,
+    details: { callbackUrl, oastTokenId: token.id, oastToken: token.token, interactions: [], attackStatus: attackSummary.status, attackBytes: attackSummary.bytes, baselineStatus: baselineSummary.status, tokenExpiresAt: token.expiresAt },
+    evidenceTrafficIds: [...rawEvidence(baselineRes), ...rawEvidence(attackRes)],
+    negativeControl: { callbackHits: 0, callbackUrl, baselineStatus: baselineSummary.status, baselineTrafficId: baselineSummary.trafficId },
+  };
+  return {
+    ok: true,
+    action: 'oast_probe',
+    observations: [obs],
+    coverage: [{ endpoint, method, vulnClass, identity: ctx.agentName ?? ctx.role, parameter: param, location, authState: 'anonymous', role: '', methodology: 'oast_probe', source: 'hunting:oast_probe', status: hit ? 'candidate' : 'tested', result: hit ? 'oast-callback-observed' : 'oast-callback-pending', notes: `oast_token_id=${token.id}; callback_url=${callbackUrl}; wait_ms=${waitMs}`, evidenceTrafficIds: hit ? [...rawEvidence(attackRes)] : [...rawEvidence(baselineRes), ...rawEvidence(attackRes)] }],
+    data: { callbackUrl, token, warning: allocated.warning ?? null, interactions, baselineSummary, attackSummary, oastTokenId: token.id, hint: hit ? 'Create a signed receipt artifact with drift_oast action=receipt and attach it plus the fresh attack/baseline traffic evidence.' : `Poll token ${token.id} with drift_oast action=poll wait_ms=3000; if an interaction arrives, create a receipt artifact.` },
+    text: hit
+      ? `OAST callback observed (${interactions.length} interaction(s)) for token ${token.id} after injecting ${callbackUrl}. Baseline HTTP ${baselineSummary.status}, attack HTTP ${attackSummary.status}. Next: drift_oast action=receipt token=${token.token}; attach receipt artifact + fresh traffic IDs as evidence.`
+      : `OAST probe sent (token ${token.id}, attack HTTP ${attackSummary.status}, baseline HTTP ${baselineSummary.status}); no callback observed within ${waitMs}ms. Token remains active until ${token.expiresAt}; poll with drift_oast action=poll token=${token.id} wait_ms=3000.`,
+  };
+}
+
 // ---------------- Milestone 0.2.0 deterministic hunting actions ----------------
 
 function b64urlEncode(input: string | Buffer): string {
@@ -1799,6 +1861,7 @@ export async function runHuntingAction(action: string, args: Record<string, unkn
   if (['sqli_scan', 'nosqli_scan', 'ssti_scan', 'command_injection', 'path_traversal'].includes(action)) { if (!url) throw new Error('url is required'); return injectionScan(action, url, args, ctx); }
   if (['open_redirect', 'cors', 'host_header', 'cache_probe', 'hpp', 'prototype_pollution'].includes(action)) { if (!url) throw new Error('url is required'); return genericScan(action, url, args, ctx); }
   if (action === 'ssrf_probe') { if (!url) throw new Error('url is required'); return ssrfProbe(url, args, ctx); }
+  if (action === 'oast_probe' || action === 'oast_ssrf' || action === 'blind_probe') { if (!url) throw new Error('url is required'); return oastProbe(url, args, ctx); }
   if (action === 'authz_matrix') return authzMatrix(args, ctx);
   if (action === 'mass_assignment') return massAssignment(args, ctx);
   if (action === 'idor_scan') return idorScan(args, ctx);
@@ -1813,5 +1876,5 @@ export async function runHuntingAction(action: string, args: Record<string, unkn
   if (action === 'websocket_authz' || action === 'websocket') { if (!url) throw new Error('url is required'); return websocketAuthz(args, ctx); }
   if (action === 'api_methods' || action === 'method_matrix') { if (!url) throw new Error('url is required'); return apiMethods(args, ctx); }
   if (action === 'session_lifecycle' || action === 'auth_session') { if (!url) throw new Error('url is required'); return sessionLifecycle(args, ctx); }
-  throw new Error(`Unknown test action "${action}". Supported: diff, xss_scan, sqli_scan, nosqli_scan, ssti_scan, command_injection, path_traversal, open_redirect, cors, host_header, cache_probe, hpp, prototype_pollution, ssrf_probe, authz_matrix, idor_scan, session_compare, tenant_compare, mass_assignment, workflow, race, jwt_trust, oauth_redirect, graphql_authz, file_upload, file_download, websocket_authz, api_methods, session_lifecycle.`);
+  throw new Error(`Unknown test action "${action}". Supported: diff, xss_scan, sqli_scan, nosqli_scan, ssti_scan, command_injection, path_traversal, open_redirect, cors, host_header, cache_probe, hpp, prototype_pollution, ssrf_probe, oast_probe, authz_matrix, idor_scan, session_compare, tenant_compare, mass_assignment, workflow, race, jwt_trust, oauth_redirect, graphql_authz, file_upload, file_download, websocket_authz, api_methods, session_lifecycle.`);
 }

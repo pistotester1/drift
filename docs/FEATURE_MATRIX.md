@@ -230,3 +230,12 @@ Limitations: live TokenRouter/LLM validation and Wine/win32 validation were not 
 | Encrypted identities | `task_identities` schema v7, AES-256-GCM `IdentityRepo`, public-only API/tool/CLI views, stored refs in HTTP/hunting with redacted custom headers, revoke secret destruction, in-scope redirect-safe refresh and restart persistence | `src/server/repositories/identities.ts`, `src/cli/commands/identities.ts`, API/gateway/CLI tests |
 | Budgets | `maxSpecialistTurns`, `maxSpecialistDepth`, `taskMaxTokens`, `taskMaxCostUsd`, discovery budget settings; specialist turn/depth caps, orchestrator launch/loop enforcement, gateway active-tool blocking, scope visibility | `src/server/agent/orchestrator.ts`, `src/server/tools/gateway.ts`, tests |
 | Verification priority | Explainable deterministic scorer/sorter (severity/category/evidence/confidence/endpoint/triage/staleness/duplicate), orchestrator queue ordering event and `/api/tasks/:id/verification-queue` API | `src/server/services/verification-priority.ts`, tests |
+
+
+## 14. 0.5.0 milestone additions (Milestone E — first-class OAST collaborator and blind validation receipts, schema v8)
+
+| Area | Added in 0.5.0 | Evidence |
+| --- | --- | --- |
+| OAST schema/service | `oast_tokens`/`oast_interactions`/`oast_receipts` schema v8, persistent collaborator with TTL/budgets/caps, redacted interaction capture, callback route `/oast/callback/<token>` | `src/server/db.ts`, `src/server/services/oast.ts`, `src/server/api/server.ts` |
+| Blind probe workflow | `drift_test action=oast_probe` baseline/attack callback injection + templates, bounded wait, honest inconclusive/pollable token; `drift_oast` allocate/poll/receipt/revoke; CLI `drift oast ...`; REST `/api/tasks/:id/oast*`; dashboard OAST panel/settings | `src/server/hunting/engine.ts`, gateway/CLI/API/web, `tests/oast-blind-0_5_0.test.ts` |
+| Signed receipts & proof contracts | HMAC ledger-bound receipt artifacts verified against persisted rows; fabricated/tampered JSON rejected at save/verification/impact; analyzer accepts verified receipts only with fresh token-bearing attack traffic + baseline control and timing window | `src/server/services/oast.ts`, `evidence-validation.ts`, `evidence-analysis.ts`, gateway/impact tests |

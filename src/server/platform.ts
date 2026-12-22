@@ -45,6 +45,7 @@ import { ChatService } from './services/chat.js';
 import { PlannerCycleRepo } from './repositories/planner.js';
 import { PlaybookLoadRepo } from './repositories/playbooks.js';
 import { FalsePositiveIntelligenceService } from './services/false-positive.js';
+import { OastService } from './services/oast.js';
 import { PromptEvaluationService } from './services/prompt-eval.js';
 import { configureArtifactAllowedRoots } from './services/evidence-analysis.js';
 
@@ -75,6 +76,7 @@ export interface Platform {
   runs: RunRepo;
   coverage: CoverageRepo;
   identities: IdentityRepo;
+  oast: OastService;
   toolExecutions: ToolExecutionRepo;
   evidence: EvidenceService;
   adapters: AdapterService;
@@ -118,6 +120,15 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const paths = runtimePaths(path.resolve(opts.dataDir));
   ensureRuntimeDirs(paths);
   configureArtifactAllowedRoots([paths.evidenceDir]);
+  const config: ServerConfig = {
+    host,
+    port,
+    dataDir: paths.dataDir,
+    piCliPath: piCliPath(),
+    extensionPath: extensionPath(),
+    baseUrl: `http://${host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host}:${port}`,
+    isLoopbackHost: host === '127.0.0.1' || host === 'localhost' || host === '::1',
+  };
   const db = new Database(paths.dbFile);
   db.migrate();
   const masterKeyHex = loadOrCreateFileSecret(paths.masterKeyFile, 32);
@@ -141,6 +152,7 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const runs = new RunRepo(db);
   const coverage = new CoverageRepo(db);
   const identities = new IdentityRepo(db, secretBox);
+  const oast = new OastService(db, masterKeyHex, settings, tasks, bus, () => config.baseUrl);
   const toolExecutions = new ToolExecutionRepo(db);
   const evidence = new EvidenceService(db, masterKeyHex, tasks, traffic, findings, audit, bus, paths.evidenceDir);
   const prompts = new PromptRepo(db);
@@ -154,29 +166,20 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const impact = new ImpactRepo(db);
   const conversations = new ConversationRepo(db);
   const policies = new PolicyRepo(db);
-  const lifecycle = new LifecycleService({ findings, promotionRetests, lifecycleEvents, policies, tasks, traffic, audit, bus });
+  const lifecycle = new LifecycleService({ findings, promotionRetests, lifecycleEvents, policies, tasks, traffic, audit, bus, oast });
   const planner = new PlannerService({ exploration, coverage, assets, findings, knowledge, collab, plannerCycles });
   const falsePositive = new FalsePositiveIntelligenceService({ findings, lifecycleEvents });
   const promptEval = new PromptEvaluationService({ prompts, findings, runs, tasks });
   const chainEngine = new ChainEngine({ chains, findings, assets, coverage, knowledge });
-  const impactEngine = new ImpactEngine({ impact, findings, traffic, tasks, coverage, assets, knowledge, chains });
+  const impactEngine = new ImpactEngine({ impact, findings, traffic, tasks, coverage, assets, knowledge, chains, oast });
   const policyDiscovery = new PolicyDiscoveryService(policies);
   const providers = new ProviderService(db, masterKeyHex, bus, settings, tasks, audit);
   providers.seedDefaults();
   const browser = new BrowserManager(paths.browserProfilesDir, tasks, paths.evidenceDir, () => settings.get().browserEnabled, traffic, governor);
-  const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus, assets, knowledge, plans, governor, coverage, identities, exploration, collab, chains, impact, promotionRetests, lifecycleEvents, policies, lifecycle, planner, chainEngine, impactEngine, promptRepo: prompts, playbookLoads, falsePositive });
+  const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus, assets, knowledge, plans, governor, coverage, identities, oast, exploration, collab, chains, impact, promotionRetests, lifecycleEvents, policies, lifecycle, planner, chainEngine, impactEngine, promptRepo: prompts, playbookLoads, falsePositive });
   const adapters = new AdapterService({ paths, tasks, traffic, assets, toolExecutions, coverage, governor, bus, scopeFor: (task) => gateway.scopeForTask(task) });
   gateway.setAdapter((task, context, args, signal) => adapters.run(task, context, args, signal));
   const reports = new ReportService({ paths, reports: reportsRepo, projects, tasks, findings, bus, audit, coverage });
-  const config: ServerConfig = {
-    host,
-    port,
-    dataDir: paths.dataDir,
-    piCliPath: piCliPath(),
-    extensionPath: extensionPath(),
-    baseUrl: `http://${host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host}:${port}`,
-    isLoopbackHost: host === '127.0.0.1' || host === 'localhost' || host === '::1',
-  };
   const orchestrator = new Orchestrator({
     paths,
     baseUrl: () => config.baseUrl,
@@ -246,6 +249,7 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
     runs,
     coverage,
     identities,
+    oast,
     toolExecutions,
     evidence,
     adapters,

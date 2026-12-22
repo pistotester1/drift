@@ -9,6 +9,7 @@ import type { TrafficRepo } from '../repositories/traffic.js';
 import type { HttpTraffic } from '../../shared/types.js';
 import { pinnedLookup } from '../security/network.js';
 import { ResourceLimitError, type ResourceGovernor } from '../services/governor.js';
+import type { OastService } from '../services/oast.js';
 
 export interface RawHttpResponse {
   status: number;
@@ -285,6 +286,8 @@ export interface HttpToolContext {
   maxDecompressedBytes?: number;
   /** Header names supplied from stored identity credentials that must always be redacted in traffic/tool output. */
   sensitiveHeaders?: string[];
+  /** First-class OAST collaborator for blind callback probes. */
+  oast?: OastService;
 }
 
 export interface HttpToolResult {

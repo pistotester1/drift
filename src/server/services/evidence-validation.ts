@@ -3,6 +3,8 @@ import { formatTrafficEvidence } from '../repositories/findings.js';
 import type { Finding, HttpTraffic, PromotionRetest, Task } from '../../shared/types.js';
 import type { TrafficRepo } from '../repositories/traffic.js';
 import type { TaskRepo } from '../repositories/tasks.js';
+import type { ArtifactRow } from '../repositories/tasks.js';
+import type { OastService, VerifiedOastReceipt } from './oast.js';
 import { analyzeVulnerabilityEvidence, inspectArtifact, validateImpactEvidenceDeterministically, type ArtifactInspection, type EvidenceCheck } from './evidence-analysis.js';
 
 export type { EvidenceCheck } from './evidence-analysis.js';
@@ -13,6 +15,26 @@ const PLACEHOLDER_RE = /^(?:n\/?a|none|unknown|not applicable|todo|tbd|test|shor
 function meaningful(value: unknown, min = 15): boolean {
   const s = String(value ?? '').trim();
   return s.length >= min && !PLACEHOLDER_RE.test(s);
+}
+
+export function looksLikeOastReceiptArtifact(row: Pick<ArtifactRow, 'kind' | 'content_text' | 'title'>, text?: string): boolean {
+  const body = text ?? row.content_text ?? '';
+  return row.kind === 'oast_receipt' || /"schema"\s*:\s*"drift\.oast\.receipt\/v1"/.test(body) || /\bdrift\.oast\.receipt\/v1\b/.test(body) || /^OAST interaction receipt/i.test(row.title ?? '');
+}
+
+/** Verify every artifact that claims to be an OAST receipt against the collaborator ledger/signature. */
+export function verifyOastReceiptArtifacts(taskId: string, rows: Array<ArtifactRow | undefined>, oast?: OastService): { verified: VerifiedOastReceipt[]; problems: string[] } {
+  const verified: VerifiedOastReceipt[] = [];
+  const problems: string[] = [];
+  for (const row of rows) {
+    if (!row) continue;
+    if (!looksLikeOastReceiptArtifact(row)) continue;
+    if (!oast) { problems.push(`artifact ${row.id} claims to be an OAST receipt but the OAST verifier is unavailable`); continue; }
+    const res = oast.verifyReceiptArtifact(row.task_id, row);
+    if (!res.ok) problems.push(`artifact ${row.id} OAST receipt failed verification: ${res.error}`);
+    else verified.push(res.verified);
+  }
+  return { verified, problems };
 }
 
 function validateFreshEvidenceSet(input: {
@@ -27,12 +49,15 @@ function validateFreshEvidenceSet(input: {
   avoidIds: Set<string>;
   traffic: TrafficRepo;
   tasks: TaskRepo;
-}): { problems: string[]; freshTraffic: HttpTraffic[]; artifactTexts: string[]; freshCount: number; inspectedArtifacts: ArtifactInspection[]; checked: string[] } {
+  oast?: OastService;
+}): { problems: string[]; freshTraffic: HttpTraffic[]; artifactTexts: string[]; verifiedOastReceipts: VerifiedOastReceipt[]; oastProblems: string[]; freshCount: number; inspectedArtifacts: ArtifactInspection[]; checked: string[] } {
   const { task, role, sessionId, runId, finding, minimumTimestamp, avoidIds } = input;
   const problems: string[] = [];
   const freshTraffic: HttpTraffic[] = [];
   const artifactTexts: string[] = [];
   const inspectedArtifacts: ArtifactInspection[] = [];
+  const verifiedOastReceipts: VerifiedOastReceipt[] = [];
+  const oastProblems: string[] = [];
   const checked: string[] = [];
   let freshCount = 0;
   if (!sessionId) problems.push(`no independent ${role} sessionId is recorded on the evidence (session ownership cannot be verified)`);
@@ -68,13 +93,22 @@ function validateFreshEvidenceSet(input: {
     inspectedArtifacts.push(inspected);
     if (!inspected.hashOk) problems.push(`artifact ${id} content integrity failed: ${inspected.detail}`);
     if (row.kind !== 'screenshot') artifactTexts.push(inspected.text);
-    if (row.role === role && sessionId && (row.session_id ?? null) === sessionId && (!runId || (row.run_id ?? null) === runId) && String(row.created_at ?? '') >= finding.createdAt && String(row.created_at ?? '') >= minimumTimestamp && !avoidIds.has(id) && inspected.hashOk) {
+    const isFreshArtifact = row.role === role && Boolean(sessionId) && (row.session_id ?? null) === sessionId && (!runId || (row.run_id ?? null) === runId) && String(row.created_at ?? '') >= finding.createdAt && String(row.created_at ?? '') >= minimumTimestamp && !avoidIds.has(id) && inspected.hashOk;
+    if (looksLikeOastReceiptArtifact(row, inspected.text)) {
+      if (!input.oast) { const msg = `artifact ${id} claims to be an OAST receipt but the OAST verifier is unavailable`; problems.push(msg); oastProblems.push(msg); }
+      else {
+        const verified = input.oast.verifyReceiptArtifact(task.id, row);
+        if (!verified.ok) { const msg = `artifact ${id} OAST receipt failed verification: ${verified.error}`; problems.push(msg); oastProblems.push(msg); }
+        else if (isFreshArtifact) verifiedOastReceipts.push({ ...verified.verified, artifactId: row.id });
+      }
+    }
+    if (isFreshArtifact) {
       freshCount++; checked.push(`artifact:${id}`);
     }
   }
   if (!input.trafficIds.length && !input.artifactIds.length) problems.push('no fresh evidence IDs recorded');
   if (freshCount === 0 && (input.trafficIds.length || input.artifactIds.length)) problems.push(`no fresh ${role}-owned evidence captured during this ${role} attempt`);
-  return { problems, freshTraffic, artifactTexts, freshCount, inspectedArtifacts, checked };
+  return { problems, freshTraffic, artifactTexts, verifiedOastReceipts, oastProblems, freshCount, inspectedArtifacts, checked };
 }
 
 function validateFindingEvidenceIntegrity(task: Task, finding: Finding, traffic: TrafficRepo, tasks: TaskRepo): string[] {
@@ -107,7 +141,7 @@ function validateFindingEvidenceIntegrity(task: Task, finding: Finding, traffic:
   return problems;
 }
 
-export function validateRetestEvidenceDeterministically(task: Task, finding: Finding, retest: PromotionRetest | null, traffic: TrafficRepo, tasks: TaskRepo): EvidenceCheck[] {
+export function validateRetestEvidenceDeterministically(task: Task, finding: Finding, retest: PromotionRetest | null, traffic: TrafficRepo, tasks: TaskRepo, oast?: OastService): EvidenceCheck[] {
   const checks: EvidenceCheck[] = [];
   const add = (id: string, label: string, passed: boolean, detail: string, blocking = true) => checks.push({ id, label, passed, blocking, detail });
   if (!retest) {
@@ -123,12 +157,13 @@ export function validateRetestEvidenceDeterministically(task: Task, finding: Fin
   const originalIds = new Set(finding.evidence.flatMap((e) => [e.trafficId, e.artifactId].filter(Boolean) as string[]));
   const avoidIds = new Set([...verifyIds, ...originalIds]);
   const minimumTimestamp = retest.createdAt || finding.createdAt;
-  const set = validateFreshEvidenceSet({ task, role: 'retest', sessionId, runId: null, trafficIds, artifactIds, finding, minimumTimestamp, avoidIds, traffic, tasks });
+  const set = validateFreshEvidenceSet({ task, role: 'retest', sessionId, runId: null, trafficIds, artifactIds, finding, minimumTimestamp, avoidIds, traffic, tasks, oast });
   const overlap = [...trafficIds, ...artifactIds].filter((id) => avoidIds.has(id));
   if (overlap.length) set.problems.push(`retest evidence reuses original/verification evidence: ${overlap.join(', ')}`);
   const problems = [...new Set(set.problems)];
   add('retest_evidence_provenance', 'Automatic retest evidence IDs exist, belong to this task/retest session, postdate the finding and retest attempt, not reused from earlier stages, and artifact bytes verify', problems.length === 0 && set.freshCount > 0, problems.length ? problems.slice(0, 4).join('; ') : `${set.freshCount} fresh retest-owned evidence item(s) verified`);
-  const vcheck = analyzeVulnerabilityEvidence({ category: finding.category, traffic: set.freshTraffic, artifactTexts: set.artifactTexts, stage: 'retest' });
+  add('oast_receipt_authenticity', 'Any OAST receipt artifacts are signed and match persisted collaborator interactions', set.oastProblems.length === 0, set.oastProblems.length ? set.oastProblems.slice(0, 3).join('; ') : set.verifiedOastReceipts.length ? `${set.verifiedOastReceipts.length} signed OAST receipt(s) verified against collaborator ledger (${set.verifiedOastReceipts.map((r) => `${r.receiptId}:${r.interactions.length}`).join(', ')})` : 'no OAST receipt artifacts supplied');
+  const vcheck = analyzeVulnerabilityEvidence({ category: finding.category, traffic: set.freshTraffic, artifactTexts: set.artifactTexts, oastReceipts: set.verifiedOastReceipts, stage: 'retest' });
   add('retest_vulnerability_evidence', 'Fresh retest evidence demonstrates the claimed vulnerability behavior with class-specific observable proof', vcheck.passed, vcheck.detail);
   return checks;
 }
@@ -138,7 +173,7 @@ export function vulnerabilitySpecificEvidence(category: string, traffic: HttpTra
   return analyzeVulnerabilityEvidence({ category, traffic, artifactTexts: [], stage });
 }
 
-export function validateVerificationEvidenceDeterministically(task: Task, finding: Finding, traffic: TrafficRepo, tasks: TaskRepo): EvidenceCheck[] {
+export function validateVerificationEvidenceDeterministically(task: Task, finding: Finding, traffic: TrafficRepo, tasks: TaskRepo, oast?: OastService): EvidenceCheck[] {
   const checks: EvidenceCheck[] = [];
   const add = (id: string, label: string, passed: boolean, detail: string, blocking = true) => checks.push({ id, label, passed, blocking, detail });
   const ver = (finding.verification ?? {}) as Record<string, unknown>;
@@ -148,7 +183,7 @@ export function validateVerificationEvidenceDeterministically(task: Task, findin
   const sessionId = typeof ev.sessionId === 'string' ? ev.sessionId : typeof ver.sessionId === 'string' ? ver.sessionId : '';
   const runId = typeof ev.runId === 'string' && ev.runId ? ev.runId : null;
   const originalIds = new Set(finding.evidence.flatMap((e) => [e.trafficId, e.artifactId].filter(Boolean) as string[]));
-  const set = validateFreshEvidenceSet({ task, role: 'verifier', sessionId, runId, trafficIds, artifactIds, finding, minimumTimestamp: finding.createdAt, avoidIds: originalIds, traffic, tasks });
+  const set = validateFreshEvidenceSet({ task, role: 'verifier', sessionId, runId, trafficIds, artifactIds, finding, minimumTimestamp: finding.createdAt, avoidIds: originalIds, traffic, tasks, oast });
   const problems = [...new Set(set.problems)];
   add('evidence_provenance', 'Verification evidence IDs exist, belong to this task/verifier session/run, postdate the finding, are fresh and not reused from assessment', problems.length === 0 && set.freshCount > 0, problems.length ? problems.slice(0, 5).join('; ') : `${set.freshCount} fresh verifier-owned evidence item(s) verified (${set.checked.slice(0, 5).join(', ')})`);
 
@@ -161,7 +196,8 @@ export function validateVerificationEvidenceDeterministically(task: Task, findin
     else if (id === 'reproduced') add(id, label, val !== false, `reproduced=${String(val)}`);
     else add(id, label, meaningful(val, 15), meaningful(val, 15) ? 'Meaningful control/impact recorded' : `Missing or placeholder control/impact: ${String(val ?? '').slice(0, 80)}`);
   }
-  const v = analyzeVulnerabilityEvidence({ category: finding.category, traffic: set.freshTraffic, artifactTexts: set.artifactTexts, stage: 'verification' });
+  add('oast_receipt_authenticity', 'Any OAST receipt artifacts are signed and match persisted collaborator interactions', set.oastProblems.length === 0, set.oastProblems.length ? set.oastProblems.slice(0, 3).join('; ') : set.verifiedOastReceipts.length ? `${set.verifiedOastReceipts.length} signed OAST receipt(s) verified against collaborator ledger (${set.verifiedOastReceipts.map((r) => `${r.receiptId}:${r.interactions.length}`).join(', ')})` : 'no OAST receipt artifacts supplied');
+  const v = analyzeVulnerabilityEvidence({ category: finding.category, traffic: set.freshTraffic, artifactTexts: set.artifactTexts, oastReceipts: set.verifiedOastReceipts, stage: 'verification' });
   add('vulnerability_specific_evidence', 'Fresh verification evidence demonstrates class-specific observable security behavior (paired controls, persisted/state proof; reasoning alone rejected)', v.passed, v.detail);
   return checks;
 }

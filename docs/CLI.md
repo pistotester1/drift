@@ -360,3 +360,13 @@ drift tasks coverage <task-id> --record --endpoint /api/users/1 --method GET   -
 drift settings set --planner-provider <id|default> --planner-model <model|default>   --validator-provider ... --chain-analyst-provider ... --impact-escalation-provider ... --reporter-provider ...   --default-autonomy guided|autonomous --autonomous-planning on|off
 ```
 `tasks create --policy` attaches a structured policy enforced server-side by ScopeEngine and the quality gate. `tasks steer` works only on active tasks and persists the instruction/event/checkpoint/collab message.
+
+
+## OAST collaborator (0.5.0)
+
+- `drift oast list <task>` — summary/tokens/interaction counts.
+- `drift oast allocate <task> [--vuln-class ssrf] [--endpoint /fetch] [--method GET] [--parameter url] [--location query] [--notes ...]` — allocate callback token/URL.
+- `drift oast interactions <task> <token>` / `drift oast poll <task> <token> [--wait-ms 3000] [--after-id ...]` — list/poll persisted interactions.
+- `drift oast receipt <task> <token> [--interactions id1,id2]` — mint signed receipt artifact.
+- `drift oast revoke <task> <token>` — revoke token.
+- Identity CLI (0.4.1): `drift identities list|add|refresh|remove`; settings flags include `--task-max-tokens`, `--task-max-cost-usd`, `--max-specialist-turns`, `--max-specialist-depth`, `--oast-public-url`, `--oast-enabled on|off`, `--oast-token-ttl`, `--oast-max-tokens`, `--oast-max-interactions`.

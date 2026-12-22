@@ -11,6 +11,7 @@ import { ScopeEngine } from '../scope.js';
 import { assetMatchesRule } from './policy.js';
 import { nowIso } from '../crypto.js';
 import { validateVerificationEvidenceDeterministically, validateRetestEvidenceDeterministically } from './evidence-validation.js';
+import type { OastService } from './oast.js';
 
 export const CATEGORY_CWE: Record<string, string> = {
   xss: 'CWE-79', sqli: 'CWE-89', nosqli: 'CWE-943', command_injection: 'CWE-78', ssti: 'CWE-1336', xxe: 'CWE-611', ssrf: 'CWE-918',
@@ -56,6 +57,7 @@ export interface LifecycleDeps {
   traffic: TrafficRepo;
   audit?: AuditRepo;
   bus?: EventBus;
+  oast?: OastService;
 }
 
 /** Deterministic reportability gate: promotion requires confirmation, fresh evidence, automatic retest, scope/policy, duplicate and report-quality checks. */
@@ -75,13 +77,13 @@ export class QualityGateService {
     add('machine_evidence', 'Machine-verifiable evidence attached', machineEvidence.length > 0, `${machineEvidence.length} machine evidence item(s)`);
     const hashed = finding.evidence.length > 0 && finding.evidence.every((e) => Boolean(e.sha256));
     add('evidence_hashes', 'Evidence items hashed', hashed, `${finding.evidence.length} evidence item(s)`);
-    for (const c of validateVerificationEvidenceDeterministically(task, finding, this.deps.traffic, this.deps.tasks)) add(c.id, c.label, c.passed, c.detail, c.blocking);
+    for (const c of validateVerificationEvidenceDeterministically(task, finding, this.deps.traffic, this.deps.tasks, this.deps.oast)) add(c.id, c.label, c.passed, c.detail, c.blocking);
     // 3. Automatic retest (pre-promotion) + deterministic retest evidence validation.
     const retests = this.deps.promotionRetests.listForFinding(finding.id);
     const latest = retests[0];
     const retestOk = Boolean(latest && latest.status === 'completed' && latest.verdict === 'still_present');
     add('automatic_retest', 'Automatic pre-promotion retest reproduced the vulnerability', retestOk, latest ? `latest verdict=${latest.verdict ?? 'none'} status=${latest.status}` : 'No promotion retest recorded');
-    for (const c of validateRetestEvidenceDeterministically(task, finding, latest ?? null, this.deps.traffic, this.deps.tasks)) add(c.id, c.label, c.passed, c.detail, c.blocking);
+    for (const c of validateRetestEvidenceDeterministically(task, finding, latest ?? null, this.deps.traffic, this.deps.tasks, this.deps.oast)) add(c.id, c.label, c.passed, c.detail, c.blocking);
     // 4. Scope eligibility
     let scopeOk = false; let scopeDetail = 'No endpoint to validate';
     if (finding.endpoint) {

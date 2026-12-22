@@ -332,6 +332,30 @@ export default function driftExtension(pi) {
 
   pi.registerTool(
     makeTool(
+      'drift_oast',
+      'OAST collaborator & interaction receipts',
+      'First-class in-process OAST collaborator for blind validation. action=list/get; action=allocate (assessment/specialist/verifier/retest/chain_analyst/impact_escalation): vuln_class, endpoint, method, parameter, location, notes -> unique callback_url/token; inject it into the vulnerable input. action=poll (token, wait_ms<=10000, after_id?) returns interactions; action=receipt (token) mints a signed receipt artifact tied to your session (attach artifact_id + fresh attack baseline traffic IDs as evidence); action=revoke. Interactions are persisted server-side; receipts are HMAC-signed and validated against the collaborator ledger, so fabricated JSON note artifacts never confirm.',
+      Type.Object({
+        action: Type.Optional(Type.String({ description: 'list | get | allocate | poll | interactions | receipt | revoke' })),
+        token: Type.Optional(Type.String()),
+        token_id: Type.Optional(Type.String()),
+        id: Type.Optional(Type.String()),
+        vuln_class: Type.Optional(Type.String()),
+        endpoint: Type.Optional(Type.String()),
+        method: Type.Optional(Type.String()),
+        parameter: Type.Optional(Type.String()),
+        location: Type.Optional(Type.String()),
+        notes: Type.Optional(Type.String()),
+        wait_ms: Type.Optional(Type.Number()),
+        after_id: Type.Optional(Type.String()),
+        interaction_ids: Type.Optional(Type.Array(Type.String())),
+        limit: Type.Optional(Type.Number()),
+      }),
+    ),
+  );
+
+  pi.registerTool(
+    makeTool(
       'drift_memory',
       'Project knowledge memory',
       'Read or write durable project knowledge shared across tasks and agents. action=remember (assessment/specialist only): category (finding, target, technology, endpoint, behavior, dead_end, note, credential_hint, auth, role), title, content, optional key (upsert identifier), tags, confidence. action=search: query?, category?, limit?. action=get: id. action=list. Use memory to avoid repeating dead ends and to record auth model, technologies, endpoints and behaviors.',
@@ -399,7 +423,7 @@ export default function driftExtension(pi) {
     makeTool(
       'drift_test',
       'Controlled vulnerability testing',
-      'Run deterministic controlled security tests with baseline/negative controls and evidence capture. Actions: diff (baseline vs attack request), xss_scan (parameter reflected-XSS canaries/context), sqli_scan (error/boolean differential), nosqli_scan, ssti_scan (arithmetic evaluation), command_injection (harmless marker), path_traversal (sensitive file signature), open_redirect, cors (credentialed reflection), host_header, cache_probe, hpp, prototype_pollution, ssrf_probe (loopback callback listener or callback_url), authz_matrix (identities x endpoints response/content comparison — BOLA/BFLA), workflow (multi-step stateful business-logic sequence with variable extraction/expectations), race (concurrent burst anomaly). State-changing actions/methods require operator approval. Results are structured observations/leads with traffic IDs; save findings separately with drift_save_finding using those evidence IDs.',
+      'Run deterministic controlled security tests with baseline/negative controls and evidence capture. Actions: diff (baseline vs attack request), xss_scan (parameter reflected-XSS canaries/context), sqli_scan (error/boolean differential), nosqli_scan, ssti_scan (arithmetic evaluation), command_injection (harmless marker), path_traversal (sensitive file signature), open_redirect, cors (credentialed reflection), host_header, cache_probe, hpp, prototype_pollution, ssrf_probe (loopback callback listener or callback_url), oast_probe (first-class OAST token + baseline/attack + callback wait), authz_matrix (identities x endpoints response/content comparison — BOLA/BFLA), workflow (multi-step stateful business-logic sequence with variable extraction/expectations), race (concurrent burst anomaly). State-changing actions/methods require operator approval. Results are structured observations/leads with traffic IDs; save findings separately with drift_save_finding using those evidence IDs.',
       Type.Object({
         action: Type.String({ description: 'diff | xss_scan | sqli_scan | nosqli_scan | ssti_scan | command_injection | path_traversal | open_redirect | cors | host_header | cache_probe | hpp | prototype_pollution | ssrf_probe | authz_matrix | idor_scan | session_compare | tenant_compare | mass_assignment | workflow | race' }),
         url: Type.Optional(Type.String()),
@@ -424,6 +448,10 @@ export default function driftExtension(pi) {
         repeats: Type.Optional(Type.Number()),
         origins: Type.Optional(Type.Array(Type.String())),
         callback_url: Type.Optional(Type.String()),
+        payload_template: Type.Optional(Type.String({ description: 'oast_probe: replacement value with {{CALLBACK_URL}}/{{TOKEN}}/{{TOKEN_PATH}} placeholders' })),
+        attack_body_template: Type.Optional(Type.String({ description: 'oast_probe: full replacement body with callback placeholders (e.g. XXE XML)' })),
+        attack_url_template: Type.Optional(Type.String({ description: 'oast_probe: full replacement URL with callback placeholders' })),
+        wait_ms: Type.Optional(Type.Number({ description: 'oast_probe: how long to wait for callback (0-8000ms)' })),
         identities: Type.Optional(Type.Any({ description: 'authz_matrix: [{name, role?, session?, headers?}]' })),
         endpoints: Type.Optional(Type.Any({ description: 'authz_matrix: [{method?, path, body?, headers?}]' })),
         baseline_identity: Type.Optional(Type.String()),

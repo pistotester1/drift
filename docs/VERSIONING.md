@@ -3,7 +3,7 @@
 DRIFT uses two independent version axes:
 
 1. **Product release version** (`package.json`, `VERSION` in `src/shared/types.ts`, CLI `--version`, `/api/health`, dashboard footer, release notes, benchmark metadata).
-2. **Database schema version** (`schema_meta.schema_version`, currently **7**; schema v5 was used through 0.3.1, 0.3.2 introduced additive schema v6 for parameter-aware coverage, and 0.4.1 introduced additive schema v7 for encrypted task identities). The schema version is a storage/migration contract and is **not** derived from the product release version.
+2. **Database schema version** (`schema_meta.schema_version`, currently **8**; schema v5 was used through 0.3.1, 0.3.2 introduced additive schema v6 for parameter-aware coverage, 0.4.1 introduced additive schema v7 for encrypted task identities, and 0.5.0 introduced additive schema v8 for the OAST collaborator ledger and incremental analysis cache). The schema version is a storage/migration contract and is **not** derived from the product release version.
 
 ## Historical transition (honest record)
 
@@ -26,6 +26,7 @@ DRIFT uses two independent version axes:
 | `0.3.2` | Delivered: parameter/location/identity/auth-state-aware coverage model (schema v6), semantic class inference, OpenAPI/GraphQL/parameter ingestion, structured hunting writes, parameter-aware planner/finish gate/dashboard/report integration, 40-parameter acceptance test |
 | `0.4.0` | Delivered: lifecycle-wide discovery/mapping/testing/validation/reporting planning, idempotent discovery workflow seeding, persistent discovery budget/depth limits, validated structured hybrid planner proposals that measurably affect selection or are honestly labeled deterministic |
 | `0.4.1` | Delivered: first-class encrypted identities (schema v7) with stored refs/refresh/restart persistence, task token/USD/time and specialist turn budgets, and deterministic explainable verification priority queue |
+| `0.5.0` | Delivered: first-class OAST collaborator (schema v8) with persistent tokens/interactions, blind `oast_probe` baseline/attack flow, HMAC-signed ledger-bound receipt artifacts, gateway/deterministic proof contracts rejecting forged/stale callbacks, REST/CLI/tool/dashboard parity and remote callback base configuration |
 | `0.3.x+` / `1.0.0` | Further hardening/independent reproduction when warranted; **1.0.0 only when genuine release criteria are met** (stable API/schema, sustained reliability, broad benchmarks, documented limitations, independent reproducibility) |
 | `0.3.0` | Expanded independent benchmarks, real-app ground truth, reproducible competitor comparison where executable |
 | … | Continue incrementally; **1.0.0 only when genuine release criteria are met** (stable API/schema, sustained reliability, broad benchmarks, documented limitations, independent reproducibility) |

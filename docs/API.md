@@ -326,3 +326,15 @@ Discovery never infers authorization from DNS/public access; unrelated assets in
 - `POST /api/tasks/:id/coverage` accepts rich dimensions `asset`, `parameter`, `authState`, `roleName`/`role`, `methodology`, `verificationState` in addition to endpoint/method/vulnClass/identity/status/result/notes/evidenceTrafficIds.
 - `GET /api/findings/:id` / `/lifecycle` expose chainIds, quality gate, CWE, CVSS, policy eligibility/reason and events.
 - Chain verdicts require fresh chain-analyst session evidence + combined impact for `verified`; impact `demonstrated` requires fresh evidence + demonstrated impact. Session purposes bind `chain:<id>` and `impact:<id>` to their assigned item.
+
+
+## OAST collaborator endpoints (0.5.0)
+
+- Public callback (no API token; capability token in path, 16 KB body cap): `GET|POST /oast/callback/<token>` (also accepts suffix paths) — returns `200 OK`, `404` unknown/revoked/expired, `429` interaction cap.
+- `GET /api/tasks/:id/oast` — summary, tokens, interactions.
+- `GET|POST /api/tasks/:id/oast/tokens` — list / allocate (`vuln_class`, `endpoint`, `method`, `parameter`, `location`, `notes`).
+- `GET|DELETE /api/tasks/:id/oast/tokens/:ref` — get / revoke.
+- `GET /api/tasks/:id/oast/tokens/:ref/interactions` — persisted interactions.
+- `POST /api/tasks/:id/oast/tokens/:ref/poll` — `{ wait_ms?, after_id? }` bounded long-poll.
+- `POST /api/tasks/:id/oast/tokens/:ref/receipt` — `{ interaction_ids? }` mint HMAC-signed receipt artifact; returns `{ receipt, artifactId }`.
+- Settings: `oastEnabled`, `oastPublicUrl`, `oastTokenTtlSeconds` (60–604800), `oastMaxTokensPerTask` (1–1000), `oastMaxInteractionsPerToken` (1–500).

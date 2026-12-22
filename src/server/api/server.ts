@@ -19,6 +19,7 @@ import { rolePromptMeta, getAgentPromptRole } from '../agent/prompting/composer.
 import { policySummary as policySummaryString } from '../services/policy.js';
 import { AGENT_PROMPT_ROLES } from '../agent/prompting/roles.js';
 import { sortVerificationQueue } from '../services/verification-priority.js';
+import { OastError } from '../services/oast.js';
 
 
 function enrichFinding(f: Finding & Record<string, any>): Finding {
@@ -209,7 +210,7 @@ export async function startServer(platform: Platform, opts: StartServerOptions):
 }
 
 function createRequestHandler(platform: Platform, opts: StartServerOptions): (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> {
-  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, identities, toolExecutions, evidence, adapters, prompts, exploration, collab, chains, impact, conversations, policies, lifecycle, planner, chainEngine, impactEngine, policyDiscovery, chat, promotionRetests, lifecycleEvents, promptEval, plannerCycles, playbookLoads, falsePositive } = platform;
+  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, identities, oast, toolExecutions, evidence, adapters, prompts, exploration, collab, chains, impact, conversations, policies, lifecycle, planner, chainEngine, impactEngine, policyDiscovery, chat, promotionRetests, lifecycleEvents, promptEval, plannerCycles, playbookLoads, falsePositive } = platform;
   const webDist = webDistDir();
   const sessionExpected = sessionCookieValue(platform.apiToken);
 
@@ -335,6 +336,43 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
       return;
     }
     const pathname = url.pathname;
+
+    // ---- OAST collaborator callback (capability token in path; no API auth, strict token/body limits) ----
+    if (pathname.startsWith('/oast/callback/')) {
+      if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].includes(method)) { sendText(res, 405, 'Method not allowed'); return; }
+      const rawToken = pathname.slice('/oast/callback/'.length).split('/')[0] ?? '';
+      let token = '';
+      try { token = decodeURIComponent(rawToken); } catch { sendText(res, 400, 'Invalid token'); return; }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      let tooLarge = false;
+      if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+        for await (const chunk of req) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += buf.length;
+          if (total > 16 * 1024) { tooLarge = true; break; }
+          chunks.push(buf);
+        }
+      }
+      if (tooLarge) { sendText(res, 413, 'Callback body too large'); return; }
+      const body = Buffer.concat(chunks).toString('utf8');
+      try {
+        const result = oast.recordInteraction(token, {
+          method,
+          path: pathname.slice(0, 500),
+          query: url.search ? url.search.slice(1, 1000) : '',
+          headers: req.headers as Record<string, string | string[] | undefined>,
+          body,
+          remoteAddress: req.socket.remoteAddress ?? '',
+        });
+        sendText(res, 200, 'OK', 'text/plain; charset=utf-8');
+        void result;
+      } catch (err) {
+        if (err instanceof OastError) sendText(res, err.status, err.message);
+        else sendText(res, 500, 'Callback processing failed');
+      }
+      return;
+    }
 
     // Host validation defeats DNS-rebinding against the local API/dashboard.
     if (config.isLoopbackHost && !hostHeaderAllowed(req.headers.host, config.isLoopbackHost, config.host)) {
@@ -750,6 +788,9 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           ['maxSpecialistDepth', 1, 3],
           ['taskMaxTokens', 1000, 100000000],
           ['taskMaxCostUsd', 0.01, 10000],
+          ['oastTokenTtlSeconds', 60, 604800],
+          ['oastMaxTokensPerTask', 1, 1000],
+          ['oastMaxInteractionsPerToken', 1, 500],
           ['promptTokenBudget', 4000, 160000],
           ['providerFailureThreshold', 1, 20],
           ['providerCooldownSeconds', 1, 3600],
@@ -761,8 +802,19 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
             patch[key] = key === 'taskMaxCostUsd' ? Math.min(max, Math.max(min, Math.round(n * 100) / 100)) : Math.min(max, Math.max(min, Math.round(n)));
           }
         }
-        for (const key of ['autoVerify', 'autoReportOnComplete', 'requireApprovalForStateChanges', 'browserEnabled', 'defaultAllowStateChanges', 'autonomousPlanning', 'plannerUseLlm', 'validatorMandatory', 'providerFallbackEnabled']) {
+        for (const key of ['autoVerify', 'autoReportOnComplete', 'requireApprovalForStateChanges', 'browserEnabled', 'defaultAllowStateChanges', 'autonomousPlanning', 'plannerUseLlm', 'validatorMandatory', 'providerFallbackEnabled', 'oastEnabled']) {
           if (body[key] !== undefined) patch[key] = Boolean(body[key]);
+        }
+        if (body.oastPublicUrl !== undefined) {
+          const raw = String(body.oastPublicUrl ?? '').trim();
+          if (raw) {
+            let parsed: URL;
+            try { parsed = new URL(raw); } catch { throw new HttpError(400, 'oastPublicUrl must be a valid http(s) URL'); }
+            if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new HttpError(400, 'oastPublicUrl must be an http(s) URL without embedded credentials');
+            patch.oastPublicUrl = raw.replace(/\/+$/, '').slice(0, 500);
+          } else {
+            patch.oastPublicUrl = '';
+          }
         }
         if (body.defaultAutonomy !== undefined) {
           if (!AUTONOMY_MODES.includes(body.defaultAutonomy as never)) throw new HttpError(400, `defaultAutonomy must be one of: ${AUTONOMY_MODES.join(', ')}`);
@@ -1038,7 +1090,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         if (method === 'GET') {
           const task = orchestrator.resolveTask(id);
           const detail = tasks.get(task.id)!;
-          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), coverageParameters: coverage.listParameters(task.id, { limit: 1000 }), lifecycleState: planner.lifecycleState(task), identities: identities.list(task.id), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id), candidates: lifecycle.candidateQueue({ taskId: task.id, limit: 500 }), chains: chains.list({ taskId: task.id, limit: 100 }), impacts: impact.list({ taskId: task.id, limit: 200 }), exploration: exploration.graph(task.id), promptVersions: prompts.list({ taskId: task.id, limit: 30 }).map((p) => ({ id: p.id, agentRole: p.agentRole, version: p.version, hash: p.hash, runId: p.runId, createdAt: p.createdAt })), plannerCycles: plannerCycles.list(task.id, 50), playbookLoads: playbookLoads.summary(task.id) });
+          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), coverageParameters: coverage.listParameters(task.id, { limit: 1000 }), lifecycleState: planner.lifecycleState(task), identities: identities.list(task.id), oast: oast.summary(task.id), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id), candidates: lifecycle.candidateQueue({ taskId: task.id, limit: 500 }), chains: chains.list({ taskId: task.id, limit: 100 }), impacts: impact.list({ taskId: task.id, limit: 200 }), exploration: exploration.graph(task.id), promptVersions: prompts.list({ taskId: task.id, limit: 30 }).map((p) => ({ id: p.id, agentRole: p.agentRole, version: p.version, hash: p.hash, runId: p.runId, createdAt: p.createdAt })), plannerCycles: plannerCycles.list(task.id, 50), playbookLoads: playbookLoads.summary(task.id) });
           return;
         }
         if (method === 'PATCH') {
@@ -1178,6 +1230,77 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         const task = orchestrator.resolveTask(decodeURIComponent(runsMatch[1]));
         sendJson(res, 200, runs.list(task.id, toInt(queryOne(url, 'limit'), 100)));
         return;
+      }
+      const oastTaskMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/oast(?:\/(.*))?$/);
+      if (oastTaskMatch) {
+        const task = orchestrator.resolveTask(decodeURIComponent(oastTaskMatch[1]));
+        const sub = oastTaskMatch[2] ?? '';
+        if (sub === '' && method === 'GET') {
+          sendJson(res, 200, { summary: oast.summary(task.id), tokens: oast.listTokens(task.id), interactions: oast.listInteractions(task.id, undefined, { limit: 200 }) });
+          return;
+        }
+        if (sub === 'tokens' && method === 'GET') { sendJson(res, 200, oast.listTokens(task.id)); return; }
+        if (sub === 'tokens' && method === 'POST') {
+          const body = asObject(await readBody(req));
+          try {
+            const result = oast.allocate(task.id, {
+              vulnClass: body.vuln_class ? String(body.vuln_class) : body.vulnClass ? String(body.vulnClass) : undefined,
+              endpoint: body.endpoint ? String(body.endpoint) : undefined,
+              method: body.method ? String(body.method) : undefined,
+              parameter: body.parameter ? String(body.parameter) : undefined,
+              location: body.location ? String(body.location) : undefined,
+              notes: body.notes ? String(body.notes) : undefined,
+              createdByRole: 'operator', createdBySession: '',
+            });
+            audit.add(actor, 'oast.token_allocated', 'task', task.id, { tokenId: result.token.id, vulnClass: result.token.vulnClass, endpoint: result.token.endpoint, method: result.token.method, parameter: result.token.parameter });
+            sendJson(res, 200, result);
+          } catch (err) { if (err instanceof OastError) throw new HttpError(err.status, err.message); throw err; }
+          return;
+        }
+        const tokenSub = sub.match(/^tokens\/([^/]+)(?:\/(interactions|poll|receipt))?$/);
+        if (tokenSub) {
+          const ref = decodeURIComponent(tokenSub[1]!);
+          const action = tokenSub[2] ?? '';
+          if (action === '' && method === 'GET') {
+            const token = oast.getToken(task.id, ref, { includeRevoked: true });
+            if (!token) throw new HttpError(404, 'OAST token not found');
+            sendJson(res, 200, token);
+            return;
+          }
+          if (action === '' && method === 'DELETE') {
+            try {
+              const token = oast.revokeToken(task.id, ref);
+              audit.add(actor, 'oast.token_revoked', 'task', task.id, { tokenId: token.id });
+              sendJson(res, 200, { ok: true, token });
+            } catch (err) { if (err instanceof OastError) throw new HttpError(err.status, err.message); throw err; }
+            return;
+          }
+          if (action === 'interactions' && method === 'GET') {
+            const token = oast.getToken(task.id, ref, { includeRevoked: true });
+            if (!token) throw new HttpError(404, 'OAST token not found');
+            sendJson(res, 200, { token, interactions: oast.listInteractions(task.id, token.id, { limit: toInt(queryOne(url, 'limit'), 200) }) });
+            return;
+          }
+          if (action === 'poll' && method === 'POST') {
+            const body = await readBody(req).then(asObject).catch(() => ({} as Record<string, unknown>));
+            try {
+              const result = await oast.waitForInteractions(task.id, ref, { afterInteractionId: body.after_id ? String(body.after_id) : undefined, timeoutMs: body.wait_ms !== undefined ? Number(body.wait_ms) : 0 });
+              sendJson(res, 200, result);
+            } catch (err) { if (err instanceof OastError) throw new HttpError(err.status, err.message); throw err; }
+            return;
+          }
+          if (action === 'receipt' && method === 'POST') {
+            const body = await readBody(req).then(asObject).catch(() => ({} as Record<string, unknown>));
+            try {
+              const interactionIds = Array.isArray(body.interaction_ids) ? body.interaction_ids.map(String) : undefined;
+              const made = oast.createReceipt(task.id, ref, { role: 'assessment', sessionId: null, runId: null, agentName: 'operator', interactionIds });
+              audit.add(actor, 'oast.receipt_created', 'task', task.id, { receiptId: made.receipt.id, tokenId: made.receipt.tokenId, artifactId: made.artifactId, interactionCount: made.receipt.interactionCount });
+              sendJson(res, 200, made);
+            } catch (err) { if (err instanceof OastError) throw new HttpError(err.status, err.message); throw err; }
+            return;
+          }
+        }
+        throw new HttpError(404, 'Not found');
       }
       const verificationQueueMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/verification-queue$/);
       if (verificationQueueMatch && method === 'GET') {

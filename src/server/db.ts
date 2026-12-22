@@ -527,6 +527,64 @@ export class Database {
       );
       CREATE INDEX IF NOT EXISTS idx_task_identities_task ON task_identities(task_id, revoked_at);
 
+      CREATE TABLE IF NOT EXISTS oast_tokens (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        token TEXT NOT NULL UNIQUE,
+        vuln_class TEXT NOT NULL DEFAULT 'ssrf',
+        endpoint TEXT NOT NULL DEFAULT '',
+        method TEXT NOT NULL DEFAULT 'GET',
+        parameter TEXT NOT NULL DEFAULT '',
+        location TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        created_by_role TEXT NOT NULL DEFAULT '',
+        created_by_session TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_oast_tokens_task ON oast_tokens(task_id, revoked_at);
+      CREATE TABLE IF NOT EXISTS oast_interactions (
+        id TEXT PRIMARY KEY,
+        token_id TEXT NOT NULL REFERENCES oast_tokens(id) ON DELETE CASCADE,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        token TEXT NOT NULL,
+        method TEXT NOT NULL DEFAULT 'GET',
+        path TEXT NOT NULL DEFAULT '/',
+        query TEXT NOT NULL DEFAULT '',
+        headers_json TEXT NOT NULL DEFAULT '{}',
+        body_preview TEXT NOT NULL DEFAULT '',
+        content_type TEXT NOT NULL DEFAULT '',
+        remote_address TEXT NOT NULL DEFAULT '',
+        user_agent TEXT NOT NULL DEFAULT '',
+        received_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_oast_interactions_token ON oast_interactions(token_id, received_at);
+      CREATE INDEX IF NOT EXISTS idx_oast_interactions_task ON oast_interactions(task_id, received_at);
+      CREATE TABLE IF NOT EXISTS oast_receipts (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        token_id TEXT NOT NULL REFERENCES oast_tokens(id) ON DELETE CASCADE,
+        token TEXT NOT NULL,
+        interaction_ids_json TEXT NOT NULL DEFAULT '[]',
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        digest TEXT NOT NULL DEFAULT '',
+        signature TEXT NOT NULL,
+        artifact_id TEXT,
+        created_by_role TEXT NOT NULL DEFAULT '',
+        created_by_session TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_oast_receipts_task ON oast_receipts(task_id, created_at);
+      CREATE TABLE IF NOT EXISTS analysis_cache (
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        cache_key TEXT NOT NULL,
+        input_hash TEXT NOT NULL DEFAULT '',
+        result_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(task_id, cache_key)
+      );
+
       CREATE TABLE IF NOT EXISTS tool_executions (
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -953,6 +1011,67 @@ export class Database {
       );
       CREATE INDEX IF NOT EXISTS idx_task_identities_task ON task_identities(task_id, revoked_at);
     `);
-    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '7') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
+    // v8 schema migration: first-class OAST collaborator tokens/interactions/receipts plus incremental analysis cache.
+    this.exec(`
+      CREATE TABLE IF NOT EXISTS oast_tokens (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        token TEXT NOT NULL UNIQUE,
+        vuln_class TEXT NOT NULL DEFAULT 'ssrf',
+        endpoint TEXT NOT NULL DEFAULT '',
+        method TEXT NOT NULL DEFAULT 'GET',
+        parameter TEXT NOT NULL DEFAULT '',
+        location TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        created_by_role TEXT NOT NULL DEFAULT '',
+        created_by_session TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_oast_tokens_task ON oast_tokens(task_id, revoked_at);
+      CREATE TABLE IF NOT EXISTS oast_interactions (
+        id TEXT PRIMARY KEY,
+        token_id TEXT NOT NULL REFERENCES oast_tokens(id) ON DELETE CASCADE,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        token TEXT NOT NULL,
+        method TEXT NOT NULL DEFAULT 'GET',
+        path TEXT NOT NULL DEFAULT '/',
+        query TEXT NOT NULL DEFAULT '',
+        headers_json TEXT NOT NULL DEFAULT '{}',
+        body_preview TEXT NOT NULL DEFAULT '',
+        content_type TEXT NOT NULL DEFAULT '',
+        remote_address TEXT NOT NULL DEFAULT '',
+        user_agent TEXT NOT NULL DEFAULT '',
+        received_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_oast_interactions_token ON oast_interactions(token_id, received_at);
+      CREATE INDEX IF NOT EXISTS idx_oast_interactions_task ON oast_interactions(task_id, received_at);
+      CREATE TABLE IF NOT EXISTS oast_receipts (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        token_id TEXT NOT NULL REFERENCES oast_tokens(id) ON DELETE CASCADE,
+        token TEXT NOT NULL,
+        interaction_ids_json TEXT NOT NULL DEFAULT '[]',
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        digest TEXT NOT NULL DEFAULT '',
+        signature TEXT NOT NULL,
+        artifact_id TEXT,
+        created_by_role TEXT NOT NULL DEFAULT '',
+        created_by_session TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_oast_receipts_task ON oast_receipts(task_id, created_at);
+      CREATE TABLE IF NOT EXISTS analysis_cache (
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        cache_key TEXT NOT NULL,
+        input_hash TEXT NOT NULL DEFAULT '',
+        result_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(task_id, cache_key)
+      );
+
+    `);
+    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '8') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
   }
 }

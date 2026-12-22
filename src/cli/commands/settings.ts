@@ -21,6 +21,7 @@ export async function settingsShow(client: ApiClient, opts: CliOptions): Promise
   process.stdout.write(`  plannerUseLlm=${s.plannerUseLlm ?? true}  plannerMaxCycles=${s.plannerMaxCycles ?? 24}  maxParallelSpecialists=${s.maxParallelSpecialists ?? 2}  promptTokenBudget=${s.promptTokenBudget ?? 24000}\n`);
   process.stdout.write(`  maxSpecialistTurns=${s.maxSpecialistTurns ?? 8}  maxSpecialistDepth=${s.maxSpecialistDepth ?? 1}  discoveryMaxRequests=${s.discoveryMaxRequests ?? 80}  discoveryMaxDepth=${s.discoveryMaxDepth ?? 3}\n`);
   process.stdout.write(`  taskMaxTokens=${s.taskMaxTokens ?? 1000000}  taskMaxCostUsd=${s.taskMaxCostUsd ?? 10}\n`);
+  process.stdout.write(`  oastEnabled=${s.oastEnabled ?? true}  oastPublicUrl=${s.oastPublicUrl || '(local base)'}  oastTokenTtlSeconds=${s.oastTokenTtlSeconds ?? 86400}  oastMaxTokensPerTask=${s.oastMaxTokensPerTask ?? 100}\n`);
   process.stdout.write(`  defaultAllowStateChanges=${s.defaultAllowStateChanges}  browserEnabled=${s.browserEnabled}\n`);
   process.stdout.write(`  approvalTimeoutSeconds=${s.approvalTimeoutSeconds}  stopGraceSeconds=${s.stopGraceSeconds}\n`);
   process.stdout.write(`\n${pc.bold('Resource limits (per task)')}\n`);
@@ -56,6 +57,9 @@ export async function settingsSet(client: ApiClient, opts: CliOptions & Record<s
   num('taskMaxCostUsd', 'taskMaxCostUsd');
   num('discoveryMaxRequests', 'discoveryMaxRequests');
   num('discoveryMaxDepth', 'discoveryMaxDepth');
+  num('oastTokenTtlSeconds', 'oastTokenTtl');
+  num('oastMaxTokensPerTask', 'oastMaxTokens');
+  num('oastMaxInteractionsPerToken', 'oastMaxInteractions');
   num('promptTokenBudget', 'promptTokenBudget');
   const limitMap: Array<[keyof AppSettings['limits'], string]> = [
     ['maxRequestsPerTask', 'maxRequestsPerTask'], ['maxRequestsPerHost', 'maxRequestsPerHost'], ['maxConcurrentPerHost', 'maxConcurrentPerHost'],
@@ -74,6 +78,8 @@ export async function settingsSet(client: ApiClient, opts: CliOptions & Record<s
     if (!TASK_PROFILES.includes(opts.defaultProfile as AppSettings['defaultProfile'])) throw new Error(`--default-profile must be one of: ${TASK_PROFILES.join(', ')}`);
     body.defaultProfile = opts.defaultProfile;
   }
+  if (opts.oastPublicUrl !== undefined) body.oastPublicUrl = opts.oastPublicUrl;
+  if (opts.oastEnabled !== undefined) body.oastEnabled = parseOnOff('oastEnabled', opts.oastEnabled);
   for (const [key, opt] of [['autoVerify', 'autoVerify'], ['autoReportOnComplete', 'autoReport'], ['requireApprovalForStateChanges', 'requireApproval'], ['browserEnabled', 'browser'], ['defaultAllowStateChanges', 'defaultAllowStateChanges']] as const) {
     if (opts[opt] !== undefined) body[key] = parseOnOff(opt, opts[opt]!);
   }

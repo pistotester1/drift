@@ -1,5 +1,25 @@
 # DRIFT Changelog
 
+## 0.5.0 — Milestone E: first-class OAST collaborator and blind validation receipts
+
+### OAST collaborator (schema v8)
+- Added additive schema v8 tables `oast_tokens`, `oast_interactions`, `oast_receipts` (plus `analysis_cache` prepared for incremental chain/impact analysis). Tokens are high-entropy per-task capability paths `/oast/callback/<token>` with TTL, revocation, per-task token budget and per-token interaction cap.
+- Added `OastService` (`src/server/services/oast.ts`) and public unauthenticated callback route `/oast/callback/<token>` (strict token regex, 16 KB body cap, bounded/allowlisted redacted header capture, redacted body preview, persisted interactions, task events). The `/oast` prefix is exempted from local Host-header validation only for callback capability paths.
+- Added settings `oastEnabled`, `oastPublicUrl` (validated http/https URL without credentials), `oastTokenTtlSeconds`, `oastMaxTokensPerTask`, `oastMaxInteractionsPerToken`; API/CLI validation/bounds; remote target allocation returns an explicit warning when only the local callback base is configured.
+
+### Tools, CLI, API and dashboard
+- Added `drift_oast` tool (`list/get/allocate/poll/interactions/receipt/revoke`) with role-restricted writes, and `drift_test action=oast_probe` (baseline/attack pair, callback URL/template injection with `{{CALLBACK_URL}}`, `{{TOKEN}}`, `{{TOKEN_PATH}}`, bounded callback wait, candidate only on real persisted interaction; honest inconclusive/pollable token when none observed).
+- Added REST routes under `/api/tasks/:id/oast` (summary/tokens/allocate/interactions/poll/receipt/revoke), task-detail `oast` summary, CLI `drift oast list|allocate|interactions|poll|receipt|revoke`, catalog/extension registration, and dashboard coverage-tab OAST panel plus Settings fields.
+
+### Proof-grade receipt contracts
+- HMAC-SHA256 signed receipt artifacts (`drift.oast.receipt/v1`) bind exact token metadata and persisted interaction rows; verification recomputes digest/HMAC and cross-checks ledger row, artifact ID/content hash, token, and every interaction field. Generic/unsigned interaction JSON artifacts are no longer accepted for SSRF/XXE/impact proof.
+- `validateVerificationEvidenceDeterministically`, `validateRetestEvidenceDeterministically`, `validateImpactEvidenceDeterministically`, quality gate, `ImpactEngine`, and gateway evidence checks now verify OAST receipt artifacts against the ledger (`oast_receipt_authenticity` / `impact_oast_receipt_authenticity`) and reject forged receipts at submission time. `analyzeVulnerabilityEvidence` accepts verified OAST receipts only with fresh attack traffic containing the unique token plus paired baseline/control traffic lacking it and callback timing bound to token allocation/request window; verified OAST fallback covers blind SSRF, XXE, command injection, SSTI, XSS and SQLi evidence.
+- Existing benign fixture suite remains 84 fixtures with zero confirmations; positive/negative OAST and impact fixtures updated with explicit ledger-verified vs fabricated checks.
+
+### Verification
+- New `tests/oast-blind-0_5_0.test.ts` (2 tests): schema v8/idempotence, settings validation/bounds, public callback URL config, SSRF + XXE blind probes with real callbacks, async poll/header-body sanitization, signed receipt mint/verify, forged/tampered receipts rejected at save/verification, verifier fresh-evidence deterministic validation (recipient, controls, missing traffic), CLI parity, restart persistence and interaction replay after restart, token/interaction limits/disabled mode/remote warning/secret-free disk scan.
+- Product version `0.5.0`; schema **8**; historical artifacts untouched.
+
 ## 0.4.1 — Milestone D: encrypted identities, task/specialist budgets and verification prioritization
 
 ### Encrypted identities (schema v7)

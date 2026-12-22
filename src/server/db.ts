@@ -1076,6 +1076,87 @@ export class Database {
     // 0.6.1 additive ownership hardening: persist the exact execution run that produced each promotion retest.
     // Legacy rows remain readable with run_id = NULL and can never satisfy strict retest provenance.
     this.ensureColumn('promotion_retests', 'run_id', 'TEXT');
-    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '8') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
+    // v9 consolidated additive migration (0.7.0 + 0.8.0): OAST DNS collaborator ledger, task reachability metadata, and human-confirmed FP pattern mining tables.
+    this.exec(`
+      CREATE TABLE IF NOT EXISTS oast_dns_tokens (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        token TEXT NOT NULL UNIQUE,
+        fqdn TEXT NOT NULL UNIQUE,
+        zone TEXT NOT NULL,
+        resolve_ip TEXT NOT NULL,
+        vuln_class TEXT NOT NULL DEFAULT 'ssrf',
+        endpoint TEXT NOT NULL DEFAULT '',
+        method TEXT NOT NULL DEFAULT 'GET',
+        parameter TEXT NOT NULL DEFAULT '',
+        location TEXT NOT NULL DEFAULT '',
+        notes TEXT NOT NULL DEFAULT '',
+        created_by_role TEXT NOT NULL DEFAULT '',
+        created_by_session TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_oast_dns_tokens_task ON oast_dns_tokens(task_id, revoked_at);
+      CREATE TABLE IF NOT EXISTS oast_dns_queries (
+        id TEXT PRIMARY KEY,
+        dns_token_id TEXT NOT NULL REFERENCES oast_dns_tokens(id) ON DELETE CASCADE,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        token TEXT NOT NULL,
+        qname TEXT NOT NULL,
+        qtype TEXT NOT NULL DEFAULT 'A',
+        source_ip TEXT NOT NULL DEFAULT '',
+        resolved_ip TEXT NOT NULL DEFAULT '',
+        rcode INTEGER NOT NULL DEFAULT 0,
+        received_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_oast_dns_queries_token ON oast_dns_queries(dns_token_id, received_at);
+      CREATE INDEX IF NOT EXISTS idx_oast_dns_queries_task ON oast_dns_queries(task_id, received_at);
+      CREATE TABLE IF NOT EXISTS oast_dns_receipts (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        dns_token_id TEXT NOT NULL REFERENCES oast_dns_tokens(id) ON DELETE CASCADE,
+        token TEXT NOT NULL,
+        query_ids_json TEXT NOT NULL DEFAULT '[]',
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        digest TEXT NOT NULL DEFAULT '',
+        signature TEXT NOT NULL,
+        artifact_id TEXT,
+        created_by_role TEXT NOT NULL DEFAULT '',
+        created_by_session TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_oast_dns_receipts_task ON oast_dns_receipts(task_id, created_at);
+      CREATE TABLE IF NOT EXISTS task_reachability (
+        task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+        method TEXT NOT NULL DEFAULT 'manual',
+        status TEXT NOT NULL DEFAULT 'degraded',
+        public_url TEXT,
+        public_url_configured INTEGER NOT NULL DEFAULT 0,
+        failure_reason TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS fp_discovered_patterns (
+        id TEXT PRIMARY KEY,
+        fingerprint TEXT NOT NULL UNIQUE,
+        representative_text TEXT NOT NULL,
+        member_ids_json TEXT NOT NULL DEFAULT '[]',
+        member_count INTEGER NOT NULL DEFAULT 0,
+        distinct_tasks INTEGER NOT NULL DEFAULT 0,
+        category TEXT NOT NULL DEFAULT 'discovered',
+        status TEXT NOT NULL DEFAULT 'pending',
+        first_seen TEXT NOT NULL,
+        last_seen TEXT NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        reviewed_at TEXT,
+        reviewed_by TEXT NOT NULL DEFAULT '',
+        review_note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_fp_discovered_status ON fp_discovered_patterns(status, updated_at);
+    `);
+    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '9') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
   }
 }

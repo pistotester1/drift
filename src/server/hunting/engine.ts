@@ -1149,27 +1149,57 @@ async function ssrfProbe(url: string, args: Record<string, unknown>, ctx: HttpTo
 
 async function oastProbe(url: string, args: Record<string, unknown>, ctx: HttpToolContext): Promise<TestActionOutput> {
   if (!ctx.oast) throw new Error('OAST collaborator is unavailable in this execution context');
+  const channelRaw = String(args.channel ?? 'http').trim().toLowerCase();
+  if (!['http', 'dns', 'both'].includes(channelRaw)) throw new Error('oast_probe channel must be one of: http, dns, both');
+  const channel = channelRaw as 'http' | 'dns' | 'both';
+  const needHttp = channel !== 'dns';
+  const needDns = channel !== 'http';
   const param = String(args.parameter ?? '').trim();
   const location = String(args.location ?? 'query');
   const method = String(args.method ?? 'GET').toUpperCase();
   const vulnClass = String(args.vuln_class ?? args.vulnClass ?? 'ssrf').trim().toLowerCase() || 'ssrf';
   const usesTemplates = typeof args.payload_template === 'string' || typeof args.attack_body_template === 'string' || typeof args.attack_url_template === 'string';
   if (!param && !usesTemplates) throw new Error('parameter is required for oast_probe unless payload/attack templates are supplied');
-  const allocated = ctx.oast.allocate(ctx.taskId, {
+  const dnsPrimitiveRaw = String(args.dns_primitive ?? 'nslookup').trim().toLowerCase();
+  if (needDns && !['nslookup', 'dig'].includes(dnsPrimitiveRaw)) throw new Error('dns_primitive must be nslookup or dig');
+  const dnsPrimitive = dnsPrimitiveRaw as 'nslookup' | 'dig';
+  let allocated: Awaited<ReturnType<NonNullable<HttpToolContext['oast']>['allocateDns']>> | undefined;
+  const httpAllocated = needHttp ? ctx.oast.allocate(ctx.taskId, {
     vulnClass, endpoint: pathOf(url), method, parameter: param, location, notes: String(args.notes ?? '').slice(0, 500),
     createdByRole: ctx.role, createdBySession: ctx.sessionId ?? '',
-  });
-  const token = allocated.token;
-  const callbackUrl = token.callbackUrl;
-  const replace = (s: string) => s
-    .split('{{CALLBACK_URL}}').join(callbackUrl)
-    .split('{{TOKEN}}').join(token.token)
-    .split('{{TOKEN_PATH}}').join(`/oast/callback/${token.token}`);
+  }) : undefined;
+  if (needDns) {
+    allocated = await ctx.oast.allocateDns(ctx.taskId, {
+      vulnClass, endpoint: pathOf(url), method, parameter: param, location, notes: String(args.notes ?? '').slice(0, 500),
+      createdByRole: ctx.role, createdBySession: ctx.sessionId ?? '',
+    });
+  }
+  const httpToken = httpAllocated?.token;
+  const dnsToken = allocated?.token;
+  const callbackUrl = httpToken?.callbackUrl ?? '';
+  const dnsFqdn = dnsToken?.fqdn ?? '';
+  const lookupCommand = dnsFqdn ? (dnsPrimitive === 'dig' ? `dig +short ${dnsFqdn}` : `nslookup ${dnsFqdn}`) : '';
+  const replace = (s: string) => {
+    let out = s;
+    if (out.includes('{{DNS_FQDN}}') || out.includes('{{DNS_TOKEN}}') || out.includes('{{DNS_LOOKUP}}')) {
+      if (!dnsToken || !dnsFqdn) throw new Error('DNS template placeholder requires channel=dns or channel=both');
+    }
+    if (httpToken) {
+      out = out.split('{{CALLBACK_URL}}').join(callbackUrl).split('{{TOKEN}}').join(httpToken.token).split('{{TOKEN_PATH}}').join(`/oast/callback/${httpToken.token}`);
+    } else if (dnsToken && dnsFqdn) {
+      out = out.split('{{CALLBACK_URL}}').join(`http://${dnsFqdn}/`).split('{{TOKEN}}').join(dnsToken.token).split('{{TOKEN_PATH}}').join(dnsToken.token);
+    }
+    if (dnsToken && dnsFqdn) {
+      out = out.split('{{DNS_FQDN}}').join(dnsFqdn).split('{{DNS_TOKEN}}').join(dnsToken.token).split('{{DNS_LOOKUP}}').join(lookupCommand);
+    }
+    return out;
+  };
   const base: HttpToolParams = { method, url, body: args.body as string | undefined, headers: args.headers as Record<string, string> | undefined, session: args.session as string | undefined, follow_redirects: false };
   const baselineReq: HttpToolParams = typeof args.baseline_body === 'string'
     ? { ...base, body: String(args.baseline_body) }
     : param ? mutateRequest(base, param, location, String(args.baseline_value ?? 'driftBaselineControl')) : base;
-  const attackValue = typeof args.payload_template === 'string' ? replace(args.payload_template) : callbackUrl;
+  const defaultAttackValue = needHttp ? callbackUrl : dnsFqdn;
+  const attackValue = typeof args.payload_template === 'string' ? replace(args.payload_template) : defaultAttackValue;
   const attackReq: HttpToolParams = typeof args.attack_body_template === 'string'
     ? { ...base, body: replace(args.attack_body_template), headers: { ...(base.headers ?? {}), ...(base.headers && Object.keys(base.headers).some((k) => k.toLowerCase() === 'content-type') ? {} : { 'content-type': String(args.attack_content_type ?? 'application/xml') }) } }
     : typeof args.attack_url_template === 'string'
@@ -1180,32 +1210,58 @@ async function oastProbe(url: string, args: Record<string, unknown>, ctx: HttpTo
   const baselineSummary = responseSummary(baselineRes);
   const attackSummary = responseSummary(attackRes);
   const waitMs = Math.max(0, Math.min(8000, Number(args.wait_ms ?? args.waitMs ?? 1200) || 0));
-  const polled = await ctx.oast.waitForInteractions(ctx.taskId, token.id, { timeoutMs: waitMs, pollMs: 80 });
-  const interactions = polled.interactions;
-  const hit = interactions.length > 0;
+  const [httpPolled, dnsPolled] = await Promise.all([
+    needHttp && httpToken && ctx.oast ? ctx.oast.waitForInteractions(ctx.taskId, httpToken.id, { timeoutMs: waitMs, pollMs: 80 }) : Promise.resolve(undefined),
+    needDns && dnsToken && ctx.oast ? ctx.oast.waitForDnsQueries(ctx.taskId, dnsToken.id, { timeoutMs: waitMs, pollMs: 80 }) : Promise.resolve(undefined),
+  ]);
+  const interactions = httpPolled?.interactions ?? [];
+  const dnsQueries = dnsPolled?.queries ?? [];
+  const httpHit = interactions.length > 0;
+  const dnsHit = dnsQueries.length > 0;
+  const hit = httpHit || dnsHit;
+  const hitChannels = [httpHit ? 'http' : null, dnsHit ? 'dns' : null].filter(Boolean) as string[];
   const endpoint = pathOf(url);
-  const obs: TestObservation = hit ? {
-    status: 'candidate', vulnClass, endpoint, method, parameter: param, confidence: 'high',
-    summary: `OAST callback confirmed: unique token ${token.token.slice(0, 14)}… was injected into ${method} ${endpoint}${param ? ` (${param}@${location})` : ''} and the DRIFT collaborator received ${interactions.length} inbound interaction(s) (${interactions[0]!.method} ${interactions[0]!.path.slice(0, 80)}) after the attack request; baseline control did not trigger it.`,
-    details: { callbackUrl, oastTokenId: token.id, oastToken: token.token, interactions: interactions.map((x) => ({ id: x.id, method: x.method, path: x.path, query: x.query, remoteAddress: x.remoteAddress, userAgent: x.userAgent, contentType: x.contentType, receivedAt: x.receivedAt })), attackStatus: attackSummary.status, attackBytes: attackSummary.bytes, baselineStatus: baselineSummary.status, tokenExpiresAt: token.expiresAt },
-    evidenceTrafficIds: [...rawEvidence(baselineRes), ...rawEvidence(attackRes)],
-    negativeControl: { callbackHitWithoutInjection: false, callbackUrl, baselineStatus: baselineSummary.status, baselineTrafficId: baselineSummary.trafficId, interactions: 0 },
-  } : {
-    status: 'inconclusive', vulnClass, endpoint, method, parameter: param, confidence: 'low',
-    summary: `OAST callback not observed within ${waitMs}ms after injecting unique token ${token.token.slice(0, 14)}… into ${method} ${endpoint}${param ? ` (${param}@${location})` : ''} (attack HTTP ${attackSummary.status}, baseline HTTP ${baselineSummary.status}). Blind/asynchronous callbacks may still arrive; poll the token before concluding.`,
-    details: { callbackUrl, oastTokenId: token.id, oastToken: token.token, interactions: [], attackStatus: attackSummary.status, attackBytes: attackSummary.bytes, baselineStatus: baselineSummary.status, tokenExpiresAt: token.expiresAt },
-    evidenceTrafficIds: [...rawEvidence(baselineRes), ...rawEvidence(attackRes)],
-    negativeControl: { callbackHits: 0, callbackUrl, baselineStatus: baselineSummary.status, baselineTrafficId: baselineSummary.trafficId },
+  const warnings = [...new Set([httpAllocated?.warning, allocated?.warning].filter(Boolean) as string[])];
+  const baseDetails: Record<string, unknown> = {
+    channel, callbackUrl: callbackUrl || null, oastTokenId: httpToken?.id ?? null, oastToken: httpToken?.token ?? null,
+    fqdn: dnsFqdn || null, dnsTokenId: dnsToken?.id ?? null, dnsToken: dnsToken?.token ?? null, dnsResponder: allocated?.responder ?? null,
+    interactions: interactions.map((x) => ({ id: x.id, method: x.method, path: x.path, query: x.query, remoteAddress: x.remoteAddress, userAgent: x.userAgent, contentType: x.contentType, receivedAt: x.receivedAt })),
+    dnsQueries: dnsQueries.map((q) => ({ id: q.id, qname: q.qname, qtype: q.qtype, sourceIp: q.sourceIp, resolvedIp: q.resolvedIp, rcode: q.rcode, receivedAt: q.receivedAt })),
+    attackStatus: attackSummary.status, attackBytes: attackSummary.bytes, baselineStatus: baselineSummary.status,
+    tokenExpiresAt: httpToken?.expiresAt ?? null, dnsTokenExpiresAt: dnsToken?.expiresAt ?? null,
+    hitChannels, warnings,
   };
+  let summary: string;
+  if (hit) {
+    if (httpHit && dnsHit) summary = `OAST callback confirmed on HTTP and DNS channels: HTTP token ${httpToken!.token.slice(0, 14)}… received ${interactions.length} inbound interaction(s) (${interactions[0]!.method} ${interactions[0]!.path.slice(0, 80)}) and DNS token ${dnsToken!.token.slice(0, 14)}… resolved ${dnsQueries.length} query(ies) (${dnsQueries[0]!.qtype} ${dnsQueries[0]!.qname}) after the attack request; baseline control did not trigger them.`;
+    else if (dnsHit) summary = `OAST DNS callback confirmed: unique DNS token ${dnsToken!.token.slice(0, 14)}… was injected into ${method} ${endpoint}${param ? ` (${param}@${location})` : ''} and the DRIFT DNS collaborator received ${dnsQueries.length} inbound query(ies) (${dnsQueries[0]!.qtype} ${dnsQueries[0]!.qname}) after the attack request; baseline control did not trigger it. This proves DNS resolution/DNS-channel interaction, NOT an HTTP fetch.`;
+    else summary = `OAST callback confirmed: unique HTTP token ${httpToken!.token.slice(0, 14)}… was injected into ${method} ${endpoint}${param ? ` (${param}@${location})` : ''} and the DRIFT collaborator received ${interactions.length} inbound interaction(s) (${interactions[0]!.method} ${interactions[0]!.path.slice(0, 80)}) after the attack request; baseline control did not trigger it.`;
+  } else {
+    summary = `OAST callback not observed within ${waitMs}ms on channel=${channel} after injecting ${channel === 'dns' ? `unique DNS token ${dnsToken!.token.slice(0, 14)}… (${dnsFqdn})` : channel === 'both' ? `unique HTTP token ${httpToken!.token.slice(0, 14)}… and DNS token ${dnsToken!.token.slice(0, 14)}…` : `unique token ${httpToken!.token.slice(0, 14)}…`} into ${method} ${endpoint}${param ? ` (${param}@${location})` : ''} (attack HTTP ${attackSummary.status}, baseline HTTP ${baselineSummary.status}). Blind/asynchronous callbacks may still arrive; poll the token(s) before concluding.`;
+  }
+  const details = { ...baseDetails };
+  const obs: TestObservation = hit ? {
+    status: 'candidate', vulnClass, endpoint, method, parameter: param, confidence: 'high', summary, details,
+    evidenceTrafficIds: [...rawEvidence(baselineRes), ...rawEvidence(attackRes)],
+    negativeControl: { callbackHitWithoutInjection: false, channel, callbackUrl: callbackUrl || null, fqdn: dnsFqdn || null, baselineStatus: baselineSummary.status, baselineTrafficId: baselineSummary.trafficId, interactions: 0, dnsQueries: 0 },
+  } : {
+    status: 'inconclusive', vulnClass, endpoint, method, parameter: param, confidence: 'low', summary, details,
+    evidenceTrafficIds: [...rawEvidence(baselineRes), ...rawEvidence(attackRes)],
+    negativeControl: { callbackHits: 0, channel, callbackUrl: callbackUrl || null, fqdn: dnsFqdn || null, baselineStatus: baselineSummary.status, baselineTrafficId: baselineSummary.trafficId },
+  };
+  const notes = [`channel=${channel}`, httpToken ? `oast_token_id=${httpToken.id}` : '', dnsToken ? `dns_token_id=${dnsToken.id}; fqdn=${dnsToken.fqdn}` : '', callbackUrl ? `callback_url=${callbackUrl}` : '', `wait_ms=${waitMs}`].filter(Boolean).join('; ');
+  const nextHint = hit
+    ? [httpHit ? `drift_oast action=receipt token=${httpToken!.token}` : '', dnsHit ? `drift_oast action=receipt_dns token=${dnsToken!.token}` : ''].filter(Boolean).join(' and ') + '; attach receipt artifact(s) plus fresh traffic IDs as evidence (HTTP and DNS proof contracts stay separate).'
+    : [httpToken ? `Poll HTTP token ${httpToken.id} with drift_oast action=poll wait_ms=3000` : '', dnsToken ? `poll DNS token ${dnsToken.id} with drift_oast action=poll_dns wait_ms=3000` : ''].filter(Boolean).join('; ') + '; if an interaction/query arrives, create the matching signed receipt artifact (HTTP receipt vs DNS receipt).';
   return {
     ok: true,
     action: 'oast_probe',
     observations: [obs],
-    coverage: [{ endpoint, method, vulnClass, identity: ctx.agentName ?? ctx.role, parameter: param, location, authState: 'anonymous', role: '', methodology: 'oast_probe', source: 'hunting:oast_probe', status: hit ? 'candidate' : 'tested', result: hit ? 'oast-callback-observed' : 'oast-callback-pending', notes: `oast_token_id=${token.id}; callback_url=${callbackUrl}; wait_ms=${waitMs}`, evidenceTrafficIds: hit ? [...rawEvidence(attackRes)] : [...rawEvidence(baselineRes), ...rawEvidence(attackRes)] }],
-    data: { callbackUrl, token, warning: allocated.warning ?? null, interactions, baselineSummary, attackSummary, oastTokenId: token.id, hint: hit ? 'Create a signed receipt artifact with drift_oast action=receipt and attach it plus the fresh attack/baseline traffic evidence.' : `Poll token ${token.id} with drift_oast action=poll wait_ms=3000; if an interaction arrives, create a receipt artifact.` },
+    coverage: [{ endpoint, method, vulnClass, identity: ctx.agentName ?? ctx.role, parameter: param, location, authState: 'anonymous', role: '', methodology: channel === 'http' ? 'oast_probe' : channel === 'dns' ? 'oast_probe_dns' : 'oast_probe_both', source: 'hunting:oast_probe', status: hit ? 'candidate' : 'tested', result: hit ? (dnsHit && !httpHit ? 'oast-dns-query-observed' : httpHit && !dnsHit ? 'oast-http-callback-observed' : 'oast-http-and-dns-observed') : 'oast-callback-pending', notes, evidenceTrafficIds: hit ? [...rawEvidence(attackRes)] : [...rawEvidence(baselineRes), ...rawEvidence(attackRes)] }],
+    data: { channel, callbackUrl: callbackUrl || null, token: httpToken ?? null, fqdn: dnsFqdn || null, dnsToken: dnsToken ?? null, responder: allocated?.responder ?? null, warning: warnings.length ? warnings.join('; ') : null, interactions, dnsQueries, baselineSummary, attackSummary, oastTokenId: httpToken?.id ?? null, dnsTokenId: dnsToken?.id ?? null, hitChannels, hint: nextHint },
     text: hit
-      ? `OAST callback observed (${interactions.length} interaction(s)) for token ${token.id} after injecting ${callbackUrl}. Baseline HTTP ${baselineSummary.status}, attack HTTP ${attackSummary.status}. Next: drift_oast action=receipt token=${token.token}; attach receipt artifact + fresh traffic IDs as evidence.`
-      : `OAST probe sent (token ${token.id}, attack HTTP ${attackSummary.status}, baseline HTTP ${baselineSummary.status}); no callback observed within ${waitMs}ms. Token remains active until ${token.expiresAt}; poll with drift_oast action=poll token=${token.id} wait_ms=3000.`,
+      ? `OAST callback observed on channel(s) ${hitChannels.join('+')} (HTTP interactions=${interactions.length}, DNS queries=${dnsQueries.length}) after injecting callback target(s). Baseline HTTP ${baselineSummary.status}, attack HTTP ${attackSummary.status}. Next: ${nextHint}`
+      : `OAST probe sent (channel=${channel}, attack HTTP ${attackSummary.status}, baseline HTTP ${baselineSummary.status}); no callback/query observed within ${waitMs}ms. Token(s) remain active (${[httpToken ? `HTTP ${httpToken.id} until ${httpToken.expiresAt}` : '', dnsToken ? `DNS ${dnsToken.id} until ${dnsToken.expiresAt}` : ''].filter(Boolean).join(', ')}). ${nextHint}`,
   };
 }
 

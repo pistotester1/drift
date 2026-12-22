@@ -54,7 +54,7 @@ async function createOastLab(): Promise<{ url: string; close(): Promise<void> }>
   return { url: `http://127.0.0.1:${port}`, close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections?.(); }) };
 }
 
-test('0.5.0 OAST collaborator: schema v8, token allocation/callback persistence, blind probes (SSRF/XXE), signed receipts, forgery/staleness rejection, CLI + restart persistence', { timeout: 90000 }, async () => {
+test('0.5.0 OAST collaborator: schema v9 (current), token allocation/callback persistence, blind probes (SSRF/XXE), signed receipts, forgery/staleness rejection, CLI + restart persistence', { timeout: 90000 }, async () => {
   const dataDir = makeTempDir('drift-oast-050-');
   const lab = await createOastLab();
   let t = await startTestServer({ dataDir });
@@ -70,10 +70,10 @@ test('0.5.0 OAST collaborator: schema v8, token allocation/callback persistence,
   let receiptTokenId = '';
   let callbackUrlForRestart = '';
   try {
-    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '8');
+    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '9');
     for (const table of ['oast_tokens', 'oast_interactions', 'oast_receipts', 'analysis_cache']) assert.ok(t.platform.db.columnNames(table).length > 0, `${table} should exist`);
     t.platform.db.migrate(); // idempotent
-    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '8');
+    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '9');
 
     // Settings validation/bounds and public callback base configuration.
     const invalidUrl = await t.request('PUT', '/api/settings', { oastPublicUrl: 'ftp://oast.example.test' });

@@ -21,7 +21,8 @@ export async function settingsShow(client: ApiClient, opts: CliOptions): Promise
   process.stdout.write(`  plannerUseLlm=${s.plannerUseLlm ?? true}  plannerMaxCycles=${s.plannerMaxCycles ?? 24}  maxParallelSpecialists=${s.maxParallelSpecialists ?? 2}  promptTokenBudget=${s.promptTokenBudget ?? 24000}\n`);
   process.stdout.write(`  maxSpecialistTurns=${s.maxSpecialistTurns ?? 8}  maxSpecialistDepth=${s.maxSpecialistDepth ?? 1}  discoveryMaxRequests=${s.discoveryMaxRequests ?? 80}  discoveryMaxDepth=${s.discoveryMaxDepth ?? 3}\n`);
   process.stdout.write(`  taskMaxTokens=${s.taskMaxTokens ?? 1000000}  taskMaxCostUsd=${s.taskMaxCostUsd ?? 10}\n`);
-  process.stdout.write(`  oastEnabled=${s.oastEnabled ?? true}  oastPublicUrl=${s.oastPublicUrl || '(local base)'}  oastTokenTtlSeconds=${s.oastTokenTtlSeconds ?? 86400}  oastMaxTokensPerTask=${s.oastMaxTokensPerTask ?? 100}\n`);
+  process.stdout.write(`  oastEnabled=${s.oastEnabled ?? true}  oastPublicUrl=${s.oastPublicUrl || '(local base)'}  oastTokenTtlSeconds=${s.oastTokenTtlSeconds ?? 86400}  oastMaxTokensPerTask=${s.oastMaxTokensPerTask ?? 100}  oastAutoTunnel=${s.oastAutoTunnel ?? true}\n`);
+  process.stdout.write(`  oastDnsEnabled=${s.oastDnsEnabled ?? true}  oastDnsZone=${s.oastDnsZone ?? 'oast.drift.local'}  oastDnsHost=${s.oastDnsHost ?? '127.0.0.1'}  oastDnsPort=${s.oastDnsPort ?? 53}  oastDnsResolveIp=${s.oastDnsResolveIp ?? '127.0.0.1'}\n`);
   process.stdout.write(`  defaultAllowStateChanges=${s.defaultAllowStateChanges}  browserEnabled=${s.browserEnabled}\n`);
   process.stdout.write(`  approvalTimeoutSeconds=${s.approvalTimeoutSeconds}  stopGraceSeconds=${s.stopGraceSeconds}\n`);
   process.stdout.write(`\n${pc.bold('Resource limits (per task)')}\n`);
@@ -60,6 +61,7 @@ export async function settingsSet(client: ApiClient, opts: CliOptions & Record<s
   num('oastTokenTtlSeconds', 'oastTokenTtl');
   num('oastMaxTokensPerTask', 'oastMaxTokens');
   num('oastMaxInteractionsPerToken', 'oastMaxInteractions');
+  num('oastDnsPort', 'oastDnsPort');
   num('promptTokenBudget', 'promptTokenBudget');
   const limitMap: Array<[keyof AppSettings['limits'], string]> = [
     ['maxRequestsPerTask', 'maxRequestsPerTask'], ['maxRequestsPerHost', 'maxRequestsPerHost'], ['maxConcurrentPerHost', 'maxConcurrentPerHost'],
@@ -80,6 +82,11 @@ export async function settingsSet(client: ApiClient, opts: CliOptions & Record<s
   }
   if (opts.oastPublicUrl !== undefined) body.oastPublicUrl = opts.oastPublicUrl;
   if (opts.oastEnabled !== undefined) body.oastEnabled = parseOnOff('oastEnabled', opts.oastEnabled);
+  if (opts.oastDnsEnabled !== undefined) body.oastDnsEnabled = parseOnOff('oastDnsEnabled', opts.oastDnsEnabled);
+  if (opts.oastAutoTunnel !== undefined) body.oastAutoTunnel = parseOnOff('oastAutoTunnel', opts.oastAutoTunnel);
+  if (opts.oastDnsZone !== undefined) body.oastDnsZone = opts.oastDnsZone;
+  if (opts.oastDnsHost !== undefined) body.oastDnsHost = opts.oastDnsHost;
+  if (opts.oastDnsResolveIp !== undefined) body.oastDnsResolveIp = opts.oastDnsResolveIp;
   for (const [key, opt] of [['autoVerify', 'autoVerify'], ['autoReportOnComplete', 'autoReport'], ['requireApprovalForStateChanges', 'requireApproval'], ['browserEnabled', 'browser'], ['defaultAllowStateChanges', 'defaultAllowStateChanges']] as const) {
     if (opts[opt] !== undefined) body[key] = parseOnOff(opt, opts[opt]!);
   }

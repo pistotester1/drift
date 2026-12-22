@@ -110,7 +110,7 @@ test('v5 DB migration: v4 and v3 fixture databases upgrade idempotently to schem
   t = await startTestServer({ dataDir: dataDir4 });
   try {
     const version = t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`);
-    assert.equal(version?.value, '8');
+    assert.equal(version?.value, '9');
     assert.equal(t.platform.projects.get(ids.proj)?.name, 'Migration v4 project');
     assert.equal(t.platform.tasks.get(ids.task)?.title, 'Migration v4 task');
     const migratedFinding = t.platform.findings.get(ids.finding)!;
@@ -159,7 +159,7 @@ test('v5 DB migration: v4 and v3 fixture databases upgrade idempotently to schem
   t = await startTestServer({ dataDir: dataDir3 });
   try {
     const version = t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`);
-    assert.equal(version?.value, '8');
+    assert.equal(version?.value, '9');
     assert.equal(t.platform.projects.get(proj3.id)?.name, 'Migration v3 project');
     const ft = t.platform.findings.get(f3.id)!;
     assert.equal(ft.title, 'Preserved v3 finding');

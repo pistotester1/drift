@@ -334,9 +334,9 @@ export default function driftExtension(pi) {
     makeTool(
       'drift_oast',
       'OAST collaborator & interaction receipts',
-      'First-class in-process OAST collaborator for blind validation. action=list/get; action=allocate (assessment/specialist/verifier/retest/chain_analyst/impact_escalation): vuln_class, endpoint, method, parameter, location, notes -> unique callback_url/token; inject it into the vulnerable input. action=poll (token, wait_ms<=10000, after_id?) returns interactions; action=receipt (token) mints a signed receipt artifact tied to your session (attach artifact_id + fresh attack baseline traffic IDs as evidence); action=revoke. Interactions are persisted server-side; receipts are HMAC-signed and validated against the collaborator ledger, so fabricated JSON note artifacts never confirm.',
+      'First-class in-process OAST collaborator for blind validation with separate HTTP and DNS channels. HTTP: action=list/get/allocate (assessment/specialist/verifier/retest/chain_analyst/impact_escalation): vuln_class, endpoint, method, parameter, location, notes -> unique callback_url/token; action=poll (token, wait_ms<=10000, after_id?) returns interactions; action=receipt (token) mints a signed HTTP receipt artifact tied to your session; action=revoke. DNS: action=allocate_dns -> unique token/fqdn/expiry/responder metadata (authoritative UDP collaborator returns configured fixed IP); action=list_dns/get_dns/dns_interactions/poll_dns (token, wait_ms<=10000, after_id?); action=receipt_dns (token, query_ids?) mints a signed DNS receipt artifact; action=revoke_dns. DNS proof is separate from HTTP proof: a DNS receipt proves DNS resolution/queries, never an HTTP fetch. Attach receipt artifact_id + fresh attack/baseline traffic IDs as evidence. Receipts are HMAC-signed and validated against the channel-specific ledger, so fabricated JSON note artifacts never confirm.',
       Type.Object({
-        action: Type.Optional(Type.String({ description: 'list | get | allocate | poll | interactions | receipt | revoke' })),
+        action: Type.Optional(Type.String({ description: 'list | get | allocate | poll | interactions | receipt | revoke | list_dns | get_dns | allocate_dns | dns_interactions | poll_dns | receipt_dns | revoke_dns' })),
         token: Type.Optional(Type.String()),
         token_id: Type.Optional(Type.String()),
         id: Type.Optional(Type.String()),
@@ -423,7 +423,7 @@ export default function driftExtension(pi) {
     makeTool(
       'drift_test',
       'Controlled vulnerability testing',
-      'Run deterministic controlled security tests with baseline/negative controls and evidence capture. Actions: diff (baseline vs attack request), xss_scan (parameter reflected-XSS canaries/context), sqli_scan (error/boolean differential), nosqli_scan, ssti_scan (arithmetic evaluation), command_injection (harmless marker), path_traversal (sensitive file signature), open_redirect, cors (credentialed reflection), host_header, cache_probe, hpp, prototype_pollution, ssrf_probe (loopback callback listener or callback_url), oast_probe (first-class OAST token + baseline/attack + callback wait), authz_matrix (identities x endpoints response/content comparison — BOLA/BFLA), workflow (multi-step stateful business-logic sequence with variable extraction/expectations), race (concurrent burst anomaly). State-changing actions/methods require operator approval. Results are structured observations/leads with traffic IDs; save findings separately with drift_save_finding using those evidence IDs.',
+      'Run deterministic controlled security tests with baseline/negative controls and evidence capture. Actions: diff (baseline vs attack request), xss_scan (parameter reflected-XSS canaries/context), sqli_scan (error/boolean differential), nosqli_scan, ssti_scan (arithmetic evaluation), command_injection (harmless marker), path_traversal (sensitive file signature), open_redirect, cors (credentialed reflection), host_header, cache_probe, hpp, prototype_pollution, ssrf_probe (loopback callback listener or callback_url), oast_probe (first-class OAST HTTP/DNS token + baseline/attack + callback wait; channel=http|dns|both; placeholders {{CALLBACK_URL}}/{{TOKEN}}/{{TOKEN_PATH}} and {{DNS_FQDN}}/{{DNS_TOKEN}}/{{DNS_LOOKUP}}), authz_matrix (identities x endpoints response/content comparison — BOLA/BFLA), workflow (multi-step stateful business-logic sequence with variable extraction/expectations), race (concurrent burst anomaly). State-changing actions/methods require operator approval. Results are structured observations/leads with traffic IDs; save findings separately with drift_save_finding using those evidence IDs.',
       Type.Object({
         action: Type.String({ description: 'diff | xss_scan | sqli_scan | nosqli_scan | ssti_scan | command_injection | path_traversal | open_redirect | cors | host_header | cache_probe | hpp | prototype_pollution | ssrf_probe | authz_matrix | idor_scan | session_compare | tenant_compare | mass_assignment | workflow | race' }),
         url: Type.Optional(Type.String()),
@@ -448,10 +448,12 @@ export default function driftExtension(pi) {
         repeats: Type.Optional(Type.Number()),
         origins: Type.Optional(Type.Array(Type.String())),
         callback_url: Type.Optional(Type.String()),
-        payload_template: Type.Optional(Type.String({ description: 'oast_probe: replacement value with {{CALLBACK_URL}}/{{TOKEN}}/{{TOKEN_PATH}} placeholders' })),
-        attack_body_template: Type.Optional(Type.String({ description: 'oast_probe: full replacement body with callback placeholders (e.g. XXE XML)' })),
-        attack_url_template: Type.Optional(Type.String({ description: 'oast_probe: full replacement URL with callback placeholders' })),
-        wait_ms: Type.Optional(Type.Number({ description: 'oast_probe: how long to wait for callback (0-8000ms)' })),
+        payload_template: Type.Optional(Type.String({ description: 'oast_probe: replacement value with {{CALLBACK_URL}}/{{TOKEN}}/{{TOKEN_PATH}} and {{DNS_FQDN}}/{{DNS_TOKEN}}/{{DNS_LOOKUP}} placeholders' })),
+        attack_body_template: Type.Optional(Type.String({ description: 'oast_probe: full replacement body with callback/DNS placeholders (e.g. XXE XML)' })),
+        attack_url_template: Type.Optional(Type.String({ description: 'oast_probe: full replacement URL with callback/DNS placeholders' })),
+        channel: Type.Optional(Type.String({ description: 'oast_probe: channel=http|dns|both (default http)' })),
+        dns_primitive: Type.Optional(Type.String({ description: 'oast_probe dns: lookup primitive for {{DNS_LOOKUP}} placeholder (nslookup|dig)' })),
+        wait_ms: Type.Optional(Type.Number({ description: 'oast_probe: how long to wait for callback/query (0-8000ms)' })),
         identities: Type.Optional(Type.Any({ description: 'authz_matrix: [{name, role?, session?, headers?}]' })),
         endpoints: Type.Optional(Type.Any({ description: 'authz_matrix: [{method?, path, body?, headers?}]' })),
         baseline_identity: Type.Optional(Type.String()),

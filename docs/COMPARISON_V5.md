@@ -31,6 +31,7 @@ It does **not** claim DRIFT is better than ARTEX or Strix, and it does not repor
 | Scope/safety | Server-enforced ScopeEngine, approvals, policy records/exclusions, prompt-injection resistance, sanitized child env, confined external adapters | Scoped sandbox/egress design | Scoped execution harness |
 | External tools | Confined adapters with fixed argv, proxy/scope filtering, artifact ledger; real binaries verified (nuclei, httpx, subfinder, katana, ffuf, semgrep) | Reference has sandbox/tooling layer | Reference has integrated tooling |
 | Chat | Chat-to-Hunt with structured intent engine, policy discovery/manual authorization, target/conversation isolation, specialist steering, remaining-coverage explanation | Not a primary comparison focus | Not a primary comparison focus |
+| OAST / blind validation | HTTP challenger tokens + signed ledger-bound receipts; 0.7.0 automatic cloudflared/ngrok/manual reachability provisioning, authoritative built-in UDP DNS collaborator and signed DNS receipts with separate channel proof contracts (local UDP/confined tunnel fixtures tested; real external tunnels/public DNS delegation NOT EXECUTED) | Reference has external OAST/collaborator integrations; not benchmarked here | Automatic scope/evidence validation; not benchmarked here |
 | Benchmarking | Deterministic + blind held-out labs, lifecycle assurance, scripted mock pipeline, real-app execution, honest live status, Wilson CIs; competitor comparison protocol only | Requires runtime/LLM keys for execution | Requires runtime/LLM keys for execution |
 
 ## Current execution status
@@ -44,3 +45,4 @@ It does **not** claim DRIFT is better than ARTEX or Strix, and it does not repor
 | DRIFT live-LLM end-to-end | **No — missing provider API key** | Honest status in benchmark JSON |
 | ARTeX live benchmark | **No — runtime/API key protocol not executed** | No competitor metrics reported |
 | Strix live benchmark | **No — runtime/API key protocol not executed** | No competitor metrics reported |
+| DRIFT 0.7.0 OAST automation/DNS | Yes (local UDP responder + confined cloudflared/ngrok child-process fixtures + fallback/cleanup tests); external tunnels/public DNS delegation **NOT EXECUTED** | `tests/oast-dns-0_7_0.test.ts`, `docs/OAST_AUTOMATION_0_7_0.md` |

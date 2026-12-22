@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import type { CoverageSummary, Finding, FindingEvidence, Project, Report, Task } from '../../shared/types.js';
+import type { CoverageSummary, Finding, FindingEvidence, Project, Report, Task, TaskReachability } from '../../shared/types.js';
 import { VERSION } from '../../shared/types.js';
 import { newId, nowIso, redactText, redactUrl, sha256 } from '../crypto.js';
 import type { RuntimePaths } from '../config.js';
@@ -24,6 +24,7 @@ export interface ReportServiceDeps {
   bus: EventBus;
   audit: AuditRepo;
   coverage?: CoverageRepo;
+  reachability?: { get(taskId: string): TaskReachability | null };
 }
 
 export interface EvidenceModel {
@@ -61,6 +62,8 @@ export interface ReportModel {
   };
   coverage: { summary: string; tests: string[]; unresolved: string[]; ledger?: { totalCells: number; closedCells: number; waivedCells: number; openCells: number; parameterTotal: number; parameterTested: number; parameterUntested: string[]; byLocation: Record<string, number>; byAuthState: Record<string, number>; parameterGaps: Array<{ endpoint: string; method: string; parameter: string; location: string; missingClasses: string[]; missingAuthStates: string[]; reason: string }>; gaps: Array<{ endpoint: string; method: string; missingClasses: string[]; missingParameters?: string[] }> } };
   tasksSummary: Array<{ id: string; title: string; kind: string; status: string; model: string; turns: number; findings: number }>;
+  reachability?: TaskReachability | null;
+  tasksReachability?: Array<{ taskId: string; title: string; method: string; status: string; publicUrl: string | null; publicUrlConfigured: boolean; failureReason: string; createdAt: string; updatedAt: string }>;
   findings: FindingModel[];
   falsified: FindingModel[];
 }
@@ -100,7 +103,7 @@ function redactDeep(value: unknown, maxString = 4000, depth = 0): unknown {
   return value;
 }
 
-export function buildReportModel(input: { project: Project; task: Task | null; findings: Finding[]; tasks: Task[]; findingRepo: FindingRepo; taskRepo: TaskRepo; title: string; artifactRoot?: string; coverageSummary?: CoverageSummary }): ReportModel {
+export function buildReportModel(input: { project: Project; task: Task | null; findings: Finding[]; tasks: Task[]; findingRepo: FindingRepo; taskRepo: TaskRepo; title: string; artifactRoot?: string; coverageSummary?: CoverageSummary; reachability?: TaskReachability | null; tasksReachability?: Array<{ taskId: string; title: string; method: string; status: string; publicUrl: string | null; publicUrlConfigured: boolean; failureReason: string; createdAt: string; updatedAt: string }> }): ReportModel {
   const { project, task, findings, tasks, findingRepo, taskRepo, title } = input;
   const models: FindingModel[] = findings.map((f) => {
     const evidence: EvidenceModel[] = f.evidence.map((e) => {
@@ -161,6 +164,8 @@ export function buildReportModel(input: { project: Project; task: Task | null; f
   }
   const scopeLines = task ? new ScopeEngine(task.scope).describe() : project.counts?.scopes ? [] : [];
   return {
+    reachability: input.reachability ?? null,
+    tasksReachability: input.tasksReachability,
     title: safeRedact(title, 300),
     generatedAt: nowIso(),
     platform: { name: 'DRIFT', version: VERSION },
@@ -407,6 +412,30 @@ export function renderMarkdown(m: ReportModel): string {
     for (const t of m.tasksSummary) lines.push(`| ${t.id} — ${t.title.replace(/\|/g, '\\|')} | ${t.kind} | ${t.status} | ${t.model} | ${t.turns} | ${t.findings} |`);
     lines.push('');
   }
+  if (m.reachability) {
+    const r = m.reachability;
+    lines.push('OAST reachability and blind-channel proof capability:');
+    lines.push('');
+    lines.push(`- Provisioning method: **${r.method}** · status: **${r.status}** · public URL configured: **${r.publicUrlConfigured ? 'yes' : 'no'}** · public URL: ${r.publicUrl ? `\`${r.publicUrl}\`` : '_not available_'}`);
+    lines.push(`- Provisioning timestamps: created ${r.createdAt} · updated ${r.updatedAt}`);
+    if (r.failureReason) lines.push(`- Provisioning/fallback detail: ${r.failureReason}`);
+    if (r.status === 'degraded' || (r.status !== 'local' && !r.publicUrlConfigured)) {
+      lines.push('- **Capability degraded:** no public OAST callback URL was available for this non-local target. Blind-channel vulnerability classes (SSRF, XXE, command injection, SSTI, XSS, SQLi) may remain inconclusive without a public URL; configure `oastPublicUrl` / `DRIFT_OAST_PUBLIC_URL`, install `cloudflared`, or provide `NGROK_AUTHTOKEN` with the ngrok CLI.');
+    } else if (r.method === 'manual') {
+      lines.push('- Reachability was configured manually (automatic provisioning was unavailable); blind-channel evidence depends on that operator-configured public URL.');
+    } else if (r.method === 'local') {
+      lines.push('- Target was local; the built-in local OAST collaborators were used directly without a public tunnel.');
+    }
+    lines.push('');
+  }
+  if (!m.task && m.tasksReachability?.length) {
+    lines.push('OAST reachability provisioning metadata:');
+    lines.push('');
+    lines.push('| Task | Method | Status | Public URL | Public URL configured | Failure/reason | Updated |');
+    lines.push('| --- | --- | --- | --- | --- | --- | --- |');
+    for (const r of m.tasksReachability) lines.push(`| ${r.taskId} — ${String(r.title).replace(/\|/g, '\\|')} | ${r.method} | ${r.status} | ${r.publicUrl ? `\`${r.publicUrl}\`` : '—'} | ${r.publicUrlConfigured ? 'yes' : 'no'} | ${String(r.failureReason || '—').replace(/\|/g, '\\|')} | ${r.updatedAt} |`);
+    lines.push('');
+  }
   lines.push('Automated verification: candidate findings were handed to an independent verifier agent with fresh context, which had to reproduce the issue and attach evidence captured in its own run. The verifier never saw the assessment agent\'s private reasoning and could not modify findings.');
   lines.push('');
   lines.push('## 4. Findings Summary');
@@ -593,6 +622,18 @@ export function renderHtml(m: ReportModel): string {
     for (const t of m.tasksSummary) parts.push(`<tr><td>${esc(t.id)} — ${esc(t.title)}</td><td>${esc(t.kind)}</td><td>${esc(t.status)}</td><td>${esc(t.model)}</td><td>${esc(t.turns)}</td><td>${esc(t.findings)}</td></tr>`);
     parts.push('</tbody></table>');
   }
+  if (m.reachability) {
+    const r = m.reachability;
+    const warning = (r.status === 'degraded' || (r.status !== 'local' && !r.publicUrlConfigured))
+      ? '<p class="small"><b>Capability degraded:</b> no public OAST callback URL was available for this non-local target. Blind-channel vulnerability classes (SSRF, XXE, command injection, SSTI, XSS, SQLi) may remain inconclusive without a public URL; configure <code>oastPublicUrl</code> / <code>DRIFT_OAST_PUBLIC_URL</code>, install <code>cloudflared</code>, or provide <code>NGROK_AUTHTOKEN</code> with the ngrok CLI.</p>'
+      : (r.method === 'manual' ? '<p class="small">Reachability was configured manually (automatic provisioning was unavailable); blind-channel evidence depends on that operator-configured public URL.</p>' : '');
+    parts.push(`<div class="label">OAST reachability and blind-channel proof capability</div><ul><li>Provisioning method: <b>${esc(r.method)}</b> · status: <b>${esc(r.status)}</b> · public URL configured: <b>${r.publicUrlConfigured ? 'yes' : 'no'}</b> · public URL: ${r.publicUrl ? `<code>${esc(r.publicUrl)}</code>` : '<i>not available</i>'}</li><li>Provisioning timestamps: created ${esc(r.createdAt)} · updated ${esc(r.updatedAt)}</li>${r.failureReason ? `<li>Provisioning/fallback detail: ${esc(r.failureReason)}</li>` : ''}</ul>${warning}`);
+  }
+  if (!m.task && m.tasksReachability?.length) {
+    parts.push('<div class="label">OAST reachability provisioning metadata</div><table><thead><tr><th>Task</th><th>Method</th><th>Status</th><th>Public URL</th><th>Configured</th><th>Failure/reason</th><th>Updated</th></tr></thead><tbody>');
+    for (const r of m.tasksReachability) parts.push(`<tr><td>${esc(r.taskId)} — ${esc(r.title)}</td><td>${esc(r.method)}</td><td>${esc(r.status)}</td><td>${r.publicUrl ? `<code>${esc(r.publicUrl)}</code>` : '—'}</td><td>${r.publicUrlConfigured ? 'yes' : 'no'}</td><td>${esc(r.failureReason || '—')}</td><td>${esc(r.updatedAt)}</td></tr>`);
+    parts.push('</tbody></table>');
+  }
   parts.push('<p class="small">Candidate findings were handed to an independent verifier agent with fresh context. The verifier had to reproduce the issue and attach evidence captured in its own run, and could not modify findings.</p></section>');
   parts.push('<section class="card"><h2>4. Findings Summary</h2>');
   if (!m.findings.length) parts.push('<p class="muted">No non-falsified findings were recorded.</p>');
@@ -696,7 +737,11 @@ export class ReportService {
     const scopeLines = task ? new ScopeEngine(task.scope).describe() : new ScopeEngine(this.deps.projects.listScopes(project.id)).describe();
     const title = (input.title || (task ? `${project.name} — ${task.title}` : `${project.name} — Security Assessment Report`)).slice(0, 200);
     const coverageSummary = task && this.deps.coverage ? this.deps.coverage.summary(task.id) : undefined;
-    const model = buildReportModel({ project, task, findings, tasks, findingRepo: this.deps.findings, taskRepo: this.deps.tasks, title, artifactRoot: this.deps.paths.evidenceDir, coverageSummary });
+    const reachability = task ? (this.deps.reachability?.get(task.id) ?? null) : null;
+    const tasksReachability = !task && this.deps.reachability
+      ? tasks.map((tk) => { const r = this.deps.reachability!.get(tk.id); return r ? { taskId: tk.id, title: tk.title, method: r.method, status: r.status, publicUrl: r.publicUrl, publicUrlConfigured: r.publicUrlConfigured, failureReason: r.failureReason, createdAt: r.createdAt, updatedAt: r.updatedAt } : null; }).filter(Boolean) as Array<{ taskId: string; title: string; method: string; status: string; publicUrl: string | null; publicUrlConfigured: boolean; failureReason: string; createdAt: string; updatedAt: string }>
+      : undefined;
+    const model = buildReportModel({ project, task, findings, tasks, findingRepo: this.deps.findings, taskRepo: this.deps.tasks, title, artifactRoot: this.deps.paths.evidenceDir, coverageSummary, reachability, tasksReachability });
     model.scopeLines = scopeLines;
     const formats = input.formats?.length ? [...new Set(input.formats)] : (['markdown', 'html'] as const);
     const output: Report[] = [];

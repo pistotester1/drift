@@ -372,6 +372,14 @@ drift settings set --planner-provider <id|default> --planner-model <model|defaul
 - Identity CLI (0.4.1): `drift identities list|add|refresh|remove`; settings flags include `--task-max-tokens`, `--task-max-cost-usd`, `--max-specialist-turns`, `--max-specialist-depth`, `--oast-public-url`, `--oast-enabled on|off`, `--oast-token-ttl`, `--oast-max-tokens`, `--oast-max-interactions`.
 
 
+## OAST automation, DNS & reachability (0.7.0)
+
+- HTTP commands retained: `drift oast list|allocate|interactions|poll|receipt|revoke <task> ...`.
+- DNS commands: `drift oast allocate-dns <task> [--vuln-class] [--endpoint] [--method] [--parameter] [--location] [--notes] [--ttl]`; `interactions-dns <task> <token>`; `poll-dns <task> <token> [--wait-ms] [--after-id]`; `receipt-dns <task> <token> [--queries id1,id2]`; `revoke-dns <task> <token>`.
+- `drift oast list <task>` prints reachability method/status/public URL/failure reason, warnings, HTTP and DNS token tables.
+- Settings : `drift settings set/show` supports `--oast-dns-enabled on|off`, `--oast-dns-zone <zone>`, `--oast-dns-port <0-65535>`, `--oast-dns-host <host>`, `--oast-dns-resolve-ip <ip>`, `--oast-auto-tunnel on|off` in addition to existing OAST flags. Tunnel env: `DRIFT_TOOL_CLOUDFLARED_PATH` / `DRIFT_CLOUDFLARED_PATH`, `DRIFT_TOOL_NGROK_PATH` / `DRIFT_NGROK_PATH`, `NGROK_AUTHTOKEN` (env only), `DRIFT_OAST_PUBLIC_URL`, optional `DRIFT_TUNNEL_TIMEOUT_MS`.
+
+
 ## Capability / incremental analysis (0.5.1)
 
 - `drift chains propose <task> [--json]` — incremental capability-grounded chain analysis; output includes cached/incremental/full mode and pair evaluation stats.

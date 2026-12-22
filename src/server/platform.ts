@@ -46,6 +46,8 @@ import { PlannerCycleRepo } from './repositories/planner.js';
 import { PlaybookLoadRepo } from './repositories/playbooks.js';
 import { FalsePositiveIntelligenceService } from './services/false-positive.js';
 import { OastService } from './services/oast.js';
+import { ReachabilityRepo } from './repositories/reachability.js';
+import { TunnelProvisioner } from './services/tunnel.js';
 import { AnalysisCacheRepo } from './repositories/analysis-cache.js';
 import { PromptEvaluationService } from './services/prompt-eval.js';
 import { configureArtifactAllowedRoots } from './services/evidence-analysis.js';
@@ -78,6 +80,8 @@ export interface Platform {
   coverage: CoverageRepo;
   identities: IdentityRepo;
   oast: OastService;
+  reachability: ReachabilityRepo;
+  tunnel: TunnelProvisioner;
   toolExecutions: ToolExecutionRepo;
   evidence: EvidenceService;
   adapters: AdapterService;
@@ -154,7 +158,9 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const runs = new RunRepo(db);
   const coverage = new CoverageRepo(db);
   const identities = new IdentityRepo(db, secretBox);
-  const oast = new OastService(db, masterKeyHex, settings, tasks, bus, () => config.baseUrl);
+  const reachability = new ReachabilityRepo(db);
+  const tunnel = new TunnelProvisioner({ reachability, settings, tasks, bus, port: () => config.port });
+  const oast = new OastService(db, masterKeyHex, settings, tasks, bus, () => config.baseUrl, reachability);
   const analysisCache = new AnalysisCacheRepo(db);
   const toolExecutions = new ToolExecutionRepo(db);
   const evidence = new EvidenceService(db, masterKeyHex, tasks, traffic, findings, audit, bus, paths.evidenceDir);
@@ -182,7 +188,7 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus, assets, knowledge, plans, governor, coverage, identities, oast, analysisCache, exploration, collab, chains, impact, promotionRetests, lifecycleEvents, policies, lifecycle, planner, chainEngine, impactEngine, promptRepo: prompts, playbookLoads, falsePositive });
   const adapters = new AdapterService({ paths, tasks, traffic, assets, toolExecutions, coverage, governor, bus, scopeFor: (task) => gateway.scopeForTask(task) });
   gateway.setAdapter((task, context, args, signal) => adapters.run(task, context, args, signal));
-  const reports = new ReportService({ paths, reports: reportsRepo, projects, tasks, findings, bus, audit, coverage });
+  const reports = new ReportService({ paths, reports: reportsRepo, projects, tasks, findings, bus, audit, coverage, reachability });
   const orchestrator = new Orchestrator({
     paths,
     baseUrl: () => config.baseUrl,
@@ -220,6 +226,7 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
     chainEngine,
     impactEngine,
     clearHttpState: (taskId) => gateway.clearTaskCookies(taskId),
+    tunnel,
   });
   gateway.setDelegate((task, session, args, signal) => orchestrator.delegate(task, session, args, signal));
   const chat = new ChatService({ conversations, policyRepo: policies, policyDiscovery, projects, tasks, orchestrator, findings, chains, chainEngine, exploration, planner, audit, bus, settings, coverage });
@@ -253,6 +260,8 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
     coverage,
     identities,
     oast,
+    reachability,
+    tunnel,
     toolExecutions,
     evidence,
     adapters,
@@ -281,6 +290,8 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
     async close() {
       notifications.stop();
       await orchestrator.interruptAll('Server shutting down');
+      await tunnel.closeAll().catch(() => undefined);
+      await oast.close().catch(() => undefined);
       await browser.closeAll();
       db.close();
       try {

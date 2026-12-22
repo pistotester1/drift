@@ -340,6 +340,21 @@ Discovery never infers authorization from DNS/public access; unrelated assets in
 - Settings: `oastEnabled`, `oastPublicUrl`, `oastTokenTtlSeconds` (60–604800), `oastMaxTokensPerTask` (1–1000), `oastMaxInteractionsPerToken` (1–500).
 
 
+## OAST automation, reachability & DNS endpoints (0.7.0)
+
+- `GET /api/tasks/:id/oast` — summary/tokens/interactions plus `dnsTokens`, `dnsQueries`, `reachability` (summary includes `dnsResponder`, `warning`, `reachability`).
+- `GET /api/tasks/:id/reachability` — persisted `task_reachability` metadata for the task (method/status/public URL/configured/failure reason/timestamps).
+- `GET /api/tasks/:id` — now also includes `reachability`, `oastDnsTokens`, `oastDnsQueries`.
+- `GET /api/tasks/:id/oast/dns` — DNS summary/responder metadata + tokens/queries.
+- `GET|POST /api/tasks/:id/oast/dns/tokens` — list / allocate DNS token (`vuln_class`, `endpoint`, `method`, `parameter`, `location`, `notes`, `ttl_seconds`) returning `{ token, responder, warning? }`.
+- `GET|DELETE /api/tasks/:id/oast/dns/tokens/:ref` — get / revoke DNS token (id/token/FQDN reference).
+- `GET /api/tasks/:id/oast/dns/tokens/:ref/interactions` — persisted DNS queries.
+- `POST /api/tasks/:id/oast/dns/tokens/:ref/poll` — `{ wait_ms?, after_id? }` bounded long-poll for DNS queries.
+- `POST /api/tasks/:id/oast/dns/tokens/:ref/receipt` — `{ query_ids? }` mint signed DNS receipt artifact (`drift.oast.dns_receipt/v1`, kind `oast_dns_receipt`).
+- Settings additions: `oastDnsEnabled` (bool), `oastDnsZone` (valid DNS zone, normalized lowercase), `oastDnsPort` (0–65535; default 53, fallback 5353/ephemeral with warning), `oastDnsHost`, `oastDnsResolveIp` (valid IPv4/IPv6), `oastAutoTunnel` (bool). `oastPublicUrl` remains manual fallback config.
+- Task conversation/detail report methodology includes reachability method/status/public URL/configured/failure reason/timestamps and a degraded warning when no public URL exists for non-local targets.
+
+
 ## Capability & incremental analysis endpoints (0.5.1)
 
 - `POST /api/tasks/:id/chains/propose` — body `{ incremental?: boolean (default true), force?: boolean }`; returns `{ created, chains, stats, capabilities }`.

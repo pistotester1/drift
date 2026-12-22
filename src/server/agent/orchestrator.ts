@@ -41,6 +41,7 @@ import type { ChainEngine } from '../services/chains.js';
 import type { ImpactEngine } from '../services/impact.js';
 import type { PlaybookLoadRepo } from '../repositories/playbooks.js';
 import type { FalsePositiveIntelligenceService } from '../services/false-positive.js';
+import type { TunnelProvisioner } from '../services/tunnel.js';
 
 export interface OrchestratorDeps {
   paths: RuntimePaths;
@@ -79,6 +80,7 @@ export interface OrchestratorDeps {
   playbookLoads?: PlaybookLoadRepo;
   falsePositive?: FalsePositiveIntelligenceService;
   clearHttpState?: (taskId: string) => void;
+  tunnel?: TunnelProvisioner;
 }
 
 interface SettleInfo {
@@ -497,6 +499,7 @@ export class Orchestrator {
     await delay(400);
     await Promise.allSettled(runs.map((r) => r.rpc.kill()));
     await Promise.allSettled(runs.map((r) => this.cleanupRun(r)));
+    await this.deps.tunnel?.closeAll().catch(() => undefined);
     await this.deps.browser.closeAll();
   }
 
@@ -847,12 +850,22 @@ export class Orchestrator {
         source: actor,
         message: fresh.kind === 'retest' ? `Retest started (${role} agent)` : 'Assessment started',
       });
+      try {
+        await this.deps.tunnel?.ensureForTask(fresh);
+      } catch (err) {
+        this.addEvent(fresh.id, {
+          type: 'capability_degraded', level: 'warn', source: 'tunnel',
+          message: `Capability degraded: OAST reachability provisioning failed (${(err as Error).message}). Blind-channel vulnerability classes may remain inconclusive without a public URL.`,
+          data: { capability: 'oast_public_reachability', failureReason: (err as Error).message },
+        });
+      }
       this.emitTask(fresh.id);
       let run: ActiveRun;
       try {
         run = await this.launchPiRun(fresh.id, role, { resume: false });
       } catch (err) {
         const msg = redactText((err as Error).message);
+        await this.deps.tunnel?.stop(fresh.id).catch(() => undefined);
         this.deps.tasks.update(fresh.id, { status: 'failed', endedAt: nowIso(), error: msg, currentAgent: '' });
         this.deps.tasks.setAgentAuth(fresh.id, null, '');
         if (fresh.kind === 'retest' && fresh.findingId) {
@@ -895,6 +908,15 @@ export class Orchestrator {
       }
       if (this.runs.has(fresh.id)) await this.waitForRunRemoval(fresh.id, 6000);
       this.addEvent(fresh.id, { type: 'task_resumed', level: 'info', source: actor, message: `Task resumed (${role} stage)` });
+      try {
+        await this.deps.tunnel?.ensureForTask(fresh);
+      } catch (err) {
+        this.addEvent(fresh.id, {
+          type: 'capability_degraded', level: 'warn', source: 'tunnel',
+          message: `Capability degraded: OAST reachability provisioning failed (${(err as Error).message}). Blind-channel vulnerability classes may remain inconclusive without a public URL.`,
+          data: { capability: 'oast_public_reachability', failureReason: (err as Error).message },
+        });
+      }
       this.emitTask(fresh.id);
       if (role === 'assessment' || role === 'retest') {
         let run: ActiveRun;
@@ -902,6 +924,7 @@ export class Orchestrator {
           run = await this.launchPiRun(fresh.id, role, { resume: true });
         } catch (err) {
           const msg = redactText((err as Error).message);
+          await this.deps.tunnel?.stop(fresh.id).catch(() => undefined);
           this.deps.tasks.update(fresh.id, { status: 'failed', endedAt: nowIso(), error: msg, currentAgent: '' });
           this.deps.tasks.setAgentAuth(fresh.id, null, '');
           if (fresh.kind === 'retest' && fresh.findingId) {
@@ -947,6 +970,7 @@ export class Orchestrator {
       if (run) await this.abortAndWait(run, 6000);
       await this.abortAuxRuns(fresh.id, 4000);
       await this.waitForRunRemoval(fresh.id, 6000);
+      await this.deps.tunnel?.stop(fresh.id).catch(() => undefined);
       await this.deps.browser.closeTask(fresh.id, { wipeProfiles: false }).catch(() => undefined);
       void activeRole;
       const out = this.deps.tasks.get(fresh.id)!;
@@ -1061,6 +1085,7 @@ export class Orchestrator {
           this.deps.bus.emit('retest.updated', { retestId: retest.id, findingId: retest.findingId, taskId: fresh.id, status: 'canceled' });
         }
       }
+      await this.deps.tunnel?.stop(fresh.id).catch(() => undefined);
       this.deps.audit.add(actor, 'task.canceled', 'task', fresh.id);
       this.emitTask(fresh.id);
       const auxRuns = this.auxRunsForTask(fresh.id);
@@ -2658,6 +2683,7 @@ export class Orchestrator {
       this.emitTask(taskId);
       shouldReport = true;
     });
+    await this.deps.tunnel?.stop(taskId).catch(() => undefined);
     await this.deps.browser.closeTask(taskId, { wipeProfiles: true }).catch(() => undefined);
     if (shouldReport) {
       await this.generateAutoReport(taskId);
@@ -2704,6 +2730,7 @@ export class Orchestrator {
       this.emitTask(taskId);
     });
     this.deps.clearHttpState?.(taskId);
+    await this.deps.tunnel?.stop(taskId).catch(() => undefined);
     await this.deps.browser.closeTask(taskId, { wipeProfiles: true }).catch(() => undefined);
   }
 
@@ -2745,6 +2772,7 @@ export class Orchestrator {
       this.emitTask(taskId);
     });
     this.deps.clearHttpState?.(taskId);
+    await this.deps.tunnel?.stop(taskId).catch(() => undefined);
     const task = this.deps.tasks.get(taskId);
     if (task) await this.deps.browser.closeTask(taskId, { wipeProfiles: true }).catch(() => undefined);
   }
@@ -2799,6 +2827,7 @@ export class Orchestrator {
       this.deps.bus.emit('task.failed', { taskId, projectId: task.projectId, error: finalError });
       this.emitTask(taskId);
     });
+    await this.deps.tunnel?.stop(taskId).catch(() => undefined);
     const task = this.deps.tasks.get(taskId);
     if (task) await this.deps.browser.closeTask(taskId, { wipeProfiles: true }).catch(() => undefined);
   }

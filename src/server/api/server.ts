@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHmac } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
+import net from 'node:net';
 import type { Platform } from '../platform.js';
 import { VERSION, TASK_PROFILES, SEVERITIES, VERIFICATION_STATUSES, FINDING_STATUSES, CONFIDENCES, THINKING_LEVELS, PROVIDER_KINDS, API_TYPES, RETEST_VERDICTS, AGENT_ROLES, AUTONOMY_MODES } from '../../shared/types.js';
 import type { CreateTaskInput, Finding, ProviderKind, ApiType, ThinkingLevel, TaskProfile, Severity, VerificationStatus, FindingStatus, Confidence, PolicyRecord } from '../../shared/types.js';
@@ -19,7 +20,7 @@ import { rolePromptMeta, getAgentPromptRole } from '../agent/prompting/composer.
 import { policySummary as policySummaryString } from '../services/policy.js';
 import { AGENT_PROMPT_ROLES } from '../agent/prompting/roles.js';
 import { sortVerificationQueue } from '../services/verification-priority.js';
-import { OastError } from '../services/oast.js';
+import { OastError, isValidDnsZone, normalizeDnsZone } from '../services/oast.js';
 import { capabilitySummary } from '../services/capabilities.js';
 
 
@@ -211,7 +212,7 @@ export async function startServer(platform: Platform, opts: StartServerOptions):
 }
 
 function createRequestHandler(platform: Platform, opts: StartServerOptions): (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> {
-  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, identities, oast, analysisCache, toolExecutions, evidence, adapters, prompts, exploration, collab, chains, impact, conversations, policies, lifecycle, planner, chainEngine, impactEngine, policyDiscovery, chat, promotionRetests, lifecycleEvents, promptEval, plannerCycles, playbookLoads, falsePositive } = platform;
+  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, identities, oast, reachability, analysisCache, toolExecutions, evidence, adapters, prompts, exploration, collab, chains, impact, conversations, policies, lifecycle, planner, chainEngine, impactEngine, policyDiscovery, chat, promotionRetests, lifecycleEvents, promptEval, plannerCycles, playbookLoads, falsePositive } = platform;
   const webDist = webDistDir();
   const sessionExpected = sessionCookieValue(platform.apiToken);
 
@@ -792,6 +793,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           ['oastTokenTtlSeconds', 60, 604800],
           ['oastMaxTokensPerTask', 1, 1000],
           ['oastMaxInteractionsPerToken', 1, 500],
+          ['oastDnsPort', 0, 65535],
           ['promptTokenBudget', 4000, 160000],
           ['providerFailureThreshold', 1, 20],
           ['providerCooldownSeconds', 1, 3600],
@@ -803,7 +805,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
             patch[key] = key === 'taskMaxCostUsd' ? Math.min(max, Math.max(min, Math.round(n * 100) / 100)) : Math.min(max, Math.max(min, Math.round(n)));
           }
         }
-        for (const key of ['autoVerify', 'autoReportOnComplete', 'requireApprovalForStateChanges', 'browserEnabled', 'defaultAllowStateChanges', 'autonomousPlanning', 'plannerUseLlm', 'validatorMandatory', 'providerFallbackEnabled', 'oastEnabled']) {
+        for (const key of ['autoVerify', 'autoReportOnComplete', 'requireApprovalForStateChanges', 'browserEnabled', 'defaultAllowStateChanges', 'autonomousPlanning', 'plannerUseLlm', 'validatorMandatory', 'providerFallbackEnabled', 'oastEnabled', 'oastDnsEnabled', 'oastAutoTunnel']) {
           if (body[key] !== undefined) patch[key] = Boolean(body[key]);
         }
         if (body.oastPublicUrl !== undefined) {
@@ -816,6 +818,21 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           } else {
             patch.oastPublicUrl = '';
           }
+        }
+        if (body.oastDnsZone !== undefined) {
+          const zone = normalizeDnsZone(String(body.oastDnsZone ?? ''));
+          if (!isValidDnsZone(zone)) throw new HttpError(400, 'oastDnsZone must be a valid DNS zone name (lowercase labels, no leading/trailing dot)');
+          patch.oastDnsZone = zone;
+        }
+        if (body.oastDnsHost !== undefined) {
+          const host = String(body.oastDnsHost ?? '').trim();
+          if (!host || host.length > 253 || !/^[A-Za-z0-9.:-]+$/.test(host)) throw new HttpError(400, 'oastDnsHost must be a valid IP address or hostname without spaces/credentials');
+          patch.oastDnsHost = host;
+        }
+        if (body.oastDnsResolveIp !== undefined) {
+          const ip = String(body.oastDnsResolveIp ?? '').trim();
+          if (!net.isIP(ip)) throw new HttpError(400, 'oastDnsResolveIp must be a valid IPv4 or IPv6 address');
+          patch.oastDnsResolveIp = ip;
         }
         if (body.defaultAutonomy !== undefined) {
           if (!AUTONOMY_MODES.includes(body.defaultAutonomy as never)) throw new HttpError(400, `defaultAutonomy must be one of: ${AUTONOMY_MODES.join(', ')}`);
@@ -1091,7 +1108,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         if (method === 'GET') {
           const task = orchestrator.resolveTask(id);
           const detail = tasks.get(task.id)!;
-          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), coverageParameters: coverage.listParameters(task.id, { limit: 1000 }), lifecycleState: planner.lifecycleState(task), identities: identities.list(task.id), oast: oast.summary(task.id), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id), candidates: lifecycle.candidateQueue({ taskId: task.id, limit: 500 }), chains: chains.list({ taskId: task.id, limit: 100 }), impacts: impact.list({ taskId: task.id, limit: 200 }), exploration: exploration.graph(task.id), promptVersions: prompts.list({ taskId: task.id, limit: 30 }).map((p) => ({ id: p.id, agentRole: p.agentRole, version: p.version, hash: p.hash, runId: p.runId, createdAt: p.createdAt })), plannerCycles: plannerCycles.list(task.id, 50), playbookLoads: playbookLoads.summary(task.id) });
+          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), coverageParameters: coverage.listParameters(task.id, { limit: 1000 }), lifecycleState: planner.lifecycleState(task), identities: identities.list(task.id), oast: oast.summary(task.id), oastDnsTokens: oast.listDnsTokens(task.id), oastDnsQueries: oast.listDnsQueries(task.id, undefined, { limit: 100 }), reachability: reachability.get(task.id), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id), candidates: lifecycle.candidateQueue({ taskId: task.id, limit: 500 }), chains: chains.list({ taskId: task.id, limit: 100 }), impacts: impact.list({ taskId: task.id, limit: 200 }), exploration: exploration.graph(task.id), promptVersions: prompts.list({ taskId: task.id, limit: 30 }).map((p) => ({ id: p.id, agentRole: p.agentRole, version: p.version, hash: p.hash, runId: p.runId, createdAt: p.createdAt })), plannerCycles: plannerCycles.list(task.id, 50), playbookLoads: playbookLoads.summary(task.id) });
           return;
         }
         if (method === 'PATCH') {
@@ -1232,14 +1249,22 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         sendJson(res, 200, runs.list(task.id, toInt(queryOne(url, 'limit'), 100)));
         return;
       }
+      const reachabilityTaskMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/reachability$/);
+      if (reachabilityTaskMatch && method === 'GET') {
+        const task = orchestrator.resolveTask(decodeURIComponent(reachabilityTaskMatch[1]));
+        sendJson(res, 200, reachability.get(task.id));
+        return;
+      }
       const oastTaskMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/oast(?:\/(.*))?$/);
       if (oastTaskMatch) {
         const task = orchestrator.resolveTask(decodeURIComponent(oastTaskMatch[1]));
         const sub = oastTaskMatch[2] ?? '';
         if (sub === '' && method === 'GET') {
-          sendJson(res, 200, { summary: oast.summary(task.id), tokens: oast.listTokens(task.id), interactions: oast.listInteractions(task.id, undefined, { limit: 200 }) });
+          const summary = oast.summary(task.id);
+          sendJson(res, 200, { summary, tokens: oast.listTokens(task.id), interactions: oast.listInteractions(task.id, undefined, { limit: 200 }), dnsTokens: oast.listDnsTokens(task.id), dnsQueries: oast.listDnsQueries(task.id, undefined, { limit: 200 }), reachability: reachability.get(task.id) });
           return;
         }
+        if (sub === 'reachability' && method === 'GET') { sendJson(res, 200, reachability.get(task.id)); return; }
         if (sub === 'tokens' && method === 'GET') { sendJson(res, 200, oast.listTokens(task.id)); return; }
         if (sub === 'tokens' && method === 'POST') {
           const body = asObject(await readBody(req));
@@ -1257,6 +1282,73 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
             sendJson(res, 200, result);
           } catch (err) { if (err instanceof OastError) throw new HttpError(err.status, err.message); throw err; }
           return;
+        }
+        if (sub === 'dns' && method === 'GET') {
+          const summary = oast.summary(task.id);
+          sendJson(res, 200, { summary, dnsResponder: summary.dnsResponder, tokens: oast.listDnsTokens(task.id), queries: oast.listDnsQueries(task.id, undefined, { limit: 200 }) });
+          return;
+        }
+        if (sub === 'dns/tokens' && method === 'GET') { sendJson(res, 200, oast.listDnsTokens(task.id)); return; }
+        if (sub === 'dns/tokens' && method === 'POST') {
+          const body = asObject(await readBody(req));
+          try {
+            const result = await oast.allocateDns(task.id, {
+              vulnClass: body.vuln_class ? String(body.vuln_class) : body.vulnClass ? String(body.vulnClass) : undefined,
+              endpoint: body.endpoint ? String(body.endpoint) : undefined,
+              method: body.method ? String(body.method) : undefined,
+              parameter: body.parameter ? String(body.parameter) : undefined,
+              location: body.location ? String(body.location) : undefined,
+              notes: body.notes ? String(body.notes) : undefined,
+              ttlSeconds: body.ttl_seconds !== undefined ? Number(body.ttl_seconds) : undefined,
+              createdByRole: 'operator', createdBySession: '',
+            });
+            audit.add(actor, 'oast.dns_token_allocated', 'task', task.id, { dnsTokenId: result.token.id, fqdn: result.token.fqdn, vulnClass: result.token.vulnClass, resolveIp: result.token.resolveIp });
+            sendJson(res, 200, result);
+          } catch (err) { if (err instanceof OastError) throw new HttpError(err.status, err.message); throw err; }
+          return;
+        }
+        const dnsTokenSub = sub.match(/^dns\/tokens\/([^/]+)(?:\/(interactions|poll|receipt))?$/);
+        if (dnsTokenSub) {
+          const ref = decodeURIComponent(dnsTokenSub[1]!);
+          const action = dnsTokenSub[2] ?? '';
+          if (action === '' && method === 'GET') {
+            const token = oast.getDnsToken(task.id, ref, { includeRevoked: true });
+            if (!token) throw new HttpError(404, 'OAST DNS token not found');
+            sendJson(res, 200, token);
+            return;
+          }
+          if (action === '' && method === 'DELETE') {
+            try {
+              const token = oast.revokeDnsToken(task.id, ref);
+              audit.add(actor, 'oast.dns_token_revoked', 'task', task.id, { dnsTokenId: token.id, fqdn: token.fqdn });
+              sendJson(res, 200, { ok: true, token });
+            } catch (err) { if (err instanceof OastError) throw new HttpError(err.status, err.message); throw err; }
+            return;
+          }
+          if (action === 'interactions' && method === 'GET') {
+            const token = oast.getDnsToken(task.id, ref, { includeRevoked: true });
+            if (!token) throw new HttpError(404, 'OAST DNS token not found');
+            sendJson(res, 200, { token, queries: oast.listDnsQueries(task.id, token.id, { limit: toInt(queryOne(url, 'limit'), 200) }) });
+            return;
+          }
+          if (action === 'poll' && method === 'POST') {
+            const body = await readBody(req).then(asObject).catch(() => ({} as Record<string, unknown>));
+            try {
+              const result = await oast.waitForDnsQueries(task.id, ref, { afterQueryId: body.after_id ? String(body.after_id) : undefined, timeoutMs: body.wait_ms !== undefined ? Number(body.wait_ms) : 0 });
+              sendJson(res, 200, result);
+            } catch (err) { if (err instanceof OastError) throw new HttpError(err.status, err.message); throw err; }
+            return;
+          }
+          if (action === 'receipt' && method === 'POST') {
+            const body = await readBody(req).then(asObject).catch(() => ({} as Record<string, unknown>));
+            try {
+              const queryIds = Array.isArray(body.query_ids) ? body.query_ids.map(String) : Array.isArray(body.interaction_ids) ? body.interaction_ids.map(String) : undefined;
+              const made = oast.createDnsReceipt(task.id, ref, { role: 'assessment', sessionId: null, runId: null, agentName: 'operator', queryIds });
+              audit.add(actor, 'oast.dns_receipt_created', 'task', task.id, { receiptId: made.receipt.id, dnsTokenId: made.receipt.dnsTokenId, artifactId: made.artifactId, queryCount: made.receipt.queryCount });
+              sendJson(res, 200, made);
+            } catch (err) { if (err instanceof OastError) throw new HttpError(err.status, err.message); throw err; }
+            return;
+          }
         }
         const tokenSub = sub.match(/^tokens\/([^/]+)(?:\/(interactions|poll|receipt))?$/);
         if (tokenSub) {

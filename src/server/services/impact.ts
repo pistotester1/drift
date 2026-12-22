@@ -446,7 +446,8 @@ export class ImpactEngine {
         escalationType: demo.escalationType, applicableEscalationTypes,
         additionalSeverity: demo.additionalSeverity, findingSeverity: finding.severity,
         assessmentSessionId: demo.verificationSessionId, demonstratedImpact: demo.demonstratedImpact,
-        oastReceipts: oastCheck.verified, oastReceiptProblems: oastCheck.problems,
+        oastReceipts: oastCheck.verified, oastReceiptProblems: oastCheck.httpProblems,
+        oastDnsReceipts: oastCheck.verifiedDns, oastDnsReceiptProblems: oastCheck.dnsProblems,
       });
       const failed = checks.filter((c) => c.blocking && !c.passed);
       if (failed.length) return { ok: false, error: `demonstrated impact evidence failed deterministic validation: ${failed.map((c) => `${c.label}: ${c.detail}`).join('; ').slice(0, 900)}` };

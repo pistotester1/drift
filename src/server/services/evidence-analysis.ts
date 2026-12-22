@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { HttpTraffic } from '../../shared/types.js';
-import type { VerifiedOastReceipt } from './oast.js';
+import type { VerifiedOastDnsReceipt, VerifiedOastReceipt } from './oast.js';
 import type { ArtifactRow } from '../repositories/tasks.js';
 
 export interface ArtifactInspection {
@@ -843,6 +843,7 @@ function analyzeOastBlind(category: string, traffic: HttpTraffic[], receipts: Ve
   for (const receipt of receipts) {
     const token = String(receipt.token ?? '');
     if (!/^oast_[a-f0-9]{24,64}$/.test(token)) continue;
+    if (receipt.vulnClass && receipt.vulnClass !== category) continue;
     if (!receipt.interactions || !receipt.interactions.length) continue;
     const attackTraffic = traffic.filter((t) => decodedRequestText(t).includes(token));
     const controls = traffic.filter((t) => !decodedRequestText(t).includes(token));
@@ -871,6 +872,62 @@ function analyzeOastBlind(category: string, traffic: HttpTraffic[], receipts: Ve
     };
   }
   return { passed: false, detail: `blind OAST ${category} proof requires a verified signed receipt with a persisted callback interaction for a token present in fresh attack traffic (but absent from paired baseline/control traffic) within the request window` };
+}
+
+const OAST_DNS_TOKEN_RE = /^oastd_[a-f0-9]{24,64}$/;
+
+/**
+ * Separate OAST DNS blind validation proof contract. A verified DNS receipt proves that the target
+ * performed a DNS query for the unique token FQDN (DNS resolution/exfiltration primitive); it is
+ * NOT proof of an HTTP fetch and is never accepted by the HTTP OAST proof contract (or vice versa).
+ * Requires fresh attack traffic containing the unique FQDN/token and a paired baseline/control
+ * request without it, plus a persisted query received after allocation within the attack window.
+ */
+function analyzeOastDnsBlind(category: string, traffic: HttpTraffic[], receipts: VerifiedOastDnsReceipt[]): { passed: boolean; detail: string } {
+  if (!receipts.length) return { passed: false, detail: 'no verified OAST DNS receipt artifact accompanies the fresh evidence (unsigned/fabricated query JSON is rejected)' };
+  if (traffic.length < 2) return { passed: false, detail: `blind OAST DNS ${category} proof requires fresh attack traffic plus a paired baseline/control request` };
+  for (const receipt of receipts) {
+    const token = String(receipt.token ?? '');
+    if (!OAST_DNS_TOKEN_RE.test(token)) continue;
+    if (receipt.vulnClass && receipt.vulnClass !== category) continue;
+    const fqdn = String(receipt.fqdn ?? '').toLowerCase().replace(/\.+$/g, '');
+    const zone = String(receipt.zone ?? '').toLowerCase().replace(/\.+$/g, '');
+    if (!fqdn || !zone || fqdn !== `${token}.${zone}`) continue;
+    if (!receipt.queries || !receipt.queries.length) continue;
+    const attackTraffic = traffic.filter((t) => {
+      const txt = decodedRequestText(t);
+      return txt.includes(token) || txt.toLowerCase().includes(fqdn);
+    });
+    const controls = traffic.filter((t) => {
+      const txt = decodedRequestText(t);
+      return !txt.includes(token) && !txt.toLowerCase().includes(fqdn);
+    });
+    if (!attackTraffic.length || !controls.length) continue;
+    const tokenCreated = Date.parse(receipt.tokenCreatedAt);
+    const tokenExpires = Date.parse(receipt.tokenExpiresAt);
+    if (!Number.isFinite(tokenCreated)) continue;
+    const freshQueries = receipt.queries.filter((q) => {
+      const ts = Date.parse(q.receivedAt);
+      if (!Number.isFinite(ts) || ts < tokenCreated - 1000) return false;
+      if (Number.isFinite(tokenExpires) && ts > tokenExpires + 1000) return false;
+      const qname = String(q.qname ?? '').toLowerCase().replace(/\.+$/g, '');
+      if (qname !== fqdn && !qname.endsWith(`.${fqdn}`)) return false;
+      return attackTraffic.some((t) => {
+        const trs = Date.parse(t.ts);
+        if (!Number.isFinite(trs)) return false;
+        if (trs < tokenCreated - 2000) return false;
+        return ts >= trs - 120_000 && ts <= trs + 900_000;
+      });
+    });
+    if (!freshQueries.length) continue;
+    const correlatedControl = controls.some((c) => attackTraffic.some((a) => endpointKey(c) === endpointKey(a) || originOfUrl(c.url) === originOfUrl(a.url)));
+    if (!correlatedControl) continue;
+    return {
+      passed: true,
+      detail: `blind OAST DNS ${category} proof: verified signed DNS receipt ${receipt.receiptId} (token ${token.slice(0, 14)}…, ${freshQueries.length} persisted DNS query(ies) for ${fqdn}) after token allocation; fresh attack request contains the unique DNS token/FQDN while paired baseline/control does not. This proves DNS resolution/DNS-channel interaction, NOT an HTTP fetch; use an HTTP OAST receipt for HTTP callback proof.`,
+    };
+  }
+  return { passed: false, detail: `blind OAST DNS ${category} proof requires a verified signed DNS receipt with a persisted DNS query for the unique token FQDN present in fresh attack traffic (but absent from paired baseline/control traffic) within the request window` };
 }
 
 function concreteSensitiveValues(body: string): Array<{ key: string; value: string; kind: string }> {
@@ -1735,18 +1792,32 @@ function analyzeInfoDisclosure(traffic: HttpTraffic[]): { passed: boolean; detai
  * Analyze class-specific fresh evidence without trusting reasoning text.
  * Returns passed=true only when observable request/response/artifact bytes demonstrate the claimed class behavior.
  */
-export function analyzeVulnerabilityEvidence(input: { category: string; traffic: HttpTraffic[]; artifactTexts?: string[]; artifactIds?: string[]; oastReceipts?: VerifiedOastReceipt[]; stage: 'verification' | 'retest' }): { passed: boolean; detail: string } {
+export function analyzeVulnerabilityEvidence(input: { category: string; traffic: HttpTraffic[]; artifactTexts?: string[]; artifactIds?: string[]; oastReceipts?: VerifiedOastReceipt[]; oastDnsReceipts?: VerifiedOastDnsReceipt[]; stage: 'verification' | 'retest' }): { passed: boolean; detail: string } {
   const rawCat = String(input.category || '').toLowerCase();
   const cat = rawCat.replace(/^blind_/, '');
   const traffic = input.traffic.slice().sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
   const artifacts = input.artifactTexts ?? [];
   const oastReceipts = input.oastReceipts ?? [];
+  const oastDnsReceipts = input.oastDnsReceipts ?? [];
   const OAST_FALLBACK_CATEGORIES = new Set(['ssrf', 'xxe', 'command_injection', 'ssti', 'xss', 'sqli']);
+  const OAST_DNS_FALLBACK_CATEGORIES = new Set(['ssrf', 'xxe', 'command_injection', 'ssti']);
   const fallbackOast = (primaryCategory: string, primary: { passed: boolean; detail: string }): { passed: boolean; detail: string } => {
-    if (primary.passed || !OAST_FALLBACK_CATEGORIES.has(primaryCategory) || !oastReceipts.length) return primary;
-    const oast = analyzeOastBlind(primaryCategory, traffic, oastReceipts);
-    if (oast.passed) return oast;
-    return { passed: false, detail: `${primary.detail}; ${oast.detail}` };
+    if (primary.passed) return primary;
+    const httpEligible = OAST_FALLBACK_CATEGORIES.has(primaryCategory) && oastReceipts.length > 0;
+    const dnsEligible = OAST_DNS_FALLBACK_CATEGORIES.has(primaryCategory) && oastDnsReceipts.length > 0;
+    if (!httpEligible && !dnsEligible) return primary;
+    const details = [primary.detail];
+    if (httpEligible) {
+      const oastHttp = analyzeOastBlind(primaryCategory, traffic, oastReceipts);
+      if (oastHttp.passed) return oastHttp;
+      details.push(oastHttp.detail);
+    }
+    if (dnsEligible) {
+      const oastDns = analyzeOastDnsBlind(primaryCategory, traffic, oastDnsReceipts);
+      if (oastDns.passed) return oastDns;
+      details.push(oastDns.detail);
+    }
+    return { passed: false, detail: details.join('; ') };
   };
   if (cat === 'xss') return fallbackOast('xss', analyzeXss(traffic, artifacts));
   if (cat === 'sqli' || cat === 'nosqli') return fallbackOast('sqli', analyzeSqliNoSqli(cat, traffic));
@@ -1996,6 +2067,9 @@ export function validateImpactEvidenceDeterministically(params: {
   /** Receipts already verified against the OAST ledger by OastService.verifyReceiptArtifact. */
   oastReceipts?: VerifiedOastReceipt[];
   oastReceiptProblems?: string[];
+  /** DNS receipts already verified against the DNS collaborator ledger by OastService.verifyDnsReceiptArtifact. */
+  oastDnsReceipts?: VerifiedOastDnsReceipt[];
+  oastDnsReceiptProblems?: string[];
 }): EvidenceCheck[] {
   const checks: EvidenceCheck[] = [];
   const add = (id: string, label: string, passed: boolean, detail: string, blocking = true) => checks.push({ id, label, passed, blocking, detail });
@@ -2078,10 +2152,14 @@ export function validateImpactEvidenceDeterministically(params: {
     return false;
   };
   if (params.oastReceiptProblems !== undefined) {
-    add('impact_oast_receipt_authenticity', 'Any OAST receipt artifacts in impact evidence are signed and match the collaborator ledger', params.oastReceiptProblems.length === 0, params.oastReceiptProblems.length ? params.oastReceiptProblems.slice(0, 3).join('; ') : (params.oastReceipts?.length ? `${params.oastReceipts.length} signed OAST receipt(s) verified` : 'no OAST receipt artifacts supplied'));
+    add('impact_oast_receipt_authenticity', 'Any OAST HTTP receipt artifacts in impact evidence are signed and match the collaborator ledger', params.oastReceiptProblems.length === 0, params.oastReceiptProblems.length ? params.oastReceiptProblems.slice(0, 3).join('; ') : (params.oastReceipts?.length ? `${params.oastReceipts.length} signed OAST HTTP receipt(s) verified` : 'no OAST HTTP receipt artifacts supplied'));
+  }
+  if (params.oastDnsReceiptProblems !== undefined) {
+    add('impact_oast_dns_receipt_authenticity', 'Any OAST DNS receipt artifacts in impact evidence are signed and match the DNS collaborator ledger', params.oastDnsReceiptProblems.length === 0, params.oastDnsReceiptProblems.length ? params.oastDnsReceiptProblems.slice(0, 3).join('; ') : (params.oastDnsReceipts?.length ? `${params.oastDnsReceipts.length} signed OAST DNS receipt(s) verified` : 'no OAST DNS receipt artifacts supplied'));
   }
   const verifiedOastReceipts = params.oastReceipts ?? [];
-  const verifiedOastArtifactIds = new Set(verifiedOastReceipts.map((r) => r.artifactId).filter(Boolean) as string[]);
+  const verifiedOastDnsReceipts = params.oastDnsReceipts ?? [];
+  const verifiedOastArtifactIds = new Set([...verifiedOastReceipts, ...verifiedOastDnsReceipts].map((r) => r.artifactId).filter(Boolean) as string[]);
   const concreteArtifacts = freshArtifacts.filter((a) => artifactConcrete(a) || verifiedOastArtifactIds.has(a.id));
   const substance = freshTraffic.some(meaningfulImpactTraffic) || concreteArtifacts.length > 0;
   add('impact_evidence_substance', 'Fresh impact evidence contains concrete sensitive values, changed business state, structured interaction/execution proof or verified concrete artifact content (key presence and arbitrary text rejected)', substance, substance ? 'concrete observable impact data/state verified in fresh evidence' : 'fresh impact evidence lacks concrete sensitive/state data or verifiable artifact proof (sensitive-looking key presence or arbitrary artifact text is not substance)');

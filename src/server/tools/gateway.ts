@@ -30,7 +30,7 @@ import { executeHttpTool, isStateChangingHttp, type HttpToolContext } from './ht
 import { reconAction, runPlaybook, ScopeViolation } from './recon.js';
 import { runHuntingAction } from '../hunting/engine.js';
 import { validateValidationPlan, inspectArtifact, validateChainStepCoverage, validateImpactEvidenceDeterministically } from '../services/evidence-analysis.js';
-import { looksLikeOastReceiptArtifact, verifyOastReceiptArtifacts } from '../services/evidence-validation.js';
+import { looksLikeOastDnsReceiptArtifact, looksLikeOastReceiptArtifact, verifyOastReceiptArtifacts } from '../services/evidence-validation.js';
 import type { ResourceGovernor } from '../services/governor.js';
 import { coverageGapHandle, normalizeCoverageLocation, type CoverageRepo } from '../repositories/coverage.js';
 import type { IdentityRepo } from '../repositories/identities.js';
@@ -628,7 +628,9 @@ export class ToolGateway {
         `State-changing action policy: ${policy}`,
         `Budget: max ${task.maxTurns} turns, ${task.timeoutSeconds}s, tokens ${task.tokensIn + task.tokensOut}/${settings.taskMaxTokens ?? 1_000_000}, cost $${task.cost.toFixed(4)}/$${settings.taskMaxCostUsd ?? 10}.`,
         `Identities: ${(data.identities ?? []).length} configured${(data.identities ?? []).length ? ` (${(data.identities ?? []).map((x: any) => x.name).slice(0, 8).join(', ')})` : ''}.`,
-        ...(data.oast ? [`OAST collaborator: ${data.oast.enabled ? 'enabled' : 'disabled'}, ${data.oast.tokens} token(s), ${data.oast.interactions} interaction(s), ${data.oast.receipts} signed receipt(s)${data.oast.publicUrlConfigured ? '' : ` (local callback base ${data.oast.publicBaseUrl}; configure oastPublicUrl for remote targets)`}. Use drift_oast to allocate tokens, poll interactions and mint signed receipt artifacts.`] : []),
+        ...(data.oast ? [`OAST collaborator: ${data.oast.enabled ? 'enabled' : 'disabled'}, ${data.oast.tokens} HTTP token(s)/${data.oast.interactions} interaction(s)/${data.oast.receipts} signed HTTP receipt(s), ${data.oast.dnsTokens ?? 0} DNS token(s)/${data.oast.dnsQueries ?? 0} DNS query(ies)/${data.oast.dnsReceipts ?? 0} signed DNS receipt(s)${data.oast.publicUrlConfigured ? '' : ` (no public URL; callback base ${data.oast.publicBaseUrl}; configure oastPublicUrl for remote targets)`}. Use drift_oast to allocate HTTP/DNS tokens, poll interactions/queries and mint signed receipts.`] : []),
+        ...(data.oast?.reachability ? [`OAST reachability: method=${data.oast.reachability.method}, status=${data.oast.reachability.status}, publicUrl=${data.oast.reachability.publicUrl ?? 'none'}${data.oast.reachability.failureReason ? `, reason=${data.oast.reachability.failureReason}` : ''}.`] : []),
+        ...(data.oast?.warning ? [`CAPABILITY WARNING: ${data.oast.warning}`] : []),
         ...(this.deps.governor ? (() => { const st = this.deps.governor.stats(task.id); return [`Resource usage: requests ${st.requests}/${st.limits.maxRequestsPerTask}, tool calls ${st.toolCalls}/${st.limits.maxToolCalls}, external tools ${st.externalToolRuns}/${st.limits.maxExternalToolRuns}.`]; })() : []),
         ...(this.deps.coverage ? (() => { const cov = this.deps.coverage.summary(task.id); return [`Coverage so far: ${cov.total} cell(s) across ${cov.byEndpoint.length} endpoint(s); ${cov.gaps.length} endpoint(s) still have gaps. Use drift_test/drift_coverage to record tests and check gaps before drift_finish.`]; })() : []),
         ...(data.policy ? [`Policy ${data.policy.id} status=${data.policy.status} source=${data.policy.sourceType}${data.policy.sourceUrl ? ` (${data.policy.sourceUrl})` : ''}. Policy exclusions override scope and are enforced server-side.`] : ['No verified program policy attached; task scope entries are authoritative and permission must not be inferred from DNS/public accessibility.']),
@@ -1479,8 +1481,9 @@ export class ToolGateway {
   private oastReceiptProblemForArtifact(row: import('../repositories/tasks.js').ArtifactRow): string | undefined {
     if (!looksLikeOastReceiptArtifact(row)) return undefined;
     if (!this.deps.oast) return `artifact ${row.id} claims to be an OAST receipt but the OAST verifier is unavailable`;
-    const res = this.deps.oast.verifyReceiptArtifact(row.task_id, row);
-    return res.ok ? undefined : `artifact ${row.id} OAST receipt failed verification: ${res.error}`;
+    const isDns = looksLikeOastDnsReceiptArtifact(row);
+    const res = isDns ? this.deps.oast.verifyDnsReceiptArtifact(row.task_id, row) : this.deps.oast.verifyReceiptArtifact(row.task_id, row);
+    return res.ok ? undefined : `artifact ${row.id} OAST ${isDns ? 'DNS ' : ''}receipt failed verification: ${res.error}`;
   }
 
   private async toolIdentity(task: Task, role: AgentRole, args: Record<string, unknown>): Promise<ToolResponse> {
@@ -1555,7 +1558,8 @@ export class ToolGateway {
     if (action === 'list' || action === 'summary') {
       const summary = repo.summary(task.id);
       const tokens = repo.listTokens(task.id);
-      return { ok: true, text: clipJson({ summary, tokens }, 30000), data: { summary, tokens } };
+      const dnsTokens = repo.listDnsTokens(task.id);
+      return { ok: true, text: clipJson({ summary, tokens, dnsTokens }, 35000), data: { summary, tokens, dnsTokens } };
     }
     if (action === 'get') {
       const ref = String(args.id ?? args.token_id ?? args.token ?? '');
@@ -1578,6 +1582,37 @@ export class ToolGateway {
         return {
           ok: true,
           text: `OAST token allocated: id=${result.token.id}, token=${result.token.token}\nCallback URL: ${result.token.callbackUrl}\nExpires: ${result.token.expiresAt}\nInject the callback URL/token into the tested input with unique payload markers; send a clean baseline control request, then poll with drift_oast action=poll, and mint a signed receipt artifact with drift_oast action=receipt (attach both fresh traffic IDs and the receipt artifact ID to findings/verdicts).${result.warning ? `\nWARNING: ${result.warning}` : ''}`,
+          data: result,
+        };
+      } catch (err) { return { ok: false, text: `ERROR: ${(err as Error).message}` }; }
+    }
+    if (action === 'list_dns' || action === 'summary_dns') {
+      const summary = repo.summary(task.id);
+      const dnsTokens = repo.listDnsTokens(task.id);
+      return { ok: true, text: clipJson({ summary, dnsTokens, responder: summary.dnsResponder }, 30000), data: { summary, dnsTokens, responder: summary.dnsResponder } };
+    }
+    if (action === 'get_dns') {
+      const ref = String(args.id ?? args.token_id ?? args.token ?? args.fqdn ?? '');
+      const token = repo.getDnsToken(task.id, ref, { includeRevoked: true });
+      if (!token) return { ok: false, text: `ERROR: OAST DNS token ${ref} not found for this task.` };
+      return { ok: true, text: clipJson(token, 12000), data: token };
+    }
+    if (action === 'allocate_dns' || action === 'create_dns' || action === 'dns_token') {
+      if (!writeRoles.has(role)) return { ok: false, text: 'ERROR: this role cannot allocate OAST DNS tokens.' };
+      try {
+        const result = await repo.allocateDns(task.id, {
+          vulnClass: args.vuln_class ? String(args.vuln_class) : args.vulnClass ? String(args.vulnClass) : undefined,
+          endpoint: args.endpoint ? String(args.endpoint) : args.url ? String(args.url) : undefined,
+          method: args.method ? String(args.method) : undefined,
+          parameter: args.parameter ? String(args.parameter) : undefined,
+          location: args.location ? String(args.location) : undefined,
+          notes: args.notes ? String(args.notes) : undefined,
+          ttlSeconds: args.ttl_seconds !== undefined ? Number(args.ttl_seconds) : undefined,
+          createdByRole: role, createdBySession: session.id,
+        });
+        return {
+          ok: true,
+          text: `OAST DNS token allocated: id=${result.token.id}, token=${result.token.token}\nFQDN: ${result.token.fqdn}\nResolves to (configured fixed IP): ${result.token.resolveIp}\nExpires: ${result.token.expiresAt}\nDNS collaborator: ${result.responder.host}:${result.responder.port ?? 'not-listening'} (zone ${result.responder.zone}, UDP authoritative; no recursion/redirect)${result.warning ? `\nWARNING: ${result.warning}` : ''}\nInject the unique FQDN or token into the tested input (e.g. nslookup/dig target lookup, blind XXE SYSTEM host, SSRF host), poll with drift_oast action=poll_dns, and mint a signed DNS receipt artifact with drift_oast action=receipt_dns. DNS proof is separate from HTTP proof.`,
           data: result,
         };
       } catch (err) { return { ok: false, text: `ERROR: ${(err as Error).message}` }; }
@@ -1607,6 +1642,31 @@ export class ToolGateway {
         };
       } catch (err) { return { ok: false, text: `ERROR: ${(err as Error).message}` }; }
     }
+    if (action === 'dns_interactions' || action === 'poll_dns' || action === 'wait_dns') {
+      const ref = String(args.token_id ?? args.token ?? args.id ?? args.fqdn ?? '').trim();
+      if (!ref) {
+        const queries = repo.listDnsQueries(task.id, undefined, { limit: Number(args.limit ?? 200) });
+        return { ok: true, text: queries.length ? clipJson(queries, 30000) : 'No OAST DNS queries recorded for this task yet.', data: queries };
+      }
+      try {
+        if (action === 'dns_interactions') {
+          const token = repo.getDnsToken(task.id, ref, { includeRevoked: true });
+          if (!token) return { ok: false, text: `ERROR: OAST DNS token ${ref} not found for this task.` };
+          const queries = repo.listDnsQueries(task.id, token.id, { limit: Number(args.limit ?? 200) });
+          return { ok: true, text: queries.length ? clipJson({ token, queries }, 30000) : `No DNS queries yet for OAST DNS token ${token.id} (${token.fqdn}).`, data: { token, queries } };
+        }
+        const waitMs = Math.max(0, Math.min(10000, Number(args.wait_ms ?? args.waitMs ?? 0) || 0));
+        const result = await repo.waitForDnsQueries(task.id, ref, { afterQueryId: args.after_id ? String(args.after_id) : undefined, timeoutMs: waitMs });
+        const count = result.queries.length;
+        return {
+          ok: true,
+          text: count
+            ? `OAST DNS query observed: ${count} query(ies) for token ${result.token.id} (${result.token.fqdn})${waitMs ? ` (waited ${result.waitedMs}ms)` : ''}. Create a signed DNS evidence artifact with drift_oast action=receipt_dns token=${result.token.token} and attach it together with the fresh attack + baseline traffic IDs.`
+            : `No OAST DNS queries observed for token ${result.token.id} (${result.token.fqdn})${waitMs ? ` after waiting ${result.waitedMs}ms` : ''}. The token remains active until ${result.token.expiresAt}; poll again or inspect queries. A missing DNS query is inconclusive, not automatically negative.`,
+          data: { token: result.token, queries: result.queries, waitedMs: result.waitedMs },
+        };
+      } catch (err) { return { ok: false, text: `ERROR: ${(err as Error).message}` }; }
+    }
     if (action === 'receipt' || action === 'evidence' || action === 'artifact') {
       if (!writeRoles.has(role)) return { ok: false, text: 'ERROR: this role cannot mint OAST receipt artifacts.' };
       const ref = String(args.token_id ?? args.token ?? args.id ?? '').trim();
@@ -1616,7 +1676,21 @@ export class ToolGateway {
         const made = repo.createReceipt(task.id, ref, { role, sessionId: session.id, runId: session.runId, agentName: session.name || role, interactionIds });
         return {
           ok: true,
-          text: `Signed OAST receipt created: receipt=${made.receipt.id}, artifact_id=${made.artifactId}, interactions=${made.receipt.interactionCount}, token=${made.receipt.tokenId}. Attach artifact_id=${made.artifactId} plus the fresh attack and baseline traffic IDs as evidence; the receipt is verified against the collaborator ledger and cannot be fabricated from note text.`,
+          text: `Signed OAST HTTP receipt created: receipt=${made.receipt.id}, artifact_id=${made.artifactId}, interactions=${made.receipt.interactionCount}, token=${made.receipt.tokenId}. Attach artifact_id=${made.artifactId} plus the fresh attack and baseline traffic IDs as evidence; the receipt is verified against the collaborator ledger and cannot be fabricated from note text.`,
+          data: { receipt: made.receipt, artifactId: made.artifactId },
+        };
+      } catch (err) { return { ok: false, text: `ERROR: ${(err as Error).message}` }; }
+    }
+    if (action === 'receipt_dns' || action === 'dns_receipt' || action === 'dns_artifact') {
+      if (!writeRoles.has(role)) return { ok: false, text: 'ERROR: this role cannot mint OAST DNS receipt artifacts.' };
+      const ref = String(args.token_id ?? args.token ?? args.id ?? args.fqdn ?? '').trim();
+      if (!ref) return { ok: false, text: 'ERROR: DNS token id, token value or FQDN is required for receipt_dns.' };
+      try {
+        const queryIds = Array.isArray(args.query_ids) ? (args.query_ids as unknown[]).map(String) : Array.isArray(args.interaction_ids) ? (args.interaction_ids as unknown[]).map(String) : undefined;
+        const made = repo.createDnsReceipt(task.id, ref, { role, sessionId: session.id, runId: session.runId, agentName: session.name || role, queryIds });
+        return {
+          ok: true,
+          text: `Signed OAST DNS receipt created: receipt=${made.receipt.id}, artifact_id=${made.artifactId}, queries=${made.receipt.queryCount}, dns_token=${made.receipt.dnsTokenId}, fqdn=${made.receipt.fqdn}. Attach artifact_id=${made.artifactId} plus the fresh attack and baseline traffic IDs as evidence; the DNS receipt is verified against the DNS collaborator ledger and is separate from HTTP proof.`,
           data: { receipt: made.receipt, artifactId: made.artifactId },
         };
       } catch (err) { return { ok: false, text: `ERROR: ${(err as Error).message}` }; }
@@ -1630,7 +1704,16 @@ export class ToolGateway {
         return { ok: true, text: `OAST token ${token.id} revoked; new callbacks for it are rejected. Recorded interactions and prior signed receipts remain in the ledger.`, data: token };
       } catch (err) { return { ok: false, text: `ERROR: ${(err as Error).message}` }; }
     }
-    return { ok: false, text: 'ERROR: action must be list|summary|get|allocate|interactions|poll|receipt|revoke.' };
+    if (action === 'revoke_dns' || action === 'remove_dns' || action === 'delete_dns') {
+      if (!writeRoles.has(role)) return { ok: false, text: 'ERROR: this role cannot revoke OAST DNS tokens.' };
+      const ref = String(args.token_id ?? args.token ?? args.id ?? args.fqdn ?? '').trim();
+      if (!ref) return { ok: false, text: 'ERROR: DNS token id, token value or FQDN is required.' };
+      try {
+        const token = repo.revokeDnsToken(task.id, ref);
+        return { ok: true, text: `OAST DNS token ${token.id} (${token.fqdn}) revoked; new DNS queries for it receive NXDOMAIN. Recorded queries and prior signed receipts remain in the ledger.`, data: token };
+      } catch (err) { return { ok: false, text: `ERROR: ${(err as Error).message}` }; }
+    }
+    return { ok: false, text: 'ERROR: action must be list|summary|get|allocate|interactions|poll|receipt|revoke|list_dns|get_dns|allocate_dns|dns_interactions|poll_dns|receipt_dns|revoke_dns.' };
   }
 
   private toolMemory(task: Task, role: AgentRole, args: Record<string, unknown>): ToolResponse {
@@ -2287,7 +2370,8 @@ export class ToolGateway {
         traffic: trafficRows, artifacts: artifactInspections,
         findingCategory: findingForImpact.category, findingEndpoint: findingForImpact.endpoint, findingVerifiedAt: findingForImpact.verifiedAt,
         escalationType: item.escalationType, demonstratedImpact,
-        oastReceipts: oastCheck.verified, oastReceiptProblems: oastCheck.problems,
+        oastReceipts: oastCheck.verified, oastReceiptProblems: oastCheck.httpProblems,
+        oastDnsReceipts: oastCheck.verifiedDns, oastDnsReceiptProblems: oastCheck.dnsProblems,
       });
       const failed = determin.filter((c) => c.blocking && !c.passed);
       if (failed.length) return { ok: false, text: `ERROR: demonstrated impact evidence failed deterministic validation: ${failed.map((c) => `${c.label}: ${c.detail}`).join('; ').slice(0, 900)}` };

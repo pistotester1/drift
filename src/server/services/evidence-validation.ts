@@ -4,7 +4,7 @@ import type { Finding, HttpTraffic, PromotionRetest, Task } from '../../shared/t
 import type { TrafficRepo } from '../repositories/traffic.js';
 import type { TaskRepo } from '../repositories/tasks.js';
 import type { ArtifactRow } from '../repositories/tasks.js';
-import type { OastService, VerifiedOastReceipt } from './oast.js';
+import type { OastService, VerifiedOastDnsReceipt, VerifiedOastReceipt } from './oast.js';
 import { analyzeVulnerabilityEvidence, inspectArtifact, validateImpactEvidenceDeterministically, type ArtifactInspection, type EvidenceCheck } from './evidence-analysis.js';
 
 export type { EvidenceCheck } from './evidence-analysis.js';
@@ -17,24 +17,44 @@ function meaningful(value: unknown, min = 15): boolean {
   return s.length >= min && !PLACEHOLDER_RE.test(s);
 }
 
-export function looksLikeOastReceiptArtifact(row: Pick<ArtifactRow, 'kind' | 'content_text' | 'title'>, text?: string): boolean {
+export function looksLikeOastDnsReceiptArtifact(row: Pick<ArtifactRow, 'kind' | 'content_text' | 'title'>, text?: string): boolean {
   const body = text ?? row.content_text ?? '';
-  return row.kind === 'oast_receipt' || /"schema"\s*:\s*"drift\.oast\.receipt\/v1"/.test(body) || /\bdrift\.oast\.receipt\/v1\b/.test(body) || /^OAST interaction receipt/i.test(row.title ?? '');
+  return row.kind === 'oast_dns_receipt' || /"schema"\s*:\s*"drift\.oast\.dns_receipt\/v1"/.test(body) || /\bdrift\.oast\.dns_receipt\/v1\b/.test(body) || /^OAST DNS query receipt/i.test(row.title ?? '');
 }
 
-/** Verify every artifact that claims to be an OAST receipt against the collaborator ledger/signature. */
-export function verifyOastReceiptArtifacts(taskId: string, rows: Array<ArtifactRow | undefined>, oast?: OastService): { verified: VerifiedOastReceipt[]; problems: string[] } {
+export function looksLikeOastReceiptArtifact(row: Pick<ArtifactRow, 'kind' | 'content_text' | 'title'>, text?: string): boolean {
+  const body = text ?? row.content_text ?? '';
+  return row.kind === 'oast_receipt' || /"schema"\s*:\s*"drift\.oast\.receipt\/v1"/.test(body) || /\bdrift\.oast\.receipt\/v1\b/.test(body) || /^OAST interaction receipt/i.test(row.title ?? '') || looksLikeOastDnsReceiptArtifact(row, text);
+}
+
+/** Verify every artifact that claims to be an OAST receipt against the appropriate collaborator ledger/signature (HTTP and DNS channels stay separate). */
+export function verifyOastReceiptArtifacts(taskId: string, rows: Array<ArtifactRow | undefined>, oast?: OastService): { verified: VerifiedOastReceipt[]; verifiedDns: VerifiedOastDnsReceipt[]; problems: string[]; httpProblems: string[]; dnsProblems: string[] } {
   const verified: VerifiedOastReceipt[] = [];
+  const verifiedDns: VerifiedOastDnsReceipt[] = [];
   const problems: string[] = [];
+  const httpProblems: string[] = [];
+  const dnsProblems: string[] = [];
   for (const row of rows) {
     if (!row) continue;
     if (!looksLikeOastReceiptArtifact(row)) continue;
-    if (!oast) { problems.push(`artifact ${row.id} claims to be an OAST receipt but the OAST verifier is unavailable`); continue; }
-    const res = oast.verifyReceiptArtifact(row.task_id, row);
-    if (!res.ok) problems.push(`artifact ${row.id} OAST receipt failed verification: ${res.error}`);
-    else verified.push(res.verified);
+    const isDns = looksLikeOastDnsReceiptArtifact(row);
+    if (!oast) {
+      const msg = `artifact ${row.id} claims to be an OAST ${isDns ? 'DNS ' : ''}receipt but the OAST verifier is unavailable`;
+      problems.push(msg);
+      (isDns ? dnsProblems : httpProblems).push(msg);
+      continue;
+    }
+    if (isDns) {
+      const res = oast.verifyDnsReceiptArtifact(row.task_id, row);
+      if (!res.ok) { const msg = `artifact ${row.id} OAST DNS receipt failed verification: ${res.error}`; problems.push(msg); dnsProblems.push(msg); }
+      else verifiedDns.push(res.verified);
+    } else {
+      const res = oast.verifyReceiptArtifact(row.task_id, row);
+      if (!res.ok) { const msg = `artifact ${row.id} OAST receipt failed verification: ${res.error}`; problems.push(msg); httpProblems.push(msg); }
+      else verified.push(res.verified);
+    }
   }
-  return { verified, problems };
+  return { verified, verifiedDns, problems, httpProblems, dnsProblems };
 }
 
 function validateFreshEvidenceSet(input: {
@@ -50,14 +70,16 @@ function validateFreshEvidenceSet(input: {
   traffic: TrafficRepo;
   tasks: TaskRepo;
   oast?: OastService;
-}): { problems: string[]; freshTraffic: HttpTraffic[]; artifactTexts: string[]; verifiedOastReceipts: VerifiedOastReceipt[]; oastProblems: string[]; freshCount: number; inspectedArtifacts: ArtifactInspection[]; checked: string[] } {
+}): { problems: string[]; freshTraffic: HttpTraffic[]; artifactTexts: string[]; verifiedOastReceipts: VerifiedOastReceipt[]; verifiedOastDnsReceipts: VerifiedOastDnsReceipt[]; oastProblems: string[]; oastDnsProblems: string[]; freshCount: number; inspectedArtifacts: ArtifactInspection[]; checked: string[] } {
   const { task, role, sessionId, runId, finding, minimumTimestamp, avoidIds } = input;
   const problems: string[] = [];
   const freshTraffic: HttpTraffic[] = [];
   const artifactTexts: string[] = [];
   const inspectedArtifacts: ArtifactInspection[] = [];
   const verifiedOastReceipts: VerifiedOastReceipt[] = [];
+  const verifiedOastDnsReceipts: VerifiedOastDnsReceipt[] = [];
   const oastProblems: string[] = [];
+  const oastDnsProblems: string[] = [];
   const checked: string[] = [];
   let freshCount = 0;
   if (!sessionId) problems.push(`no independent ${role} sessionId is recorded on the evidence (session ownership cannot be verified)`);
@@ -95,8 +117,16 @@ function validateFreshEvidenceSet(input: {
     if (row.kind !== 'screenshot') artifactTexts.push(inspected.text);
     const isFreshArtifact = row.role === role && Boolean(sessionId) && (row.session_id ?? null) === sessionId && (!runId || (row.run_id ?? null) === runId) && String(row.created_at ?? '') >= finding.createdAt && String(row.created_at ?? '') >= minimumTimestamp && !avoidIds.has(id) && inspected.hashOk;
     if (looksLikeOastReceiptArtifact(row, inspected.text)) {
-      if (!input.oast) { const msg = `artifact ${id} claims to be an OAST receipt but the OAST verifier is unavailable`; problems.push(msg); oastProblems.push(msg); }
-      else {
+      const isDns = looksLikeOastDnsReceiptArtifact(row, inspected.text);
+      if (!input.oast) {
+        const msg = `artifact ${id} claims to be an OAST ${isDns ? 'DNS ' : ''}receipt but the OAST verifier is unavailable`;
+        problems.push(msg);
+        (isDns ? oastDnsProblems : oastProblems).push(msg);
+      } else if (isDns) {
+        const verified = input.oast.verifyDnsReceiptArtifact(task.id, row);
+        if (!verified.ok) { const msg = `artifact ${id} OAST DNS receipt failed verification: ${verified.error}`; problems.push(msg); oastDnsProblems.push(msg); }
+        else if (isFreshArtifact) verifiedOastDnsReceipts.push({ ...verified.verified, artifactId: row.id });
+      } else {
         const verified = input.oast.verifyReceiptArtifact(task.id, row);
         if (!verified.ok) { const msg = `artifact ${id} OAST receipt failed verification: ${verified.error}`; problems.push(msg); oastProblems.push(msg); }
         else if (isFreshArtifact) verifiedOastReceipts.push({ ...verified.verified, artifactId: row.id });
@@ -108,7 +138,7 @@ function validateFreshEvidenceSet(input: {
   }
   if (!input.trafficIds.length && !input.artifactIds.length) problems.push('no fresh evidence IDs recorded');
   if (freshCount === 0 && (input.trafficIds.length || input.artifactIds.length)) problems.push(`no fresh ${role}-owned evidence captured during this ${role} attempt`);
-  return { problems, freshTraffic, artifactTexts, verifiedOastReceipts, oastProblems, freshCount, inspectedArtifacts, checked };
+  return { problems, freshTraffic, artifactTexts, verifiedOastReceipts, verifiedOastDnsReceipts, oastProblems, oastDnsProblems, freshCount, inspectedArtifacts, checked };
 }
 
 function validateFindingEvidenceIntegrity(task: Task, finding: Finding, traffic: TrafficRepo, tasks: TaskRepo): string[] {
@@ -176,8 +206,9 @@ export function validateRetestEvidenceDeterministically(task: Task, finding: Fin
   if (overlap.length) set.problems.push(`retest evidence reuses original/verification evidence: ${overlap.join(', ')}`);
   const problems = [...new Set([...ownershipProblems, ...set.problems])];
   add('retest_evidence_provenance', 'Automatic retest evidence IDs exist, belong to this task/retest session, postdate the finding and retest attempt, not reused from earlier stages, and artifact bytes verify', problems.length === 0 && set.freshCount > 0, problems.length ? problems.slice(0, 4).join('; ') : `${set.freshCount} fresh retest-owned evidence item(s) verified`);
-  add('oast_receipt_authenticity', 'Any OAST receipt artifacts are signed and match persisted collaborator interactions', set.oastProblems.length === 0, set.oastProblems.length ? set.oastProblems.slice(0, 3).join('; ') : set.verifiedOastReceipts.length ? `${set.verifiedOastReceipts.length} signed OAST receipt(s) verified against collaborator ledger (${set.verifiedOastReceipts.map((r) => `${r.receiptId}:${r.interactions.length}`).join(', ')})` : 'no OAST receipt artifacts supplied');
-  const vcheck = analyzeVulnerabilityEvidence({ category: finding.category, traffic: set.freshTraffic, artifactTexts: set.artifactTexts, oastReceipts: set.verifiedOastReceipts, stage: 'retest' });
+  add('oast_receipt_authenticity', 'Any OAST HTTP receipt artifacts are signed and match persisted collaborator interactions', set.oastProblems.length === 0, set.oastProblems.length ? set.oastProblems.slice(0, 3).join('; ') : set.verifiedOastReceipts.length ? `${set.verifiedOastReceipts.length} signed OAST HTTP receipt(s) verified against collaborator ledger (${set.verifiedOastReceipts.map((r) => `${r.receiptId}:${r.interactions.length}`).join(', ')})` : 'no OAST HTTP receipt artifacts supplied');
+  add('oast_dns_receipt_authenticity', 'Any OAST DNS receipt artifacts are signed and match persisted DNS collaborator queries', set.oastDnsProblems.length === 0, set.oastDnsProblems.length ? set.oastDnsProblems.slice(0, 3).join('; ') : set.verifiedOastDnsReceipts.length ? `${set.verifiedOastDnsReceipts.length} signed OAST DNS receipt(s) verified against DNS collaborator ledger (${set.verifiedOastDnsReceipts.map((r) => `${r.receiptId}:${r.queries.length}`).join(', ')})` : 'no OAST DNS receipt artifacts supplied');
+  const vcheck = analyzeVulnerabilityEvidence({ category: finding.category, traffic: set.freshTraffic, artifactTexts: set.artifactTexts, oastReceipts: set.verifiedOastReceipts, oastDnsReceipts: set.verifiedOastDnsReceipts, stage: 'retest' });
   add('retest_vulnerability_evidence', 'Fresh retest evidence demonstrates the claimed vulnerability behavior with class-specific observable proof', vcheck.passed, vcheck.detail);
   return checks;
 }
@@ -210,8 +241,9 @@ export function validateVerificationEvidenceDeterministically(task: Task, findin
     else if (id === 'reproduced') add(id, label, val !== false, `reproduced=${String(val)}`);
     else add(id, label, meaningful(val, 15), meaningful(val, 15) ? 'Meaningful control/impact recorded' : `Missing or placeholder control/impact: ${String(val ?? '').slice(0, 80)}`);
   }
-  add('oast_receipt_authenticity', 'Any OAST receipt artifacts are signed and match persisted collaborator interactions', set.oastProblems.length === 0, set.oastProblems.length ? set.oastProblems.slice(0, 3).join('; ') : set.verifiedOastReceipts.length ? `${set.verifiedOastReceipts.length} signed OAST receipt(s) verified against collaborator ledger (${set.verifiedOastReceipts.map((r) => `${r.receiptId}:${r.interactions.length}`).join(', ')})` : 'no OAST receipt artifacts supplied');
-  const v = analyzeVulnerabilityEvidence({ category: finding.category, traffic: set.freshTraffic, artifactTexts: set.artifactTexts, oastReceipts: set.verifiedOastReceipts, stage: 'verification' });
+  add('oast_receipt_authenticity', 'Any OAST HTTP receipt artifacts are signed and match persisted collaborator interactions', set.oastProblems.length === 0, set.oastProblems.length ? set.oastProblems.slice(0, 3).join('; ') : set.verifiedOastReceipts.length ? `${set.verifiedOastReceipts.length} signed OAST HTTP receipt(s) verified against collaborator ledger (${set.verifiedOastReceipts.map((r) => `${r.receiptId}:${r.interactions.length}`).join(', ')})` : 'no OAST HTTP receipt artifacts supplied');
+  add('oast_dns_receipt_authenticity', 'Any OAST DNS receipt artifacts are signed and match persisted DNS collaborator queries', set.oastDnsProblems.length === 0, set.oastDnsProblems.length ? set.oastDnsProblems.slice(0, 3).join('; ') : set.verifiedOastDnsReceipts.length ? `${set.verifiedOastDnsReceipts.length} signed OAST DNS receipt(s) verified against DNS collaborator ledger (${set.verifiedOastDnsReceipts.map((r) => `${r.receiptId}:${r.queries.length}`).join(', ')})` : 'no OAST DNS receipt artifacts supplied');
+  const v = analyzeVulnerabilityEvidence({ category: finding.category, traffic: set.freshTraffic, artifactTexts: set.artifactTexts, oastReceipts: set.verifiedOastReceipts, oastDnsReceipts: set.verifiedOastDnsReceipts, stage: 'verification' });
   add('vulnerability_specific_evidence', 'Fresh verification evidence demonstrates class-specific observable security behavior (paired controls, persisted/state proof; reasoning alone rejected)', v.passed, v.detail);
   return checks;
 }

@@ -64,6 +64,8 @@ Detailed delivery record: [V5_DEVLOG.md](V5_DEVLOG.md); decisions: [V5_RESEARCH_
 | `src/server/tools/recon.ts` | DNS/TLS/ports/subdomains/fingerprint/robots/CORS/methods/sensitive_paths + v2 crawl/js_analysis/openapi/graphql/jwt_analyze/content_discovery |
 | `src/server/tools/gateway.ts` | Role tool allowlists, session-token verification, per-task lock, approvals, scope errors, asset ingestion, memory/plan/assets/skills/delegate dispatch, findings/verdicts |
 | `src/server/reports/service.ts` | Report model assembly, redaction, Markdown/HTML/JSON/SARIF rendering, storage, auto-report |
+| `src/server/services/oast.ts` + `oast-dns.ts` + `dns-wire.ts` | HTTP + authoritative UDP DNS OAST collaborators, token/query/interaction ledgers, HMAC-signed channel-specific receipts, freshness/verification parity |
+| `src/server/services/tunnel.ts` + `repositories/reachability.ts` | Confined cloudflared/ngrok/manual OAST reachability provisioning, per-task `task_reachability` metadata, explicit capability degradation and child cleanup |
 | `src/server/api/server.ts` | Routing, authentication/CSRF/Host guard, SSE, internal agent endpoint, static hosting, reports/evidence |
 | `src/agent/extension.mjs` | Original Pi extension registering `drift_*` tools; proxies to internal gateway; blocks non-`drift_*` tools |
 | `src/cli/*` | Commander CLI, API client + daemon auto-start, renderers, REPL, commands (`ops.ts` for v2) |

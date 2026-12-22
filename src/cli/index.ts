@@ -13,7 +13,7 @@ import { settingsSet, settingsShow } from './commands/settings.js';
 import { assetsDelete, assetsEdges, assetsList, assetsSummary, catalogView, integrationsAdd, integrationsDelete, integrationsList, integrationsTest, integrationsToggle, integrationsUpdate, knowledgeAdd, knowledgeDelete, knowledgeList, knowledgeUpdate, planAdd, planDelete, planShow, planUpdate, systemHealth } from './commands/ops.js';
 import { adaptersList, adaptersRun, evidenceCreate, evidenceList, evidenceShow, evidenceVerify, tasksArtifacts, tasksCoverage, tasksRuns, tasksTestRun, tasksToolRun, tasksTools, tasksTraffic } from './commands/v3.js';
 import { identitiesAdd, identitiesList, identitiesRefresh, identitiesRemove } from './commands/identities.js';
-import { oastAllocate, oastInteractions, oastList, oastPoll, oastReceipt, oastRevoke } from './commands/oast.js';
+import { oastAllocate, oastAllocateDns, oastInteractions, oastInteractionsDns, oastList, oastPoll, oastPollDns, oastReceipt, oastReceiptDns, oastRevoke, oastRevokeDns } from './commands/oast.js';
 import { benchmarkView, candidatesList, candidatesShow, chainsGraph, chainsList, chainsPropose, chainsShow, conversationsCreate, conversationsDelete, conversationsList, conversationsSend, conversationsShow, explorationView, impactsList, impactsPropose, impactsShow, playbooksList, policiesAdd, policiesDelete, policiesDiscover, policiesList, policiesShow, policiesUpdate, promptsAb, promptsEval, promptsHistory, promptsList, promptsOutcomes, promptsShow } from './commands/v4.js';
 
 function collect(value: string, previous: string[]): string[] {
@@ -516,6 +516,36 @@ export function buildProgram(): Command {
     .command('revoke <task> <token>')
     .description('Revoke an OAST token so new callbacks are rejected')
     .action(action(async (task, token, _o, cmd) => oastRevoke(await getClient(globals(cmd)), task, token, globals(cmd))));
+  oast
+    .command('allocate-dns <task>')
+    .description('Allocate a unique OAST DNS token/FQDN for blind DNS-channel validation')
+    .option('--vuln-class <class>', 'Vulnerability class (ssrf, xxe, command_injection, ...)', 'ssrf')
+    .option('--endpoint <endpoint>', 'Target endpoint being tested')
+    .option('--method <method>', 'Target HTTP method', 'GET')
+    .option('--parameter <name>', 'Injected parameter/location label')
+    .option('--location <loc>', 'Parameter location (query|body|json|header|path)')
+    .option('--notes <text>', 'Notes')
+    .option('--ttl <seconds>', 'Token TTL seconds (60-604800)')
+    .action(action(async (task, opts, cmd) => oastAllocateDns(await getClient(globals(cmd)), task, { ...globals(cmd), ...opts, ttl: intOpt(opts.ttl) })));
+  oast
+    .command('interactions-dns <task> <token>')
+    .description('List persisted inbound DNS queries for an OAST DNS token')
+    .action(action(async (task, token, _o, cmd) => oastInteractionsDns(await getClient(globals(cmd)), task, token, globals(cmd))));
+  oast
+    .command('poll-dns <task> <token>')
+    .description('Poll for inbound DNS queries (optionally wait up to wait-ms)')
+    .option('--wait-ms <ms>', 'Wait timeout in milliseconds (0-10000)', '0')
+    .option('--after-id <id>', 'Only return queries received after this query id')
+    .action(action(async (task, token, opts, cmd) => oastPollDns(await getClient(globals(cmd)), task, token, { ...globals(cmd), waitMs: intOpt(opts.waitMs), afterId: opts.afterId })));
+  oast
+    .command('receipt-dns <task> <token>')
+    .description('Mint a signed DNS receipt artifact from persisted DNS queries')
+    .option('--queries <ids>', 'Comma-separated query IDs (default all)')
+    .action(action(async (task, token, opts, cmd) => oastReceiptDns(await getClient(globals(cmd)), task, token, { ...globals(cmd), queries: opts.queries })));
+  oast
+    .command('revoke-dns <task> <token>')
+    .description('Revoke an OAST DNS token so new DNS queries receive NXDOMAIN')
+    .action(action(async (task, token, _o, cmd) => oastRevokeDns(await getClient(globals(cmd)), task, token, globals(cmd))));
 
   const findings = program.command('findings').description('Inspect, triage, retest and export vulnerability findings');
   findings
@@ -879,6 +909,12 @@ export function buildProgram(): Command {
     .option('--oast-token-ttl <seconds>', 'OAST token TTL seconds (60-604800)')
     .option('--oast-max-tokens <n>', 'Max OAST tokens per task (1-1000)')
     .option('--oast-max-interactions <n>', 'Max interactions per OAST token (1-500)')
+    .option('--oast-dns-enabled <on|off>', 'Enable/disable DNS collaborator')
+    .option('--oast-dns-zone <zone>', 'Authoritative DNS zone for OAST DNS tokens')
+    .option('--oast-dns-port <port>', 'UDP port for DNS responder (0=ephemeral, 53=default, fallback 5353)')
+    .option('--oast-dns-host <host>', 'Bind host for DNS responder')
+    .option('--oast-dns-resolve-ip <ip>', 'Fixed IP returned for matching DNS A/AAAA queries')
+    .option('--oast-auto-tunnel <on|off>', 'Automatically provision cloudflared/ngrok tunnel for non-local targets')
     .addOption(new Option('--promptTokenBudget <n>', 'Prompt token budget for retrieved playbooks/context'))
     .addOption(new Option('--validatorMandatory <on|off>', 'Mandatory validator triage before verification'))
     .option('--autonomous-planning <on|off>', 'Enable planner-driven autonomous dispatch')

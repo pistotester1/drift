@@ -3,7 +3,7 @@
  * No Node-only imports here: this file is bundled into the browser app.
  */
 
-export const VERSION = '0.6.1';
+export const VERSION = '0.7.0';
 
 export const TASK_STATUSES = [
   'queued',
@@ -301,6 +301,12 @@ export interface AppSettings {
   oastTokenTtlSeconds?: number;
   oastMaxTokensPerTask?: number;
   oastMaxInteractionsPerToken?: number;
+  oastDnsEnabled?: boolean;
+  oastDnsZone?: string;
+  oastDnsPort?: number;
+  oastDnsHost?: string;
+  oastDnsResolveIp?: string;
+  oastAutoTunnel?: boolean;
   promptTokenBudget?: number;
   validatorMandatory?: boolean;
   /** Runtime provider circuit breaker: consecutive failed agent runs before opening the circuit. */
@@ -745,6 +751,88 @@ export interface OastReceipt extends OastReceiptPayload {
   artifactId?: string | null;
 }
 
+export interface OastDnsToken {
+  id: string;
+  taskId: string;
+  token: string;
+  fqdn: string;
+  zone: string;
+  resolveIp: string;
+  vulnClass: string;
+  endpoint: string;
+  method: string;
+  parameter: string;
+  location: string;
+  notes: string;
+  createdByRole: string;
+  createdBySession: string;
+  createdAt: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  queryCount: number;
+  lastQueryAt: string | null;
+}
+
+export interface OastDnsQuery {
+  id: string;
+  dnsTokenId: string;
+  taskId: string;
+  token: string;
+  qname: string;
+  qtype: string;
+  sourceIp: string;
+  resolvedIp: string;
+  rcode: number;
+  receivedAt: string;
+}
+
+export interface OastDnsReceiptPayload {
+  schema: 'drift.oast.dns_receipt/v1';
+  id: string;
+  taskId: string;
+  dnsTokenId: string;
+  token: string;
+  fqdn: string;
+  zone: string;
+  resolveIp: string;
+  vulnClass: string;
+  endpoint: string;
+  method: string;
+  parameter: string;
+  location: string;
+  tokenCreatedAt: string;
+  tokenExpiresAt: string;
+  createdAt: string;
+  queries: Array<{ id: string; qname: string; qtype: string; sourceIp: string; resolvedIp: string; rcode: number; receivedAt: string }>;
+  queryCount: number;
+}
+
+export interface OastDnsReceipt extends OastDnsReceiptPayload {
+  digest: string;
+  signature: string;
+  artifactId?: string | null;
+}
+
+export interface TaskReachability {
+  taskId: string;
+  method: string;
+  status: 'local' | 'configured' | 'ready' | 'degraded' | 'provisioning' | 'failed';
+  publicUrl: string | null;
+  publicUrlConfigured: boolean;
+  failureReason: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OastDnsResponderSummary {
+  running: boolean;
+  host: string;
+  port: number | null;
+  zone: string;
+  resolveIp: string;
+  warning?: string;
+}
+
 export interface OastSummary {
   enabled: boolean;
   publicBaseUrl: string;
@@ -754,6 +842,12 @@ export interface OastSummary {
   interactions: number;
   receipts: number;
   recentTokens: OastToken[];
+  dnsTokens?: number;
+  dnsQueries?: number;
+  dnsReceipts?: number;
+  dnsResponder?: OastDnsResponderSummary;
+  reachability?: TaskReachability | null;
+  warning?: string;
 }
 
 export interface CoverageEntry {

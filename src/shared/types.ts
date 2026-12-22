@@ -3,7 +3,7 @@
  * No Node-only imports here: this file is bundled into the browser app.
  */
 
-export const VERSION = '0.3.2';
+export const VERSION = '0.4.0';
 
 export const TASK_STATUSES = [
   'queued',
@@ -290,6 +290,8 @@ export interface AppSettings {
   plannerUseLlm?: boolean;
   plannerMaxCycles?: number;
   maxParallelSpecialists?: number;
+  discoveryMaxRequests?: number;
+  discoveryMaxDepth?: number;
   promptTokenBudget?: number;
   validatorMandatory?: boolean;
   /** Runtime provider circuit breaker: consecutive failed agent runs before opening the circuit. */

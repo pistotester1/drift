@@ -40,6 +40,8 @@ export function defaultSettings(): AppSettings {
     plannerUseLlm: true,
     plannerMaxCycles: 24,
     maxParallelSpecialists: 2,
+    discoveryMaxRequests: 80,
+    discoveryMaxDepth: 3,
     promptTokenBudget: 24000,
     validatorMandatory: true,
     providerFailureThreshold: 2,

@@ -151,10 +151,15 @@ function planTurn(messages: any[], state: MockLlmState): { toolCall?: { name: st
 
   if (role === 'planner') {
     if (toolResults.some((t) => /Exploration graph|frontier|hypothesis node|seed/i.test(t))) {
-      return { text: 'PLANNER SUMMARY: reviewed exploration graph frontier and coverage gaps; prioritized open hypotheses for specialist dispatch without duplicating completed work.' };
+      const nodeIds = [...new Set([...allText.matchAll(/\b(xpl_[a-f0-9]{16})\b/g)].map((m) => m[1]!))];
+      const proposal = nodeIds.length
+        ? `\n<DRIFT_PLANNER_PROPOSALS>${JSON.stringify({ proposals: [{ action: 'prioritize', node_id: nodeIds[0], priority: 1, reason: 'Planner model prioritizes the highest-value open frontier node based on coverage gaps and verified context.' }] })}</DRIFT_PLANNER_PROPOSALS>`
+        : '';
+      return { text: `PLANNER SUMMARY: reviewed exploration graph frontier and coverage gaps; prioritized open hypotheses for specialist dispatch without duplicating completed work.${proposal}` };
     }
-    if (assistantToolTurns === 0) return { toolCall: { name: 'drift_planner', args: { action: 'frontier' } } };
-    if (assistantToolTurns === 1) return { toolCall: { name: 'drift_planner', args: { action: 'seed' } } };
+    if (assistantToolTurns === 0) return { toolCall: { name: 'drift_planner', args: { action: 'lifecycle' } } };
+    if (assistantToolTurns === 1) return { toolCall: { name: 'drift_planner', args: { action: 'frontier' } } };
+    if (assistantToolTurns === 2) return { toolCall: { name: 'drift_planner', args: { action: 'seed' } } };
     return { text: 'PLANNER SUMMARY: reviewed exploration graph frontier and coverage gaps; prioritized open hypotheses for specialist dispatch without duplicating completed work.' };
   }
   if (role === 'validator') {

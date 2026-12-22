@@ -743,6 +743,8 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           ['stopGraceSeconds', 5, 600],
           ['plannerMaxCycles', 0, 500],
           ['maxParallelSpecialists', 1, 6],
+          ['discoveryMaxRequests', 1, 10000],
+          ['discoveryMaxDepth', 1, 4],
           ['promptTokenBudget', 4000, 160000],
           ['providerFailureThreshold', 1, 20],
           ['providerCooldownSeconds', 1, 3600],
@@ -1031,7 +1033,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         if (method === 'GET') {
           const task = orchestrator.resolveTask(id);
           const detail = tasks.get(task.id)!;
-          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), coverageParameters: coverage.listParameters(task.id, { limit: 1000 }), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id), candidates: lifecycle.candidateQueue({ taskId: task.id, limit: 500 }), chains: chains.list({ taskId: task.id, limit: 100 }), impacts: impact.list({ taskId: task.id, limit: 200 }), exploration: exploration.graph(task.id), promptVersions: prompts.list({ taskId: task.id, limit: 30 }).map((p) => ({ id: p.id, agentRole: p.agentRole, version: p.version, hash: p.hash, runId: p.runId, createdAt: p.createdAt })), plannerCycles: plannerCycles.list(task.id, 50), playbookLoads: playbookLoads.summary(task.id) });
+          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), coverageParameters: coverage.listParameters(task.id, { limit: 1000 }), lifecycleState: planner.lifecycleState(task), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id), candidates: lifecycle.candidateQueue({ taskId: task.id, limit: 500 }), chains: chains.list({ taskId: task.id, limit: 100 }), impacts: impact.list({ taskId: task.id, limit: 200 }), exploration: exploration.graph(task.id), promptVersions: prompts.list({ taskId: task.id, limit: 30 }).map((p) => ({ id: p.id, agentRole: p.agentRole, version: p.version, hash: p.hash, runId: p.runId, createdAt: p.createdAt })), plannerCycles: plannerCycles.list(task.id, 50), playbookLoads: playbookLoads.summary(task.id) });
           return;
         }
         if (method === 'PATCH') {

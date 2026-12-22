@@ -212,3 +212,12 @@ Limitations: live TokenRouter/LLM validation and Wine/win32 validation were not 
 | Parameter/location/identity/auth-state intelligence | `inferCoverageClasses`, `requiredAuthStatesFor`, `parameterGaps`, `intelligenceFrontier`, closed/waived/open counts and location/auth-state/source breakdowns; 40-parameter acceptance test | `tests/coverage-intelligence-0_3_2.test.ts` |
 | Ingestion | OpenAPI/GraphQL/crawl/JS/API inventory/parameter recon feed inventory; `drift_coverage ingest_parameters/parameters`; REST `/api/tasks/:id/coverage/parameters` | `src/server/tools/gateway.ts`, `tests/coverage-intelligence-0_3_2.test.ts` |
 | Planner/dashboard/report integration | parameter-aware seed metadata, distinct blocker handles, task detail inventory, coverage tab breakdowns/gaps/inventory, report coverage ledger | `src/server/services/planner.ts`, `web/src/pages/TaskDetailPage.tsx`, `src/server/reports/service.ts` |
+
+
+## 12. 0.4.0 milestone additions (Milestone C — lifecycle/discovery planning and structured hybrid planner)
+
+| Area | Added in 0.4.0 | Evidence |
+| --- | --- | --- |
+| Lifecycle planning | `lifecycleState()` stages discovery/mapping/testing/validation/reporting with evidence/recommendations; `drift_planner action=lifecycle`; task detail API + dashboard banner | `src/server/services/planner.ts`, `src/server/tools/gateway.ts`, `web/src/pages/TaskDetailPage.tsx` |
+| Discovery workflow + budget | Idempotent discovery nodes per scope target, persistent `discoveryActionsUsed/Max`, warning/exhausted events and blocked recon after budget, crawl depth clamp, settings `discoveryMaxRequests`/`discoveryMaxDepth` | `tests/discovery-lifecycle-0_4_0.test.ts` |
+| Structured hybrid planner proposals | Strict parse/validation of `<DRIFT_PLANNER_PROPOSALS>` JSON; prioritize/suppress/create_intent/close_hypothesis; scope/node/specialist validation; measurable scoring/selection effect; honest deterministic labeling when no proposal applied | `parsePlannerProposals`, `applyModelProposals`, tests |

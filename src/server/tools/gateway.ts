@@ -830,6 +830,26 @@ export class ToolGateway {
   private async toolRecon(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResponse> {
     const action = String(args.action ?? '').trim();
     if (!action) return { ok: false, text: 'ERROR: action is required (dns, tls, ports, subdomains, fingerprint, robots, security_headers, cors, methods, sensitive_paths, crawl, js_analysis, openapi, graphql, jwt_analyze, content_discovery, playbook).' };
+    const appSettings = this.deps.settings.get();
+    const discoveryMax = Math.max(1, Math.round(Number(appSettings.discoveryMaxRequests ?? 80) || 80));
+    const freshTask = this.deps.tasks.get(task.id) ?? task;
+    const discoveryUsed = Math.max(0, Math.floor(Number(freshTask.runState?.discoveryActionsUsed ?? 0) || 0));
+    if (discoveryUsed >= discoveryMax) {
+      const ev = this.deps.tasks.addEvent(task.id, { type: 'discovery_budget_exhausted', level: 'warn', source: session.name || role, message: `Discovery budget exhausted (${discoveryUsed}/${discoveryMax}) for recon action "${action}"`, data: { action, used: discoveryUsed, max: discoveryMax } });
+      this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+      return { ok: false, text: `ERROR: discovery action budget exhausted (${discoveryUsed}/${discoveryMax}). Use existing discovered assets/coverage and focus on targeted testing, or explicitly waive remaining discovery work; do not repeat broad recon.`, data: { discoveryBudget: { used: discoveryUsed, max: discoveryMax, remaining: 0 } } };
+    }
+    this.deps.tasks.update(task.id, { runState: { ...(freshTask.runState ?? {}), discoveryActionsUsed: discoveryUsed + 1, discoveryBudgetMax: discoveryMax } });
+    if (discoveryUsed + 1 === discoveryMax) {
+      const ev = this.deps.tasks.addEvent(task.id, { type: 'discovery_budget_warning', level: 'warn', source: session.name || role, message: `Discovery budget reached (${discoveryUsed + 1}/${discoveryMax}); further recon calls will be blocked`, data: { used: discoveryUsed + 1, max: discoveryMax, action } });
+      this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+    }
+    const effectiveArgs: Record<string, unknown> = { ...args };
+    if (action === 'crawl') {
+      const maxDepth = Math.min(4, Math.max(1, Number(appSettings.discoveryMaxDepth ?? 3) || 3));
+      const requestedDepth = Number(effectiveArgs.depth ?? 2) || 2;
+      effectiveArgs.depth = Math.min(requestedDepth, maxDepth);
+    }
     const scope = this.scopeFor(task);
     const ctx = {
       taskId: task.id,
@@ -853,14 +873,14 @@ export class ToolGateway {
       if (!name) return { ok: false, text: 'ERROR: name is required for action "playbook" (web-recon, api-recon, tls-audit).' };
       result = await runPlaybook(name, args, ctx);
     } else {
-      result = await reconAction(action, args, ctx);
+      result = await reconAction(action, effectiveArgs, ctx);
     }
     if (result && (result as Record<string, unknown>).ok === false && /Scope violation|Blocked redirect|Out of scope/i.test(String((result as Record<string, unknown>).error ?? ''))) {
       return this.scopeError(task.id, role, 'drift_recon', String((result as Record<string, unknown>).error));
     }
     try {
-      this.deps.assets.ingestRecon(task.projectId, task.id, action, args, result as Record<string, any>, `recon:${role}`);
-      this.ingestReconCoverageParameters(task, action, args, result as Record<string, any>);
+      this.deps.assets.ingestRecon(task.projectId, task.id, action, effectiveArgs, result as Record<string, any>, `recon:${role}`);
+      this.ingestReconCoverageParameters(task, action, effectiveArgs, result as Record<string, any>);
       const r = result as Record<string, any>;
       const discovered: string[] = [];
       for (const u of [r.url, r.endpoint, args.url]) if (typeof u === 'string' && /^https?:\/\//i.test(u)) discovered.push(u);
@@ -1763,6 +1783,11 @@ export class ToolGateway {
     if (action === 'cycles') {
       const cycles = this.deps.plannerCycles?.list(task.id, Number(args.limit ?? 20)) ?? [];
       return { ok: true, text: cycles.length ? clipJson(cycles, 30000) : 'No planner cycles recorded yet.', data: cycles };
+    }
+    if (action === 'lifecycle' || action === 'lifecycle_state') {
+      const state = planner.lifecycleState(task);
+      const text = [`Lifecycle stage: ${state.stage}`, `Discovery budget: ${state.discoveryBudget.used}/${state.discoveryBudget.max ?? 'unbounded'} used`, ...state.stages.map((x) => `- ${x.stage}: ${x.status} — ${x.summary}${x.recommendations.length ? ` Next: ${x.recommendations[0]}` : ''}`)].join('\n');
+      return { ok: true, text, data: state };
     }
     if (action === 'blockers' || action === 'finish_blockers') {
       const fb = planner.finishBlockers(task);

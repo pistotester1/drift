@@ -1,5 +1,19 @@
 # DRIFT Changelog
 
+## 0.4.0 — Milestone C: lifecycle-wide discovery planning and validated structured hybrid planner proposals
+
+### Lifecycle and discovery workflow
+- Added `PlannerService.lifecycleState(task)` covering discovery → mapping → testing → validation → reporting/complete with stage evidence and recommendations; exposed via `drift_planner action=lifecycle` and task detail API, rendered in dashboard Task Detail coverage tab.
+- `PlannerService.seed()` creates idempotent per-scope-target discovery workflow nodes with budget metadata and re-entrant dedupe; coverage-gap seeding and parameter-aware frontier remain.
+- Added settings `discoveryMaxRequests` (default 80) / `discoveryMaxDepth` (default 3, ASGI bounds), enforced persistent per-task discovery budget in gateway (`task.runState`), warnings/exhaustion events, budget errors, crawl depth clamping and restart persistence.
+
+### Structured hybrid planner proposals
+- Added strict `parsePlannerProposals()` + `applyModelProposals()` validating `<DRIFT_PLANNER_PROPOSALS>` JSON proposals against task scope, existing task nodes, specialists, priorities and reason length; supported `prioritize`, `suppress`, `create_intent`, `close_hypothesis`.
+- Proposal scoring adjustments and decisions measurably affect planner scores/selection; invalid/unknown-node/out-of-scope proposals are rejected. A `hybrid`/`llm` cycle with zero applied proposals is honestly labeled `mode=deterministic` (decision `hybrid_output_labeled_deterministic`); orchestrator prompt requests structured proposals and records parse telemetry. Mock planner emits structured proposals so autonomous tests exercise real hybrid proposal application.
+
+### Verification
+- Added `tests/discovery-lifecycle-0_4_0.test.ts` (2 tests); focused planner/hybrid/autonomous and v5 benchmark suites pass. Product version `0.4.0`; schema remains **6**; historical artifacts untouched.
+
 ## 0.3.2 — Milestone B: parameter-aware coverage intelligence
 
 ### Schema v6 and coverage model

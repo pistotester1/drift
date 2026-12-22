@@ -1,8 +1,16 @@
-# DRIFT Test Report — current pre-1.0 line (0.3.2 Milestone B) with historical records
+# DRIFT Test Report — current pre-1.0 line (0.4.0 Milestone C) with historical records
 
 Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed.
 
-> **Versioning note:** product version is **0.3.2** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema is **6** (schema v5 was used through 0.3.1; 0.3.2 adds the additive parameter-aware coverage migration). The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+> **Versioning note:** product version is **0.4.0** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema is **6** (schema v5 was used through 0.3.1; 0.3.2 adds the additive parameter-aware coverage migration). The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+
+## 0.4.0 Milestone C — lifecycle/discovery planning and structured hybrid planner
+
+- Typecheck: PASS (`npm run typecheck`).
+- New `tests/discovery-lifecycle-0_4_0.test.ts` (2 tests):
+  1. Hybrid proposals: strict parse/validation errors, prioritize+suppress measurably changes scores and selected node, create_intent accepted for in-scope target and rejected out-of-scope, unknown node rejected, hybrid with zero applied proposals/rejected-only/narrative honestly recorded deterministic in ledger/decisions.
+  2. Lifecycle/discovery: settings bounds/clamp, stage progression discovery→mapping/testing, idempotent discovery workflow seed, discovery budget warning at limit and blocked third recon action, lifecycle tool/API exposure, persisted budget across restart with re-auth.
+- Focused regression suites run green: `discovery-lifecycle-0_4_0`, `v4-planner-chains-impact` (hybrid autonomous cycle ledger with structured mock planner proposal), `planner-0_1_1`, `v5-benchmark` (autonomous mock pipeline). Full suite final result recorded at later milestone rollup; schema remains **6**; historical artifacts untouched.
 
 ## 0.3.2 Milestone B — parameter-aware coverage intelligence (schema v6)
 

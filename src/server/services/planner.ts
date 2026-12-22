@@ -46,6 +46,88 @@ export interface PlannerCycleResult {
   cycleId?: string;
 }
 
+export interface PlannerProposal {
+  action: 'prioritize' | 'suppress' | 'create_intent' | 'close_hypothesis';
+  node_id?: string;
+  title?: string;
+  description?: string;
+  target?: string;
+  vuln_class?: string;
+  specialist?: string;
+  priority?: number;
+  reason: string;
+}
+
+export interface ParsedPlannerProposals {
+  found: boolean;
+  proposals: PlannerProposal[];
+  errors: string[];
+}
+
+export interface PlannerLifecycleStage {
+  stage: 'discovery' | 'mapping' | 'testing' | 'validation' | 'reporting' | 'complete';
+  status: 'complete' | 'active' | 'pending' | 'blocked';
+  summary: string;
+  evidence: Record<string, unknown>;
+  recommendations: string[];
+}
+
+export interface PlannerLifecycleState {
+  stage: PlannerLifecycleStage['stage'];
+  stages: PlannerLifecycleStage[];
+  discoveryBudget: { used: number; max: number | null; remaining: number | null };
+  updatedAt: string;
+}
+
+/** Parse strict structured planner proposals from model output. Narrative alone is never treated as proposals. */
+export function parsePlannerProposals(text: string): ParsedPlannerProposals {
+  const raw = String(text ?? '');
+  const errors: string[] = [];
+  const candidates: string[] = [];
+  const block = raw.match(/<DRIFT_PLANNER_PROPOSALS>([\s\S]*?)<\/DRIFT_PLANNER_PROPOSALS>/i);
+  if (block?.[1]) candidates.push(block[1].trim());
+  for (const m of raw.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) if (m[1]) candidates.push(m[1].trim());
+  const objMatches = [...raw.matchAll(/\{[\s\S]*\}/g)].map((m) => m[0]);
+  if (objMatches.length) candidates.push(objMatches[objMatches.length - 1]!);
+  if (!candidates.length) return { found: false, proposals: [], errors: ['no structured planner proposal block found'] };
+  let parsedObj: Record<string, unknown> | null = null;
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (Array.isArray(parsed)) { parsedObj = { proposals: parsed }; break; }
+      if (parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).proposals)) { parsedObj = parsed as Record<string, unknown>; break; }
+    } catch { /* try next candidate */ }
+  }
+  if (!parsedObj) return { found: true, proposals: [], errors: ['structured planner proposals block is not valid JSON with a proposals array'] };
+  const rawProposals = parsedObj.proposals as unknown[];
+  const proposals: PlannerProposal[] = [];
+  const allowedActions = new Set(['prioritize', 'suppress', 'create_intent', 'close_hypothesis']);
+  for (let i = 0; i < rawProposals.slice(0, 12).length; i++) {
+    const item = rawProposals[i];
+    if (!item || typeof item !== 'object') { errors.push(`proposal[${i}] is not an object`); continue; }
+    const o = item as Record<string, unknown>;
+    const action = String(o.action ?? '').trim().toLowerCase() as PlannerProposal['action'];
+    if (!allowedActions.has(action)) { errors.push(`proposal[${i}] has unsupported action "${String(o.action ?? '')}"`); continue; }
+    const reason = String(o.reason ?? '').trim();
+    if (reason.length < 8) { errors.push(`proposal[${i}] ${action} requires reason >= 8 chars`); continue; }
+    if (action === 'create_intent') {
+      const title = String(o.title ?? '').trim();
+      if (title.length < 4) { errors.push(`proposal[${i}] create_intent requires title >= 4 chars`); continue; }
+      const priorityRaw = o.priority !== undefined ? Number(o.priority) : 2;
+      const priority = Number.isFinite(priorityRaw) ? Math.min(3, Math.max(1, Math.round(priorityRaw))) : 2;
+      const target = String(o.target ?? '').trim();
+      if (target && /^[a-z][a-z0-9+.-]*:/i.test(target) && !/^https?:\/\//i.test(target)) { errors.push(`proposal[${i}] create_intent target must be http(s) URL or path`); continue; }
+      proposals.push({ action, title, description: String(o.description ?? '').slice(0, 1000), target, vuln_class: String(o.vuln_class ?? o.vulnClass ?? '').trim().slice(0, 60), specialist: o.specialist ? String(o.specialist).trim().toLowerCase() : undefined, priority, reason: reason.slice(0, 800) });
+    } else {
+      const nodeId = String(o.node_id ?? o.nodeId ?? o.id ?? '').trim();
+      if (!nodeId) { errors.push(`proposal[${i}] ${action} requires node_id`); continue; }
+      proposals.push({ action, node_id: nodeId, reason: reason.slice(0, 800), ...(o.priority !== undefined ? { priority: Math.min(3, Math.max(1, Math.round(Number(o.priority) || 2))) } : {}) });
+    }
+  }
+  if (!rawProposals.length) errors.push('planner proposals array is empty');
+  return { found: true, proposals, errors };
+}
+
 export interface IntentInput {
   title: string;
   description?: string;
@@ -315,6 +397,56 @@ export class PlannerService {
     return { ok: true };
   }
 
+  /** Lifecycle-wide, re-entrant coverage of discovery → mapping → testing → validation → reporting. */
+  lifecycleState(task: Task): PlannerLifecycleState {
+    const assets = this.deps.assets.list({ projectId: task.projectId, limit: 2000 });
+    const endpoints = assets.filter((a) => a.type === 'endpoint');
+    const technologies = assets.filter((a) => a.type === 'technology');
+    const params = this.deps.coverage.listParameters(task.id, { limit: 4000 });
+    const coverage = this.deps.coverage.summary(task.id);
+    const findings = this.deps.findings.list({ taskId: task.id, limit: 1000 });
+    const nodes = this.deps.exploration.list(task.id, { limit: 2000 });
+    const pendingFindings = findings.filter((f) => f.verificationStatus === 'pending' && f.lifecycle === 'candidate').length;
+    const promoted = findings.filter((f) => f.lifecycle === 'promoted').length;
+    const used = Number(task.runState?.discoveryActionsUsed ?? 0) || 0;
+    const maxRaw = Number(task.runState?.discoveryBudgetMax ?? 0);
+    const max = maxRaw > 0 ? maxRaw : null;
+    const discoveryDone = endpoints.length > 0 || coverage.total > 0 || technologies.length > 0;
+    const mappingDone = params.length > 0 && (coverage.total > 0 || coverage.byEndpoint.length > 0);
+    const openCells = coverage.openCells ?? 0;
+    const testingOpen = openCells > 0 || (coverage.parameterGaps?.length ?? 0) > 0 || coverage.gaps.length > 0;
+    const testingDone = (coverage.closedCells ?? 0) > 0 && !testingOpen;
+    const complete = task.status === 'completed' || (task.finishCalled && pendingFindings === 0 && !testingOpen);
+    const highValueGaps = (coverage.parameterGaps ?? []).slice(0, 5).map((g) => `${g.method} ${g.endpoint} ${g.parameter}@${g.location || 'unspecified'} → ${g.missingClasses.join(', ')}${g.missingAuthStates.length ? ` (auth: ${g.missingAuthStates.join(', ')})` : ''}`);
+    const stages: PlannerLifecycleStage[] = [];
+    const addStage = (stage: PlannerLifecycleStage['stage'], completeFlag: boolean, activeFlag: boolean, summary: string, evidence: Record<string, unknown>, recommendations: string[]) => {
+      stages.push({ stage, status: completeFlag ? 'complete' : activeFlag ? 'active' : 'pending', summary, evidence, recommendations });
+    };
+    addStage('discovery', discoveryDone, !discoveryDone,
+      discoveryDone ? `Discovery produced ${endpoints.length} endpoint asset(s), ${technologies.length} technology asset(s).` : 'No endpoint/technology discovery assets recorded yet.',
+      { endpoints: endpoints.length, technologies: technologies.length, coverageCells: coverage.total, discoveryBudgetUsed: used, discoveryBudgetMax: max, openDiscoveryNodes: nodes.filter((n) => n.metadata?.lifecycleStage === 'discovery' && ['open', 'claimed', 'in_progress'].includes(n.status)).length },
+      discoveryDone ? [] : ['Run drift_recon (fingerprint/robots/crawl/openapi/graphql) within the discovery budget before deep testing', 'Record endpoint/parameter assets and initialize coverage inventory']);
+    addStage('mapping', mappingDone, discoveryDone && !mappingDone,
+      mappingDone ? `Mapped ${params.length} parameter(s) across ${coverage.byEndpoint.length} endpoint/method cell group(s).` : discoveryDone ? 'Discovery assets exist but parameter/endpoint coverage mapping is incomplete.' : 'Waiting for discovery assets.',
+      { parameters: params.length, endpointGroups: coverage.byEndpoint.length, locations: params.reduce((acc: Record<string, number>, p) => { const l = p.location || 'unspecified'; acc[l] = (acc[l] ?? 0) + 1; return acc; }, {}) },
+      mappingDone ? [] : ['Ingest OpenAPI/GraphQL parameters and map forms/links/JS parameter leads into the coverage inventory', 'Identify authentication, roles, tenants and object identifiers on mapped endpoints']);
+    const testingActive = discoveryDone && mappingDone && testingOpen;
+    addStage('testing', testingDone, testingActive,
+      testingDone ? `Coverage testing complete: ${coverage.closedCells ?? 0} closed/waived cell(s), no open obligations.` : `Coverage testing open: ${openCells} parameter/auth-state obligation(s), ${coverage.parameterGaps?.length ?? 0} parameter gap(s).`,
+      { closedCells: coverage.closedCells ?? 0, waivedCells: coverage.waivedCells ?? 0, openCells, parameterGaps: coverage.parameterGaps?.length ?? 0 },
+      testingOpen ? ['Close parameter/location/auth-state cells with evidence or justified waivers', ...highValueGaps] : []);
+    addStage('validation', pendingFindings === 0 && (task.finishCalled || task.status === 'completed' || testingDone), !complete && !testingOpen && pendingFindings > 0,
+      pendingFindings > 0 ? `${pendingFindings} candidate finding(s) await independent validation/verification.` : `No candidates pending independent verification (${promoted} promoted finding(s)).`,
+      { pendingCandidates: pendingFindings, totalFindings: findings.length, promoted },
+      pendingFindings > 0 ? [`Run independent validator/verifier stages for ${pendingFindings} pending candidate(s)`] : []);
+    addStage('reporting', complete, testingDone && pendingFindings === 0 && !complete,
+      complete ? 'Assessment finished; findings promoted/reported and limitations recorded.' : testingDone && pendingFindings === 0 ? 'Testing/validation complete; ready for report generation and final review.' : 'Reporting begins after testing and validation obligations are resolved.',
+      { finishCalled: task.finishCalled, promoted, status: task.status },
+      testingDone && pendingFindings === 0 && !complete ? ['Generate final report and review residual limitations/waivers'] : []);
+    const stage: PlannerLifecycleState['stage'] = complete ? 'complete' : !discoveryDone ? 'discovery' : !mappingDone ? 'mapping' : testingOpen ? 'testing' : pendingFindings > 0 ? 'validation' : 'reporting';
+    return { stage, stages, discoveryBudget: { used, max, remaining: max === null ? null : Math.max(0, max - used) }, updatedAt: nowIso() };
+  }
+
   /** Seed coverage/asset hypotheses idempotently with preloaded indexes (no per-node N+1 queries). */
   seed(task: Task): ExplorationNode[] {
     const existing = this.deps.exploration.list(task.id, { limit: 1000 });
@@ -341,6 +473,30 @@ export class PlannerService {
         list.push(entry);
         coverageByEndpoint.set(key, list);
       }
+    }
+    // Lifecycle discovery workflow: create one re-entrant, idempotent discovery node per scope target before deep testing.
+    const scopeTargets = (() => {
+      const out = new Set<string>();
+      for (const sc of task.scope ?? []) if (sc.type === 'url' && /^https?:\/\//i.test(sc.value)) out.add(sc.value.replace(/\/+$/, ''));
+      if (/^https?:\/\//i.test(task.target || '')) out.add(String(task.target).replace(/\/+$/, ''));
+      return [...out].slice(0, 6);
+    })();
+    for (const target of scopeTargets) {
+      if (created >= 6) break;
+      const targetPath = canonicalPath(target);
+      const already = existing.some((n) => canonicalPath(n.target) === targetPath && (n.metadata?.lifecycleStage === 'discovery' || (n.specialist === 'recon' && ['open', 'claimed', 'in_progress', 'done'].includes(n.status))));
+      if (already) continue;
+      const title = `Discovery workflow for ${target}: fingerprint, crawl, OpenAPI/GraphQL mapping`;
+      const candidate = { title, target, specialist: 'recon', direction: normalizeDirection(`lifecycle discovery ${target}`) };
+      if (existing.some((n) => this.nodesAreNearDuplicate(candidate, n).match)) continue;
+      const node = this.deps.exploration.create({
+        taskId: task.id, kind: 'asset_investigation', title, description: `Lifecycle discovery stage for scope target ${target}. Run bounded fingerprint/robots/crawl/OpenAPI/GraphQL recon within the discovery budget, record assets and ingest parameters before deep testing.`,
+        priority: 2, target, vulnClass: 'recon', specialist: 'recon', direction: candidate.direction,
+        skillNames: recommendSkills({ roleId: 'recon', endpoints: [target], profile: task.profile, limit: 4 }),
+        expectedEvidence: 'Recon traffic/assets and recorded coverage/parameter inventory for this scope target.',
+        metadata: { lifecycleStage: 'discovery', discoveryWorkflow: true, budget: this.lifecycleState(task).discoveryBudget }, createdBy: 'planner_lifecycle', maxAttempts: 2,
+      });
+      existing.push(node); createdNodes.push(node); created++;
     }
     const frontier = this.deps.coverage.intelligenceFrontier(task.id);
     for (const gap of frontier) {
@@ -680,6 +836,8 @@ export class PlannerService {
     const rationale: string[] = [];
     let score = (4 - node.priority) * 10;
     rationale.push(`base priority P${node.priority} => ${(4 - node.priority) * 10}`);
+    const plannerBoost = Math.max(-30, Math.min(30, Number(node.metadata?.plannerBoost ?? 0) || 0));
+    if (plannerBoost !== 0) { score += plannerBoost; rationale.push(`planner structured proposal adjustment ${plannerBoost > 0 ? '+' : ''}${plannerBoost}`); }
     if (node.status === 'in_progress' || node.status === 'claimed') { score += 3; rationale.push('work/lease in progress +3'); }
     if (HIGH_VALUE_RE.test(node.target.toLowerCase())) { score += 9; rationale.push('high-value auth/API/tenant/business endpoint +9'); }
     if (node.kind === 'chain_hypothesis') { score += 10; rationale.push('verified findings may compose into higher impact +10'); }
@@ -858,8 +1016,83 @@ export class PlannerService {
     return selected;
   }
 
+  private proposalTargetAllowed(task: Task, target: string): boolean {
+    const t = String(target ?? '').trim();
+    if (!t) return true;
+    if (t.startsWith('/')) return true;
+    let u: URL;
+    try { u = new URL(t); } catch { return false; }
+    if (!/^https?:$/.test(u.protocol)) return false;
+    const host = u.hostname.toLowerCase();
+    for (const sc of task.scope ?? []) {
+      const value = String(sc.value ?? '').trim();
+      if (!value) continue;
+      try {
+        const su = new URL(value.includes('://') ? value : `http://${value}`);
+        if (su.hostname.toLowerCase() === host || (sc.allowSubdomains && host.endsWith('.' + su.hostname.toLowerCase()))) return true;
+      } catch { /* ignore invalid scope entry */ }
+    }
+    return false;
+  }
+
+  applyModelProposals(task: Task, proposals: PlannerProposal[]): { applied: Array<Record<string, unknown>>; rejected: Array<Record<string, unknown>>; decisions: Array<Record<string, unknown>>; created: ExplorationNode[] } {
+    const applied: Array<Record<string, unknown>> = [];
+    const rejected: Array<Record<string, unknown>> = [];
+    const decisions: Array<Record<string, unknown>> = [];
+    const created: ExplorationNode[] = [];
+    for (const p of proposals.slice(0, 12)) {
+      try {
+        if (p.action === 'create_intent') {
+          const title = String(p.title ?? '').trim();
+          const target = String(p.target ?? '').trim();
+          if (title.length < 4 || p.reason.trim().length < 8) throw new Error('invalid create_intent title/reason');
+          if (!this.proposalTargetAllowed(task, target)) throw new Error(`target "${target}" is outside task scope`);
+          const spec = this.validateSpecialist(p.specialist ?? '');
+          if (!spec.ok) throw new Error(spec.error);
+          const pr = this.normalizePriority(p.priority ?? 2);
+          if (!pr.ok) throw new Error(pr.error);
+          const specialist = spec.id || inferSpecialist(p.vuln_class ?? '', target);
+          const res = this.addIntent(task, { title, description: String(p.description ?? p.reason).slice(0, 1000), target, vulnClass: p.vuln_class ?? '', specialist, priority: pr.value, kind: 'intent', createdBy: 'planner_model', metadata: { plannerProposalReason: p.reason, plannerProposalAt: nowIso(), plannerBoost: 5 } });
+          if (!res.ok || !res.node || res.duplicate) { rejected.push({ proposal: p, reason: res.error ?? 'duplicate direction' }); decisions.push({ action: 'reject_proposal', proposalAction: p.action, reason: res.error ?? 'duplicate direction' }); continue; }
+          if (res.node) created.push(res.node);
+          applied.push({ action: p.action, nodeId: res.node.id, title });
+          decisions.push({ action: 'apply_proposal_create_intent', nodeId: res.node.id, title, specialist, priority: pr.value, reason: p.reason });
+          continue;
+        }
+        const nodeId = String(p.node_id ?? '');
+        const node = this.deps.exploration.resolve(task.id, nodeId);
+        if (!node || node.taskId !== task.id) throw new Error(`node ${nodeId} not found for this task`);
+        if (p.action === 'prioritize' || p.action === 'suppress') {
+          if (!['open', 'failed', 'claimed', 'in_progress'].includes(node.status)) throw new Error(`node ${node.id} is not active (${node.status})`);
+          const delta = p.action === 'prioritize' ? Math.min(20, Math.max(5, Number(p.priority ?? 2) === 1 ? 20 : 12)) : -25;
+          const baseBoost = Number(node.metadata?.plannerBoost ?? 0) || 0;
+          const plannerBoost = Math.max(-30, Math.min(30, baseBoost + delta));
+          const updated = this.deps.exploration.update(task.id, node.id, { metadata: { ...(node.metadata ?? {}), plannerBoost, plannerProposalReason: p.reason, plannerProposalAction: p.action, plannerProposedAt: nowIso(), ...(p.priority ? { plannerProposedPriority: p.priority } : {}) } });
+          applied.push({ action: p.action, nodeId: node.id, plannerBoost, reason: p.reason });
+          decisions.push({ action: `apply_proposal_${p.action}`, nodeId: node.id, plannerBoost, reason: p.reason, title: updated?.title });
+          continue;
+        }
+        if (p.action === 'close_hypothesis') {
+          if (node.kind !== 'hypothesis') throw new Error(`node ${node.id} is not a hypothesis`);
+          if (node.status === 'closed') throw new Error('hypothesis already closed');
+          const res = this.upsertHypothesis(task, { id: node.id, status: 'closed', closeReason: `planner model: ${p.reason}`.slice(0, 900) });
+          if (!res.ok || !res.node) throw new Error(res.error ?? 'hypothesis close failed');
+          applied.push({ action: p.action, nodeId: node.id, reason: p.reason });
+          decisions.push({ action: 'apply_proposal_close_hypothesis', nodeId: node.id, reason: p.reason });
+          continue;
+        }
+        throw new Error('unsupported proposal');
+      } catch (err) {
+        const reason = (err as Error).message;
+        rejected.push({ proposal: p, reason });
+        decisions.push({ action: 'reject_proposal', proposalAction: p.action, nodeId: p.node_id ?? null, reason });
+      }
+    }
+    return { applied, rejected, decisions, created };
+  }
+
   /** One deterministic planning round with trigger handling, recovery, graph seeding, scoring and cycle ledger. */
-  planCycle(task: Task, opts: { trigger?: string; detail?: Record<string, unknown>; maxDispatch?: number; mode?: 'deterministic' | 'hybrid' | 'llm'; model?: string; promptVersionId?: string; tokensIn?: number; tokensOut?: number; cost?: number; now?: Date; maxCycles?: number } = {}): PlannerCycleResult {
+  planCycle(task: Task, opts: { trigger?: string; detail?: Record<string, unknown>; maxDispatch?: number; mode?: 'deterministic' | 'hybrid' | 'llm'; model?: string; promptVersionId?: string; tokensIn?: number; tokensOut?: number; cost?: number; now?: Date; maxCycles?: number; modelProposals?: PlannerProposal[]; modelProposalErrors?: string[] } = {}): PlannerCycleResult {
     const started = Date.now();
     const trigger = opts.trigger ?? 'manual';
     const recovered = this.recoverExpiredLeases(task, { now: opts.now });
@@ -868,6 +1101,15 @@ export class PlannerService {
     const decisions: Array<Record<string, unknown>> = [];
     for (const r of recovered) decisions.push({ action: 'recover_lease', nodeId: r.id, status: r.status, reason: r.metadata?.lastError ?? 'lease expired' });
     for (const g of generated) decisions.push({ action: 'create_node', nodeId: g.id, kind: g.kind, title: g.title, specialist: g.specialist, trigger });
+    let proposalResult: ReturnType<PlannerService['applyModelProposals']> | null = null;
+    if (opts.modelProposals?.length) {
+      proposalResult = this.applyModelProposals(task, opts.modelProposals);
+      generated.push(...proposalResult.created);
+      decisions.push(...proposalResult.decisions);
+    }
+    if (opts.modelProposalErrors?.length) {
+      for (const e of opts.modelProposalErrors.slice(0, 5)) decisions.push({ action: 'model_proposal_validation_error', reason: e });
+    }
     if (trigger === 'hypothesis_falsified' && opts.detail?.hypothesisId) {
       const existing = this.deps.exploration.get(String(opts.detail.hypothesisId));
       if (existing && existing.taskId === task.id && existing.status !== 'closed') {
@@ -884,8 +1126,13 @@ export class PlannerService {
     if (budgetBlocked) decisions.push({ action: 'cycle_budget_exhausted', maxCycles: maxPriorCycles });
     const scores = allScored.slice(0, 25).map((x) => ({ nodeId: x.node.id, title: x.node.title, score: x.score, reason: x.reason, rationale: x.rationale, specialist: x.node.specialist, status: x.node.status, expectedImpact: x.expectedImpact, novelty: x.novelty, confidence: x.confidence, cost: x.cost, dependenciesSatisfied: x.dependenciesSatisfied, blockedBy: x.blockedBy }));
     for (const s of selected) decisions.push({ action: 'select_dispatch', nodeId: s.node.id, specialist: s.node.specialist, score: s.score, rationale: s.rationale });
-    const summary = `[${trigger}] round ${cycleCount + 1}: ${allScored.length} open candidate(s), ${recovered.length} lease(s) recovered, ${generated.length} node(s) generated, ${selected.length} selected for dispatch${budgetBlocked ? ' (cycle budget exhausted)' : ''}.` + (allScored[0] ? ` Top: ${allScored[0].node.title} (score ${allScored[0].score}).` : '');
-    const mode = opts.mode ?? 'deterministic';
+    const requestedMode = opts.mode ?? 'deterministic';
+    const appliedProposals = proposalResult?.applied.length ?? 0;
+    const mode: PlannerCycleResult['mode'] = (requestedMode === 'hybrid' || requestedMode === 'llm') && appliedProposals === 0 ? 'deterministic' : requestedMode;
+    if ((requestedMode === 'hybrid' || requestedMode === 'llm') && appliedProposals === 0) decisions.push({ action: 'hybrid_output_labeled_deterministic', reason: 'no validated structured planner proposal affected selection' });
+    if (appliedProposals > 0) decisions.push({ action: 'model_proposals_applied', count: appliedProposals, requestedMode });
+    if (appliedProposals > 0) decisions.push({ action: 'model_proposals_selection_effect', appliedCount: appliedProposals, selectedNodeIds: selected.map((x) => x.node.id) });
+    const summary = `[${trigger}] round ${cycleCount + 1}: ${allScored.length} open candidate(s), ${recovered.length} lease(s) recovered, ${generated.length} node(s) generated, ${selected.length} selected for dispatch${appliedProposals ? `, ${appliedProposals} model proposal(s) applied` : ''}${budgetBlocked ? ' (cycle budget exhausted)' : ''}${mode !== requestedMode ? ' (hybrid model output had no validated effect; deterministic mode)' : ''}.` + (allScored[0] ? ` Top: ${allScored[0].node.title} (score ${allScored[0].score}).` : '');
     let cycleId: string | undefined;
     try {
       const cycle = this.deps.plannerCycles?.create({ taskId: task.id, trigger, mode, model: opts.model ?? '', promptVersionId: opts.promptVersionId ?? null, summary, decisions, selected: selected.map((s) => ({ nodeId: s.node.id, title: s.node.title, specialist: s.node.specialist, score: s.score, rationale: s.rationale })), scores, tokensIn: opts.tokensIn ?? 0, tokensOut: opts.tokensOut ?? 0, cost: opts.cost ?? 0, durationMs: Date.now() - started });

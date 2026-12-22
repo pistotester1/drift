@@ -34,7 +34,8 @@ import type { ImpactRepo } from '../repositories/impact.js';
 import type { PromotionRetestRepo, LifecycleEventRepo } from '../repositories/promotion.js';
 import type { PolicyRepo } from '../repositories/policies.js';
 import type { LifecycleService } from '../services/lifecycle.js';
-import type { PlannerService } from '../services/planner.js';
+import { parsePlannerProposals } from '../services/planner.js';
+import type { PlannerProposal, PlannerService } from '../services/planner.js';
 import type { ChainEngine } from '../services/chains.js';
 import type { ImpactEngine } from '../services/impact.js';
 import type { PlaybookLoadRepo } from '../repositories/playbooks.js';
@@ -1780,8 +1781,8 @@ export class Orchestrator {
     await this.runVerificationLoop(taskId);
   }
 
-  private async runPlannerLlmReasoning(taskId: string, cycleNumber = 1): Promise<{ text: string; model: string; promptVersionId: string; runId: string; tokensIn: number; tokensOut: number; cost: number; costBasis: string; turns: number }> {
-    const zero = { text: '', model: '', promptVersionId: '', runId: '', tokensIn: 0, tokensOut: 0, cost: 0, costBasis: 'unknown', turns: 0 };
+  private async runPlannerLlmReasoning(taskId: string, cycleNumber = 1): Promise<{ text: string; model: string; promptVersionId: string; runId: string; tokensIn: number; tokensOut: number; cost: number; costBasis: string; turns: number; proposals: PlannerProposal[]; proposalErrors: string[]; proposalsFound: boolean }> {
+    const zero = { text: '', model: '', promptVersionId: '', runId: '', tokensIn: 0, tokensOut: 0, cost: 0, costBasis: 'unknown', turns: 0, proposals: [] as PlannerProposal[], proposalErrors: [] as string[], proposalsFound: false };
     let task = this.deps.tasks.get(taskId);
     if (!task || task.status !== 'running' || task.stopRequested) return zero;
     const holder: { run: ActiveRun | null } = { run: null };
@@ -1795,8 +1796,10 @@ export class Orchestrator {
       `Autonomous continuous planning cycle ${cycleNumber} for task ${taskId} ("${task.title}").`,
       'You are the specialized planner model. Inspect scope, exploration graph, frontier, coverage gaps, assets, findings, worker collab reports and hypotheses. Use drift_planner actions to record goals/hypotheses/intents, close falsified directions with a reason (never duplicate closed directions), and produce a concise ranked rationale for the highest-value next work items.',
       `Current graph summary:\n${this.deps.planner.graphSummary(task)}`,
-      `Coverage: ${JSON.stringify(this.deps.coverage.summary(taskId).byStatus)} gaps=${this.deps.coverage.summary(taskId).gaps.length}`,
+      `Coverage: status=${JSON.stringify(this.deps.coverage.summary(taskId).byStatus)} gaps=${this.deps.coverage.summary(taskId).gaps.length} parameterGaps=${this.deps.coverage.summary(taskId).parameterGaps?.length ?? 0}`,
+      `Lifecycle state: ${JSON.stringify(this.deps.planner.lifecycleState(task).stages.map((x) => ({ stage: x.stage, status: x.status, summary: x.summary })))}`,
       'Return a short PLANNER SUMMARY with the top 1-3 actions and expected evidence. Do not call drift_finish.',
+      'You MUST include a machine-readable proposal block with your final response using exactly this format:\n<DRIFT_PLANNER_PROPOSALS>{"proposals":[{"action":"prioritize","node_id":"xpl_...","priority":1,"reason":"why this existing node should receive priority"},{"action":"suppress","node_id":"xpl_...","reason":"why this existing node is low value/duplicative"},{"action":"create_intent","title":"...","target":"https://... or /path","vuln_class":"authz","specialist":"authz","priority":1,"reason":"why a new work item is needed"},{"action":"close_hypothesis","node_id":"xpl_...","reason":"why falsified/duplicative"}]}</DRIFT_PLANNER_PROPOSALS>\nProposals are validated server-side against task scope, existing nodes, specialists and priorities; only applied proposals may affect dispatch and otherwise the cycle is honestly recorded as deterministic. Never invent node IDs or targets outside scope.',
     ].join('\n\n');
     await this.withControl(taskId, async () => {
       const t = this.deps.tasks.get(taskId);
@@ -1807,8 +1810,10 @@ export class Orchestrator {
     if (!run) return zero;
     const info = await run.settle;
     run.settleInfo = info;
+    const text = run.lastAssistantText || '';
+    const parsedProposals = parsePlannerProposals(text);
     const metrics = {
-      text: run.lastAssistantText || '',
+      text,
       model: run.model,
       promptVersionId: run.promptVersionId,
       runId: run.runDbId,
@@ -1817,6 +1822,9 @@ export class Orchestrator {
       cost: run.runCost,
       costBasis: run.runCostBasis,
       turns: run.turns,
+      proposals: parsedProposals.proposals,
+      proposalErrors: parsedProposals.errors,
+      proposalsFound: parsedProposals.found,
     };
     await this.cleanupRun(run);
     await this.deps.browser.closeRole(taskId, 'planner', { wipeProfile: true }).catch(() => undefined);
@@ -1884,6 +1892,8 @@ export class Orchestrator {
         tokensIn: plannerMetrics?.tokensIn ?? 0,
         tokensOut: plannerMetrics?.tokensOut ?? 0,
         cost: plannerMetrics?.cost ?? 0,
+        modelProposals: plannerMetrics?.proposals ?? [],
+        modelProposalErrors: plannerMetrics ? [...plannerMetrics.proposalErrors, ...(plannerMetrics.proposalsFound && !plannerMetrics.proposals.length ? ['planner model returned no valid structured proposals'] : !plannerMetrics.proposalsFound ? ['planner model returned narrative without structured proposals block'] : [])] : [],
       });
       cyclesExecuted++;
       const plan = cycle.selected.filter((x) => {
@@ -1899,7 +1909,7 @@ export class Orchestrator {
           level: 'info',
           source: 'planner',
           message: `Planner cycle ${cycle.round}: selected ${plan.length} high-value frontier item(s) for autonomous investigation (${cycle.mode}); trigger=${trigger}${drained.length ? `, +${drained.length} queued trigger(s)` : ''}`,
-          data: { items: plan.map((x) => ({ nodeId: x.node.id, title: x.node.title, specialist: x.node.specialist, score: x.score, reason: x.reason, confidence: x.confidence, cost: x.cost })), cycleId: cycle.cycleId, round: cycle.round, trigger: cycle.trigger, mode: cycle.mode, plannerSummary: trunc(plannerMetrics?.text ?? '', 800), triggerCount: drained.length, generated: cycle.generated.length, recovered: cycle.recovered.length, ledgerMetrics },
+          data: { items: plan.map((x) => ({ nodeId: x.node.id, title: x.node.title, specialist: x.node.specialist, score: x.score, reason: x.reason, confidence: x.confidence, cost: x.cost })), cycleId: cycle.cycleId, round: cycle.round, trigger: cycle.trigger, mode: cycle.mode, plannerSummary: trunc(plannerMetrics?.text ?? '', 1200), modelProposals: plannerMetrics ? { found: plannerMetrics.proposalsFound, parsed: plannerMetrics.proposals.length, errors: plannerMetrics.proposalErrors.slice(0, 5) } : null, triggerCount: drained.length, generated: cycle.generated.length, recovered: cycle.recovered.length, ledgerMetrics },
         });
         this.deps.tasks.addCheckpoint(taskId, 'autonomous_plan', { at: nowIso(), items: plan.map((x) => x.node.id), cycleId: cycle.cycleId, trigger: cycle.trigger, round: cycle.round, mode: cycle.mode, ledgerMetrics });
         this.emitTask(taskId);

@@ -119,7 +119,7 @@ test('CLI v3: providers probe, settings limits, tasks test/coverage/traffic/tool
   const cov = await cliJson(['tasks', 'coverage', task.id]);
   assert.ok(cov.summary.total >= 2);
   assert.ok(cov.entries.some((e: any) => e.vulnClass === 'xss' && e.status === 'candidate'));
-  const rec = await cliJson(['tasks', 'coverage', task.id, '--record', '--endpoint', '/manual', '--method', 'POST', '--vuln-class', 'business_logic', '--status', 'negative', '--notes', 'operator cell']);
+  const rec = await cliJson(['tasks', 'coverage', task.id, '--record', '--endpoint', '/manual', '--method', 'POST', '--vuln-class', 'business_logic', '--status', 'negative', '--parameter', 'role', '--location', 'json', '--waiver-reason', 'Operator CLI fixture records a cell without captured traffic evidence.', '--notes', 'operator cell']);
   assert.equal(rec.entry.endpoint, '/manual');
   assert.equal(rec.entry.method, 'POST');
   const covText = await runCli(base(['tasks', 'coverage', task.id]));
@@ -171,7 +171,7 @@ test('CLI v3: providers probe, settings limits, tasks test/coverage/traffic/tool
 
   // System health JSON includes v3 governor/adapters
   const healthJson = await cliJson(['system', 'health']);
-  assert.equal(healthJson.version, '0.3.1');
+  assert.equal(healthJson.version, '0.3.2');
   assert.ok(healthJson.governor);
   assert.ok(healthJson.adapters.length === 9);
 

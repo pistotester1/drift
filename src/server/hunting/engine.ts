@@ -26,7 +26,7 @@ export interface TestActionOutput {
   observations: TestObservation[];
   data: Record<string, unknown>;
   text: string;
-  coverage?: Array<{ endpoint: string; method: string; vulnClass: string; identity?: string; status: 'tested' | 'negative' | 'candidate' | 'verified' | 'falsified' | 'blocked' | 'skipped'; result: string; notes?: string; evidenceTrafficIds?: string[] }>;
+  coverage?: Array<{ endpoint: string; method: string; vulnClass: string; identity?: string; identityFp?: string; parameter?: string; location?: string; authState?: string; role?: string; methodology?: string; source?: string; waiverReason?: string; status: 'tested' | 'negative' | 'candidate' | 'verified' | 'falsified' | 'blocked' | 'skipped'; result: string; notes?: string; evidenceTrafficIds?: string[]; evidenceArtifactIds?: string[] }>;
 }
 
 function canary(prefix = 'drift'): string {
@@ -195,7 +195,7 @@ async function xssScan(url: string, args: Record<string, unknown>, ctx: HttpTool
           if (!cspResult.allowed) { inertReason = `raw markup reflected but CSP blocks inline script execution (${cspResult.reason.slice(0, 120)})`; continue; }
         }
         candidate = {
-          status: 'candidate', vulnClass: 'xss', endpoint: baseURL.origin + baseURL.pathname, method, parameter: p.name,
+          status: 'candidate', vulnClass: 'xss', endpoint: baseURL.pathname, method, parameter: p.name,
           confidence: ctx.context === 'script-tag' || ctx.context === 'html-event-handler' ? 'high' : 'medium',
           summary: `Unencoded HTML/JS payload reflected in active ${ctx.context} context for parameter "${p.name}".`,
           details: { context: ctx.context, contextReason: ctx.reason, payloadSent: payload, marker, reflectedSnippet: around.slice(0, 500), baselineStatus: baseline.status, attackStatus: res.status, baselineBytes: baseline.body_bytes, attackBytes: res.body_bytes, csp: csp || null },
@@ -208,13 +208,13 @@ async function xssScan(url: string, args: Record<string, unknown>, ctx: HttpTool
     }
     if (!candidate) {
       observations.push({
-        status: 'negative', vulnClass: 'xss', endpoint: baseURL.origin + baseURL.pathname, method, parameter: p.name, confidence: 'medium',
+        status: 'negative', vulnClass: 'xss', endpoint: baseURL.pathname, method, parameter: p.name, confidence: 'medium',
         summary: inertReason ? `Parameter "${p.name}": ${inertReason}; not executable XSS.` : reflectedEncoded ? `Parameter "${p.name}" reflects marker (${reflectedEncoded}) but executable HTML/event payload was not observed raw.` : `No reflection of XSS canary payloads for parameter "${p.name}".`,
         details: { testedPayloads: safePayloads.length, reflection: reflectedEncoded, inertReason, baselineStatus: baseline.status },
         evidenceTrafficIds: rawEvidence(baseline), negativeControl: { baselineStatus: baseline.status, baselineBytes: baseline.body_bytes },
       });
     } else observations.push(candidate);
-    coverage.push({ endpoint: baseURL.origin + baseURL.pathname, method, vulnClass: 'xss', identity: String(args.session ?? 'default'), status: candidate ? 'candidate' : 'negative', result: candidate ? 'reflected-raw' : 'no-raw-reflection', notes: `parameter=${p.name}`, evidenceTrafficIds: candidate?.evidenceTrafficIds.slice(-1) ?? rawEvidence(baseline) });
+    coverage.push({ endpoint: baseURL.pathname, method, vulnClass: 'xss', identity: String(args.session ?? 'default'), parameter: p.name, location: p.location, status: candidate ? 'candidate' : 'negative', result: candidate ? 'reflected-raw' : 'no-raw-reflection', notes: `parameter=${p.name}`, evidenceTrafficIds: candidate?.evidenceTrafficIds ?? rawEvidence(baseline) });
   }
   const cands = observations.filter((o) => o.status === 'candidate');
   return { ok: true, action: 'xss_scan', observations, coverage, data: { url, testedParameters: params.length, candidates: cands.length, results: observations.map((o) => ({ parameter: o.parameter, status: o.status, summary: o.summary, evidenceTrafficIds: o.evidenceTrafficIds })) }, text: `XSS scan tested ${params.length} parameter(s) on ${url}: ${cands.length} candidate(s), ${observations.length - cands.length} negative. Use drift_save_finding with the cited traffic IDs after manual/browser confirmation.` };
@@ -333,7 +333,7 @@ async function injectionScan(action: string, url: string, args: Record<string, u
         evidenceTrafficIds: [...rawEvidence(base0), ...rawEvidence(res)],
         negativeControl: { baselineStatus: base0.status, baselineBodyHash: responseSummary(base0).bodyHash, attackStatus: res.status, attackBodyHash: responseSummary(res).bodyHash },
       });
-      coverage.push({ endpoint, method, vulnClass, identity: String(args.session ?? 'default'), status: 'candidate', result: verdict.detail.slice(0, 180), notes: `parameter=${param}`, evidenceTrafficIds: rawEvidence(res) });
+      coverage.push({ endpoint, method, vulnClass, identity: String(args.session ?? 'default'), parameter: param, location, status: 'candidate', result: verdict.detail.slice(0, 180), notes: `parameter=${param}`, evidenceTrafficIds: rawEvidence(res) });
       break;
     }
   }
@@ -380,7 +380,7 @@ async function injectionScan(action: string, url: string, args: Record<string, u
           evidenceTrafficIds: [...rawEvidence(base0), ...rawEvidence(baselineResults[1] ?? base0), ...tResList.flatMap(rawEvidence), ...fResList.flatMap(rawEvidence)],
           negativeControl: { baselineStatus: base0.status, baselineStable, repeats, falsePayload: fPayload, echoStrippingApplied: true },
         });
-        coverage.push({ endpoint, method, vulnClass: 'sqli', identity: String(args.session ?? 'default'), status: 'candidate', result: 'repeated-boolean-differential', notes: `parameter=${param};repeats=${repeats}`, evidenceTrafficIds: [...tResList.flatMap(rawEvidence), ...fResList.flatMap(rawEvidence)] });
+        coverage.push({ endpoint, method, vulnClass: 'sqli', identity: String(args.session ?? 'default'), parameter: param, location, status: 'candidate', result: 'repeated-boolean-differential', notes: `parameter=${param};repeats=${repeats}`, evidenceTrafficIds: [...tResList.flatMap(rawEvidence), ...fResList.flatMap(rawEvidence)] });
         break;
       }
     }
@@ -393,7 +393,7 @@ async function injectionScan(action: string, url: string, args: Record<string, u
       evidenceTrafficIds: rawEvidence(base0),
       negativeControl: { baselineStatus: base0.status, baselineBodyHash: responseSummary(base0).bodyHash },
     });
-    coverage.push({ endpoint, method, vulnClass, identity: String(args.session ?? 'default'), status: 'negative', result: 'no-indicator', notes: `parameter=${param}`, evidenceTrafficIds: rawEvidence(base0) });
+    coverage.push({ endpoint, method, vulnClass, identity: String(args.session ?? 'default'), parameter: param, location, status: 'negative', result: 'no-indicator', notes: `parameter=${param}`, evidenceTrafficIds: rawEvidence(base0) });
   }
   const cands = observations.filter((o) => o.status === 'candidate');
   return { ok: true, action, observations, coverage, data: { url, endpoint, parameter: param, method, location, testedPayloads: payloads.length, candidates: cands.length, baseline: responseSummary(base0), results: observations.map((o) => ({ status: o.status, confidence: o.confidence, summary: o.summary, payload: o.details.payload, evidenceTrafficIds: o.evidenceTrafficIds })) }, text: `${action} on ${url} parameter "${param}": ${cands.length} candidate(s), ${observations.length - cands.length} negative.` };
@@ -420,7 +420,7 @@ async function genericScan(action: string, url: string, args: Record<string, unk
       const baselineSafe = !String(baseRes.headers?.location ?? '').includes(`${c}.example`) && !(baseRes.body ?? '').includes(`${c}.example`);
       if (redirected && baselineSafe) {
         observations.push({ status: 'candidate', vulnClass: 'open_redirect', endpoint, method, parameter: param, confidence: 'high', summary: `HTTP 3xx Location redirect to attacker-controlled host via "${param}" (baseline control with local target did not redirect externally).`, details: { payload: attackUrl, status: res.status, location: loc || null, locationHost: locHost, baselineStatus: baseRes.status, baselineLocation: baseLoc || null }, evidenceTrafficIds: [...rawEvidence(baseRes), ...rawEvidence(res)], negativeControl: { sameSiteLocation: false, baselineSafe } });
-        coverage.push({ endpoint, method, vulnClass: 'open_redirect', status: 'candidate', result: 'external-redirect', notes: `parameter=${param}`, evidenceTrafficIds: rawEvidence(res) });
+        coverage.push({ endpoint, method, vulnClass: 'open_redirect', parameter: param, location: String(args.location ?? 'query'), status: 'candidate', result: 'external-redirect', notes: `parameter=${param}`, evidenceTrafficIds: [...rawEvidence(baseRes), ...rawEvidence(res)] });
         break;
       }
     }
@@ -440,14 +440,14 @@ async function genericScan(action: string, url: string, args: Record<string, unk
       const statusOk = Number(res.status ?? 0) >= 200 && Number(res.status ?? 0) < 300;
       if (reflected && acac === 'true' && statusOk && hasCreds && info.strong && concrete.length > 0) {
         observations.push({ status: 'candidate', vulnClass: 'cors', endpoint, method, confidence: 'high', summary: `CORS exactly reflects ${origin === 'null' ? 'null' : 'arbitrary'} Origin with credentials enabled on an authenticated 2xx response containing concrete sensitive values; validate cross-origin readability.`, details: { origin, acao, acac, status: res.status, sensitiveKeys: concrete.slice(0, 5).map((v) => v.key), baselineAcao: corsBaseline.headers?.['access-control-allow-origin'] ?? null, authenticatedRequest: hasCreds }, evidenceTrafficIds: [...rawEvidence(corsBaseline), ...rawEvidence(res)] });
-        coverage.push({ endpoint, method, vulnClass: 'cors', status: 'candidate', result: 'reflected-origin-with-credentials', evidenceTrafficIds: rawEvidence(res) });
+        coverage.push({ endpoint, method, vulnClass: 'cors', parameter: 'Origin', location: 'header', status: 'candidate', result: 'reflected-origin-with-credentials', evidenceTrafficIds: [...rawEvidence(corsBaseline), ...rawEvidence(res)] });
         break;
       }
     }
     if (!observations.length) {
       const reason = sawWildcardCreds ? 'wildcard ACAO with credentials is browser-rejected and not valid credentialed CORS proof' : !hasCreds ? 'request carried no credential headers (authenticated sensitive access not demonstrated)' : 'no exact untrusted-origin reflection with credentials on a sensitive 2xx response observed';
       observations.push({ status: 'negative', vulnClass: 'cors', endpoint, method, confidence: 'medium', summary: `No exploitable credentialed CORS reflection observed (${reason}).`, details: { originsTested: origins, sawWildcardCreds, authenticatedRequest: hasCreds }, evidenceTrafficIds: [...rawEvidence(corsBaseline)], negativeControl: { origins, authenticatedRequest: hasCreds } });
-      coverage.push({ endpoint, method, vulnClass: 'cors', status: 'negative', result: 'no-reflected-credentials', evidenceTrafficIds: rawEvidence(corsBaseline) });
+      coverage.push({ endpoint, method, vulnClass: 'cors', parameter: 'Origin', location: 'header', status: 'negative', result: 'no-reflected-credentials', evidenceTrafficIds: rawEvidence(corsBaseline) });
     }
   } else if (action === 'host_header') {
     const c = canary('hh');
@@ -461,7 +461,7 @@ async function genericScan(action: string, url: string, args: Record<string, unk
       const baselineHas = (hostBaseline.body ?? '').includes(payloadHost) || String(hostBaseline.headers?.location ?? '').includes(payloadHost);
       if (!baselineHas && (body.includes(payloadHost) || loc.includes(payloadHost))) {
         observations.push({ status: 'candidate', vulnClass: 'host_header', endpoint, method, confidence: 'medium', summary: `Injected host header (${Object.keys(hdrs)[0]}) was reflected in the response and absent from baseline control; assess cache poisoning, password-reset or absolute-URL impact.`, details: { header: hdrs, reflectedIn: loc.includes(payloadHost) ? 'location' : 'body', status: res.status }, evidenceTrafficIds: [...rawEvidence(hostBaseline), ...rawEvidence(res)] });
-        coverage.push({ endpoint, method, vulnClass: 'host_header', status: 'candidate', result: 'host-header-reflected', evidenceTrafficIds: rawEvidence(res) });
+        coverage.push({ endpoint, method, vulnClass: 'host_header', parameter: 'Host', location: 'header', status: 'candidate', result: 'host-header-reflected', evidenceTrafficIds: [...rawEvidence(hostBaseline), ...rawEvidence(res)] });
         break;
       }
     }
@@ -513,7 +513,7 @@ async function genericScan(action: string, url: string, args: Record<string, unk
           evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res), ...rawEvidence(replay)],
           negativeControl: { baselineStatus: baseline.status, baselineBytes: baseline.body_bytes, replayWithoutHeader: true, replayReflected },
         });
-        coverage.push({ endpoint, method, vulnClass: 'cache_poisoning', identity: String(args.session ?? 'default'), status: 'candidate', result: 'unkeyed-header-cached-replay', notes: `header=${Object.keys(hdr)[0]}`, evidenceTrafficIds: [...rawEvidence(res), ...rawEvidence(replay)] });
+        coverage.push({ endpoint, method, vulnClass: 'cache_poisoning', identity: String(args.session ?? 'default'), location: 'header', status: 'candidate', result: 'unkeyed-header-cached-replay', notes: `header=${Object.keys(hdr)[0]}`, evidenceTrafficIds: [...rawEvidence(res), ...rawEvidence(replay)] });
         break;
       }
       lastUnconfirmed = { header: hdr, status: res.status, cacheability: cacheInfo, baseline: responseSummary(baseline), poison: responseSummary(res), replay: responseSummary(replay), replayCacheIndicators, replayReflected, replayHashSameAsPoison, replayCacheHit, reason: !cacheInfo.cacheable ? `reflection present but response not cacheable (${cacheInfo.reason})` : !replayReflected ? 'poisoned reflection did not survive sequential replay without the header' : 'replay lacked shared-cache/HIT/age confirmation' };
@@ -528,7 +528,7 @@ async function genericScan(action: string, url: string, args: Record<string, unk
         if (res.status === 200 && /text\/html/.test(String(res.headers?.['content-type'] ?? '')) && body.length > 500) {
           if (cacheInfo.cacheable) {
             observations.push({ status: 'candidate', vulnClass: 'cache_deception', endpoint: target, method, confidence: 'low', summary: `Path ${p} returned a cacheable 200 HTML body with sensitive-looking content at a static extension — verify shared-cache behavior and authenticated data exposure.`, details: { path: p, bytes: res.body_bytes, cacheability: cacheInfo }, evidenceTrafficIds: rawEvidence(res) });
-            coverage.push({ endpoint: target, method, vulnClass: 'cache_deception', status: 'candidate', result: 'static-extension-cacheable-html', evidenceTrafficIds: rawEvidence(res) });
+            coverage.push({ endpoint: target, method, vulnClass: 'cache_deception', location: 'path', status: 'candidate', result: 'static-extension-cacheable-html', evidenceTrafficIds: rawEvidence(res) });
           } else {
             observations.push({ status: 'negative', vulnClass: 'cache_deception', endpoint: target, method, confidence: 'medium', summary: `Static-extension path returned HTML but response is not cacheable (${cacheInfo.reason}); no cache deception candidate.`, details: { path: p, cacheability: cacheInfo }, evidenceTrafficIds: rawEvidence(res) });
           }
@@ -542,7 +542,7 @@ async function genericScan(action: string, url: string, args: Record<string, unk
         details: { poisonHeadersTested: poisonHeaders.length, cacheBuster, unkeyedReflectionSeen, lastUnconfirmed },
         evidenceTrafficIds: rawEvidence(baseline), negativeControl: { cacheBuster, replayChecked: true },
       });
-      coverage.push({ endpoint, method, vulnClass: 'cache_poisoning', identity: String(args.session ?? 'default'), status: unkeyedReflectionSeen ? 'tested' : 'negative', result: unkeyedReflectionSeen ? 'unkeyed-reflection-not-cached' : 'no-reflection', evidenceTrafficIds: rawEvidence(baseline) });
+      coverage.push({ endpoint, method, vulnClass: 'cache_poisoning', identity: String(args.session ?? 'default'), location: 'header', status: unkeyedReflectionSeen ? 'tested' : 'negative', result: unkeyedReflectionSeen ? 'unkeyed-reflection-not-cached' : 'no-reflection', evidenceTrafficIds: rawEvidence(baseline) });
     }
   } else if (action === 'hpp') {
     const param = String(args.parameter ?? '').trim();
@@ -572,10 +572,10 @@ async function genericScan(action: string, url: string, args: Record<string, unk
     const dupUsesSecond = dupBody.includes(b) && (jsonScalarEquals(dupBody, b) || !dupBody.trim().startsWith('{'));
     if (singleBody !== dupBody && dupUsesSecond && !jsonScalarEquals(singleBody, b)) {
       observations.push({ status: 'candidate', vulnClass: 'hpp', endpoint, method, parameter: param, confidence: 'low', summary: `Duplicate parameter handling differs (single vs repeated "${param}"); review whether second value overrides authorization or validates inconsistently.`, details: { singleStatus: single.status, duplicateStatus: dup.status, singleBytes: single.body_bytes, duplicateBytes: dup.body_bytes, containsSecondValue: dupBody.includes(b) }, evidenceTrafficIds: [...rawEvidence(single), ...rawEvidence(dup)] });
-      coverage.push({ endpoint, method, vulnClass: 'hpp', status: 'candidate', result: 'parameter-differential', notes: `parameter=${param}`, evidenceTrafficIds: rawEvidence(dup) });
+      coverage.push({ endpoint, method, vulnClass: 'hpp', parameter: param, location: String(args.location ?? 'query'), status: 'candidate', result: 'parameter-differential', notes: `parameter=${param}`, evidenceTrafficIds: [...rawEvidence(single), ...rawEvidence(dup)] });
     } else {
       observations.push({ status: 'negative', vulnClass: 'hpp', endpoint, method, parameter: param, confidence: 'medium', summary: 'No observable duplicate-parameter differential for the tested value.', details: {}, evidenceTrafficIds: [...rawEvidence(single), ...rawEvidence(dup)] });
-      coverage.push({ endpoint, method, vulnClass: 'hpp', status: 'negative', result: 'no-differential', notes: `parameter=${param}`, evidenceTrafficIds: rawEvidence(dup) });
+      coverage.push({ endpoint, method, vulnClass: 'hpp', parameter: param, location: String(args.location ?? 'query'), status: 'negative', result: 'no-differential', notes: `parameter=${param}`, evidenceTrafficIds: [...rawEvidence(single), ...rawEvidence(dup)] });
     }
   } else if (action === 'prototype_pollution') {
     const c = canary('pp');
@@ -594,19 +594,19 @@ async function genericScan(action: string, url: string, args: Record<string, unk
       if (polluted) {
         hit = true;
         observations.push({ status: 'candidate', vulnClass: 'prototype_pollution', endpoint, method, confidence: 'low', summary: `Prototype-pollution-shaped payload "${payload}" changed response/status; verify with side-effect or reflection control.`, details: { payload, status: res.status, baselineStatus: baseline.status }, evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)] });
-        coverage.push({ endpoint, method, vulnClass: 'prototype_pollution', status: 'candidate', result: 'suspicious-response-change', evidenceTrafficIds: rawEvidence(res) });
+        coverage.push({ endpoint, method, vulnClass: 'prototype_pollution', location: String(args.location ?? 'query'), status: 'candidate', result: 'suspicious-response-change', evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)] });
         break;
       }
     }
     if (!hit) {
       observations.push({ status: 'negative', vulnClass: 'prototype_pollution', endpoint, method, confidence: 'low', summary: 'No observable prototype pollution effect for harmless marker payloads.', details: { payloadsTested: payloads.length }, evidenceTrafficIds: rawEvidence(baseline) });
-      coverage.push({ endpoint, method, vulnClass: 'prototype_pollution', status: 'negative', result: 'no-effect', evidenceTrafficIds: rawEvidence(baseline) });
+      coverage.push({ endpoint, method, vulnClass: 'prototype_pollution', location: String(args.location ?? 'query'), status: 'negative', result: 'no-effect', evidenceTrafficIds: rawEvidence(baseline) });
     }
   }
   if (!observations.length) {
     const vc = action === 'open_redirect' ? 'open_redirect' : action === 'host_header' ? 'host_header' : action;
     observations.push({ status: 'negative', vulnClass: vc, endpoint, method, confidence: 'medium', summary: `No ${action.replace(/_/g, ' ')} indicator observed for the controlled payloads.`, details: { action }, evidenceTrafficIds: [], negativeControl: { controlledPayloads: true } });
-    coverage.push({ endpoint, method, vulnClass: vc, status: 'negative', result: 'no-indicator', evidenceTrafficIds: [] });
+    coverage.push({ endpoint, method, vulnClass: vc, status: 'negative', result: 'no-indicator', waiverReason: 'controlled action completed with no differential evidence captured', evidenceTrafficIds: [] });
   }
   const cands = observations.filter((o) => o.status === 'candidate');
   return { ok: true, action, observations, coverage, data: { url, candidates: cands.length, results: observations.map((o) => ({ status: o.status, vulnClass: o.vulnClass, confidence: o.confidence, summary: o.summary, evidenceTrafficIds: o.evidenceTrafficIds })) }, text: `${action} on ${url}: ${cands.length} candidate(s), ${observations.length - cands.length} negative.` };
@@ -648,8 +648,11 @@ async function authzMatrix(args: Record<string, unknown>, ctx: HttpToolContext):
       const c = cell;
       const sum = c.summary as Record<string, unknown>;
       const baselineSum = baseline.summary as Record<string, unknown>;
+      const cellHeaders = (identities.find((x) => String(x.name ?? '') === c.identity)?.headers as Record<string, string> | undefined) ?? {};
+      const cellHasAuth = Object.keys(cellHeaders).some((k) => /^(?:cookie|authorization|x-api-key|api-key)$/i.test(k));
+      const cellAuthState = !cellHasAuth ? 'anonymous' : 'other_identity';
       if (sum.error || !sum.status) {
-        coverage.push({ endpoint: epPath, method, vulnClass: 'authz', identity: c.identity, status: 'blocked', result: String(sum.error ?? 'no response'), evidenceTrafficIds: rawEvidence(c.res) });
+        coverage.push({ endpoint: epPath, method, vulnClass: 'authz', identity: c.identity, authState: cellAuthState, status: 'blocked', result: String(sum.error ?? 'no response'), evidenceTrafficIds: rawEvidence(c.res) });
         continue;
       }
       const sameData = sum.status === baselineSum.status && sum.status === 200 && sum.normalizedBodyHash === baselineSum.normalizedBodyHash && Number(sum.bytes) > 2;
@@ -687,7 +690,7 @@ async function authzMatrix(args: Record<string, unknown>, ctx: HttpToolContext):
         negativeControl: { baselineStatus: baselineSum.status, testedStatus: sum.status },
       };
       observations.push(obs);
-      coverage.push({ endpoint: epPath, method, vulnClass: 'authz', identity: c.identity, status: candidate ? 'candidate' : 'negative', result: candidate ? 'cross-identity-access' : `http-${sum.status}`, notes: truncText(summaryText || obs.summary, 300), evidenceTrafficIds: rawEvidence(c.res) });
+      coverage.push({ endpoint: epPath, method, vulnClass: 'authz', identity: c.identity, authState: cellAuthState, status: candidate ? 'candidate' : 'negative', result: candidate ? 'cross-identity-access' : `http-${sum.status}`, notes: truncText(summaryText || obs.summary, 300), evidenceTrafficIds: [...rawEvidence(baseline.res), ...rawEvidence(c.res)] });
     }
   }
   const cands = observations.filter((o) => o.status === 'candidate');
@@ -778,7 +781,7 @@ async function massAssignment(args: Record<string, unknown>, ctx: HttpToolContex
         evidenceTrafficIds: [...rawEvidence(baselineGet), ...rawEvidence(basePost), ...rawEvidence(res), ...rawEvidence(readback)],
         negativeControl: { baselineStatus: basePost.status, baselineReadbackStatus: baselineGet.status, baselineField, readbackField },
       });
-      coverage.push({ endpoint, method, vulnClass: 'mass_assignment', identity: String(session ?? 'default'), status: 'candidate', result: `persisted-field:${field}`, notes: `parameter=${field}`, evidenceTrafficIds: rawEvidence(readback) });
+      coverage.push({ endpoint, method, vulnClass: 'mass_assignment', identity: String(session ?? 'default'), parameter: field, location: 'json', status: 'candidate', result: `persisted-field:${field}`, notes: `parameter=${field}`, evidenceTrafficIds: [...rawEvidence(baselineGet), ...rawEvidence(readback)] });
       break;
     }
     if (accepted && reflectedInResponse && !persisted) {
@@ -789,10 +792,10 @@ async function massAssignment(args: Record<string, unknown>, ctx: HttpToolContex
   if (!observations.length) {
     if (inconclusiveDetail) {
       observations.push({ status: 'inconclusive', vulnClass: 'mass_assignment', endpoint, method, confidence: 'low', summary: `Mass-assignment inconclusive: ${inconclusiveDetail}.`, details: { ...(lastReflected ?? {}), testedFields: probeFields.map(([f]) => f), baselineReadbackStatus: baselineGet.status, baselineReadbackSnippet: truncText(baseGetBody, 300) }, evidenceTrafficIds: [...rawEvidence(baselineGet), ...rawEvidence(basePost)], negativeControl: { baselineStatus: basePost.status, baselineReadbackStatus: baselineGet.status } });
-      coverage.push({ endpoint, method, vulnClass: 'mass_assignment', identity: String(session ?? 'default'), status: 'tested', result: 'response-echo-not-persisted', evidenceTrafficIds: rawEvidence(baselineGet) });
+      coverage.push({ endpoint, method, vulnClass: 'mass_assignment', identity: String(session ?? 'default'), parameter: String(probeFields[0]?.[0] ?? ''), location: 'json', status: 'tested', result: 'response-echo-not-persisted', evidenceTrafficIds: [...rawEvidence(baselineGet), ...rawEvidence(basePost)] });
     } else {
       observations.push({ status: 'negative', vulnClass: 'mass_assignment', endpoint, method, confidence: 'medium', summary: `No privileged over-posted field was persisted across ${probeFields.length} tested field(s) (baseline read-back HTTP ${baselineGet.status}, mutation HTTP ${basePost.status}).`, details: { testedFields: probeFields.map(([f]) => f), baselineStatus: basePost.status, baselineReadbackStatus: baselineGet.status }, evidenceTrafficIds: [...rawEvidence(baselineGet), ...rawEvidence(basePost)], negativeControl: { baselineStatus: basePost.status, baselineReadbackStatus: baselineGet.status } });
-      coverage.push({ endpoint, method, vulnClass: 'mass_assignment', identity: String(session ?? 'default'), status: 'negative', result: 'no-persisted-privileged-fields', evidenceTrafficIds: rawEvidence(baselineGet) });
+      coverage.push({ endpoint, method, vulnClass: 'mass_assignment', identity: String(session ?? 'default'), parameter: '', location: 'json', status: 'negative', result: 'no-persisted-privileged-fields', evidenceTrafficIds: [...rawEvidence(baselineGet), ...rawEvidence(basePost)] });
     }
   }
   const cands = observations.filter((o) => o.status === 'candidate');
@@ -854,7 +857,7 @@ async function idorScan(args: Record<string, unknown>, ctx: HttpToolContext): Pr
         evidenceTrafficIds: [...(ownerBaseline ? rawEvidence(ownerBaseline) : []), ...rawEvidence(attack)],
         negativeControl: { ownerBaselineStatus: ownerSummary?.status, ownerBaselineBytes: ownerSummary?.bytes, attackerStatus: sum.status, attackerBytes: sum.bytes, sameBodyAsOwner: !distinctFromOwner },
       });
-      coverage.push({ endpoint, method, vulnClass: 'idor', identity: attackerSession ?? 'attacker-no-session', status: 'candidate', result: 'cross-object-sensitive-access', notes: `id=${String(obj.id ?? ids[i])}`, evidenceTrafficIds: rawEvidence(attack) });
+      coverage.push({ endpoint, method, vulnClass: 'idor', identity: attackerSession ?? 'attacker-no-session', parameter: 'id', location: 'path', status: 'candidate', result: 'cross-object-sensitive-access', notes: `id=${String(obj.id ?? ids[i])}`, evidenceTrafficIds: [...(ownerBaseline ? rawEvidence(ownerBaseline) : []), ...rawEvidence(attack)] });
       break;
     }
   }
@@ -980,7 +983,7 @@ async function workflowRun(args: Record<string, unknown>, ctx: HttpToolContext):
     const expectedStatus = step.expect_status !== undefined ? (Array.isArray(step.expect_status) ? step.expect_status.map(Number) : [Number(step.expect_status)]) : null;
     const expectationMet = !expectedStatus || expectedStatus.includes(Number(res.status));
     results.push({ step: i + 1, name, method, url: redactUrl(url), status: res.status ?? null, expectationMet, expectedStatus, bytes: sum.bytes, jsonKeys: sum.jsonKeys, extracted, trafficId: res.traffic_id });
-    coverage.push({ endpoint: pathOf(url), method, vulnClass: String(step.vuln_class ?? args.vuln_class ?? 'business_logic'), identity: String(step.session ?? args.session ?? 'default'), status: expectationMet ? 'tested' : 'candidate', result: expectationMet ? `http-${res.status}` : `unexpected-http-${res.status}`, notes: name, evidenceTrafficIds: rawEvidence(res) });
+    coverage.push({ endpoint: pathOf(url), method, vulnClass: String(step.vuln_class ?? args.vuln_class ?? 'business_logic'), identity: String(step.session ?? args.session ?? 'default'), parameter: String(step.parameter ?? ''), location: String(step.location ?? ''), status: expectationMet ? 'tested' : 'candidate', result: expectationMet ? `http-${res.status}` : `unexpected-http-${res.status}`, notes: name, evidenceTrafficIds: rawEvidence(res) });
     if (!expectationMet) {
       failedStep = true;
       if (step.expectation_failure_is_finding !== false) {
@@ -1243,7 +1246,7 @@ async function jwtTrust(args: Record<string, unknown>, ctx: HttpToolContext): Pr
   }
   if (!controlsDenied) {
     observations.push({ status: 'inconclusive', vulnClass: 'jwt', endpoint, method, confidence: 'low', summary: 'JWT trust probe inconclusive: anonymous or malformed-token control was not clearly denied, so acceptance cannot be attributed to a token-trust flaw.', details: { anonymousStatus: anonymous.status, malformedStatus: malformed.status, anonymousSensitive: looksSensitiveOrPrivileged(anonymous.body), malformedSensitive: looksSensitiveOrPrivileged(malformed.body) }, evidenceTrafficIds: [...rawEvidence(anonymous), ...rawEvidence(malformed)], negativeControl: { anonymousStatus: anonymous.status, malformedStatus: malformed.status } });
-    coverage.push({ endpoint, method, vulnClass: 'jwt', identity: String(args.session ?? 'default'), status: 'tested', result: 'controls-not-denied', evidenceTrafficIds: rawEvidence(anonymous) });
+    coverage.push({ endpoint, method, vulnClass: 'jwt', identity: String(args.session ?? 'default'), parameter: String(args.cookie_name ?? 'Authorization'), location: args.cookie_name ? 'cookie' : 'header', status: 'tested', result: 'controls-not-denied', evidenceTrafficIds: [...rawEvidence(anonymous), ...rawEvidence(malformed)] });
   } else if (acceptedTests.length) {
     for (const hit of acceptedTests) {
       observations.push({
@@ -1253,11 +1256,11 @@ async function jwtTrust(args: Record<string, unknown>, ctx: HttpToolContext): Pr
         evidenceTrafficIds: [...rawEvidence(anonymous), ...rawEvidence(malformed), ...rawEvidence(hit.res)],
         negativeControl: { anonymousStatus: anonymous.status, malformedStatus: malformed.status, controlsDenied: true },
       });
-      coverage.push({ endpoint, method, vulnClass: 'jwt', identity: String(args.session ?? 'default'), status: 'candidate', result: hit.label, evidenceTrafficIds: [...rawEvidence(malformed), ...rawEvidence(hit.res)] });
+      coverage.push({ endpoint, method, vulnClass: 'jwt', identity: String(args.session ?? 'default'), parameter: String(args.cookie_name ?? 'Authorization'), location: args.cookie_name ? 'cookie' : 'header', status: 'candidate', result: hit.label, evidenceTrafficIds: [...rawEvidence(malformed), ...rawEvidence(hit.res)] });
     }
   } else {
     observations.push({ status: 'negative', vulnClass: 'jwt', endpoint, method, confidence: 'medium', summary: `No JWT trust bypass observed across ${Math.min(tests.length, 14)} mutation(s) (alg=none/expired/weak-secret/key-confusion as applicable); anonymous and malformed-token controls denied.${suppliedToken ? '' : ' Supply token/secret/public_key to exercise additional cases.'}`, details: { tests: tests.map((t) => t.label), anonymousStatus: anonymous.status, malformedStatus: malformed.status, suppliedTokenProvided: Boolean(suppliedToken), secretProvided: Boolean(args.secret), publicKeyProvided: Boolean(args.public_key) }, evidenceTrafficIds: [...rawEvidence(anonymous), ...rawEvidence(malformed)], negativeControl: { anonymousStatus: anonymous.status, malformedStatus: malformed.status } });
-    coverage.push({ endpoint, method, vulnClass: 'jwt', identity: String(args.session ?? 'default'), status: 'negative', result: 'no-trust-bypass', evidenceTrafficIds: rawEvidence(malformed) });
+    coverage.push({ endpoint, method, vulnClass: 'jwt', identity: String(args.session ?? 'default'), parameter: String(args.cookie_name ?? 'Authorization'), location: args.cookie_name ? 'cookie' : 'header', status: 'negative', result: 'no-trust-bypass', evidenceTrafficIds: [...rawEvidence(anonymous), ...rawEvidence(malformed)] });
   }
   const cands = observations.filter((o) => o.status === 'candidate');
   return { ok: true, action: 'jwt_trust', observations, coverage, data: { url, candidates: cands.length, tests: tests.map((t) => t.label), acceptedCases: acceptedTests.map((t) => t.label), anonymousStatus: anonymous.status, malformedStatus: malformed.status }, text: `JWT trust probe on ${method} ${redactUrl(url)}: ${cands.length} candidate(s); tested ${Math.min(tests.length, 14)} mutation(s), controls anonymous=${anonymous.status} malformed=${malformed.status}.` };
@@ -1320,13 +1323,13 @@ async function oauthRedirect(args: Record<string, unknown>, ctx: HttpToolContext
         evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)],
         negativeControl: { baselineStatus: baseline.status, baselineLocation: baselineLoc, legitRedirectUri: legit },
       });
-      coverage.push({ endpoint, method, vulnClass: 'oauth', identity: String(args.session ?? 'default'), status: 'candidate', result: `redirect-uri-accepted:${variant.label}`, notes: `parameter=${redirectParam}`, evidenceTrafficIds: rawEvidence(res) });
+      coverage.push({ endpoint, method, vulnClass: 'oauth', identity: String(args.session ?? 'default'), parameter: redirectParam, location: 'query', status: 'candidate', result: `redirect-uri-accepted:${variant.label}`, notes: `parameter=${redirectParam}`, evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)] });
       break;
     }
   }
   if (!observations.length) {
     observations.push({ status: 'negative', vulnClass: 'oauth', endpoint, method, parameter: redirectParam, confidence: 'medium', summary: `No redirect_uri validation bypass observed across ${attackUris.length} manipulation(s); legit redirect baseline HTTP ${baseline.status}${baselineLoc ? ` -> ${redactUrl(baselineLoc)}` : ''}.`, details: { legitRedirectUri: legit, testedVariants: attackUris.map((x) => x.label), baselineStatus: baseline.status, baselineLocation: baselineLoc || null }, evidenceTrafficIds: rawEvidence(baseline), negativeControl: { legitRedirectUri: legit, baselineStatus: baseline.status } });
-    coverage.push({ endpoint, method, vulnClass: 'oauth', identity: String(args.session ?? 'default'), status: 'negative', result: 'redirect-uri-validation-enforced', evidenceTrafficIds: rawEvidence(baseline) });
+    coverage.push({ endpoint, method, vulnClass: 'oauth', identity: String(args.session ?? 'default'), parameter: redirectParam, location: 'query', status: 'negative', result: 'redirect-uri-validation-enforced', evidenceTrafficIds: rawEvidence(baseline) });
   }
   const cands = observations.filter((o) => o.status === 'candidate');
   return { ok: true, action: 'oauth_redirect', observations, coverage, data: { url, redirectParam, legitRedirectUri: legit, candidates: cands.length, baselineStatus: baseline.status, baselineLocation: baselineLoc || null }, text: `OAuth redirect_uri probe on ${method} ${redactUrl(url)}: ${cands.length} candidate(s) across ${attackUris.length} manipulation(s).` };
@@ -1385,7 +1388,7 @@ async function graphqlAuthz(args: Record<string, unknown>, ctx: HttpToolContext)
       evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(baseline), ...rawEvidence(attack)],
       negativeControl: { controlStatus: control.status, controlHasSensitive: cInfo.sensitive.length > 0, baselineStatus: baseline.status, baselineSensitiveFields: bInfo.sensitive },
     });
-    coverage.push({ endpoint, method: 'POST', vulnClass: 'graphql_authz', identity: String(args.session ?? 'default'), status: 'candidate', result: 'sensitive-graphql-data-authorization-gap', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(attack)] });
+    coverage.push({ endpoint, method: 'POST', vulnClass: 'graphql_authz', identity: String(args.session ?? 'default'), parameter: String(args.operation_name ?? 'graphql_operation'), location: 'graphql', status: 'candidate', result: 'sensitive-graphql-data-authorization-gap', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(attack)] });
   }
   // GraphQL batching / alias amplification check: array payload with repeated operations.
   const batchQueries = Array.isArray(args.batch_queries) ? (args.batch_queries as unknown[]).map(String) : args.batch === true ? [query, query, query] : null;
@@ -1404,10 +1407,10 @@ async function graphqlAuthz(args: Record<string, unknown>, ctx: HttpToolContext)
         evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(batch)],
         negativeControl: { controlStatus: control.status, batchCount },
       });
-      coverage.push({ endpoint, method: 'POST', vulnClass: 'graphql_authz', identity: String(args.session ?? 'default'), status: 'candidate', result: `graphql-batch-${batchCount}-ops`, evidenceTrafficIds: rawEvidence(batch) });
+      coverage.push({ endpoint, method: 'POST', vulnClass: 'graphql_authz', identity: String(args.session ?? 'default'), parameter: String(args.operation_name ?? 'graphql_operation'), location: 'graphql', status: 'candidate', result: `graphql-batch-${batchCount}-ops`, evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(batch)] });
     } else if (!candidate) {
       observations.push({ status: 'negative', vulnClass: 'graphql_authz', endpoint, method: 'POST', confidence: 'medium', summary: `GraphQL batching check rejected or returned no sensitive data for a batch of ${batchQueries.length} operation(s).`, details: { batchStatus: batch.status, batchCount, sensitiveFields: batchInfo.sensitive }, evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(batch)], negativeControl: { controlStatus: control.status, batchCount } });
-      coverage.push({ endpoint, method: 'POST', vulnClass: 'graphql_authz', identity: String(args.session ?? 'default'), status: 'negative', result: 'batch-not-accepted', evidenceTrafficIds: rawEvidence(batch) });
+      coverage.push({ endpoint, method: 'POST', vulnClass: 'graphql_authz', identity: String(args.session ?? 'default'), parameter: String(args.operation_name ?? 'graphql_operation'), location: 'graphql', status: 'negative', result: 'batch-not-accepted', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(batch)] });
     }
   }
   if (!observations.length) {
@@ -1418,7 +1421,7 @@ async function graphqlAuthz(args: Record<string, unknown>, ctx: HttpToolContext)
       evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(baseline), ...rawEvidence(attack)],
       negativeControl: { controlStatus: control.status, baselineStatus: baseline.status },
     });
-    coverage.push({ endpoint, method: 'POST', vulnClass: 'graphql_authz', identity: String(args.session ?? 'default'), status: 'negative', result: 'no-authz-gap', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(attack)] });
+    coverage.push({ endpoint, method: 'POST', vulnClass: 'graphql_authz', identity: String(args.session ?? 'default'), parameter: String(args.operation_name ?? 'graphql_operation'), location: 'graphql', status: 'negative', result: 'no-authz-gap', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(attack)] });
   }
   const cands = observations.filter((o) => o.status === 'candidate');
   return { ok: true, action: 'graphql_authz', observations, coverage, data: { url, candidates: cands.length, control: { status: control.status, sensitive: cInfo.sensitive }, baseline: { status: baseline.status, sensitive: bInfo.sensitive }, attack: { status: attack.status, sensitive: aInfo.sensitive } }, text: `GraphQL authorization probe on ${redactUrl(url)}: ${cands.length} candidate(s); control=${control.status}, baseline=${baseline.status}, attack=${attack.status}.` };
@@ -1495,10 +1498,10 @@ async function fileUpload(args: Record<string, unknown>, ctx: HttpToolContext): 
         evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(attack), ...rawEvidence(readback)],
         negativeControl: { baselineUploadStatus: baseline.status, baselineFilename: safeName, baselineRetrievalMarker: false },
       });
-      coverage.push({ endpoint, method, vulnClass: 'file_upload', identity: String(args.session ?? 'default'), status: 'candidate', result: 'dangerous-upload-served-active', notes: `filename=${filename}`, evidenceTrafficIds: [...rawEvidence(attack), ...rawEvidence(readback)] });
+      coverage.push({ endpoint, method, vulnClass: 'file_upload', identity: String(args.session ?? 'default'), parameter: field, location: 'form', status: 'candidate', result: 'dangerous-upload-served-active', notes: `filename=${filename}`, evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(attack), ...rawEvidence(readback)] });
     } else if (uploadOk && markerPresent) {
       observations.push({ status: 'inconclusive', vulnClass: 'file_upload', endpoint, method, parameter: field, confidence: 'low', summary: `Uploaded file retrieved (HTTP ${readback.status}, content-type "${contentType || 'unknown'}") but active execution/rendering context was not demonstrated; may be served safely/inertly.`, details: { filename, uploadStatus: attack.status, retrievalUrl, retrievalStatus: readback.status, retrievalContentType: contentType, markerPresent }, evidenceTrafficIds: [...rawEvidence(attack), ...rawEvidence(readback)], negativeControl: { baselineUploadStatus: baseline.status } });
-      coverage.push({ endpoint, method, vulnClass: 'file_upload', identity: String(args.session ?? 'default'), status: 'tested', result: 'retrieved-inactive-or-unknown-type', notes: `filename=${filename}`, evidenceTrafficIds: rawEvidence(readback) });
+      coverage.push({ endpoint, method, vulnClass: 'file_upload', identity: String(args.session ?? 'default'), parameter: field, location: 'form', status: 'tested', result: 'retrieved-inactive-or-unknown-type', notes: `filename=${filename}`, evidenceTrafficIds: [...rawEvidence(attack), ...rawEvidence(readback)] });
     }
   }
   if (!observations.length) {
@@ -1509,7 +1512,7 @@ async function fileUpload(args: Record<string, unknown>, ctx: HttpToolContext): 
       evidenceTrafficIds: readback ? [...rawEvidence(baseline), ...rawEvidence(attack), ...rawEvidence(readback)] : [...rawEvidence(baseline), ...rawEvidence(attack)],
       negativeControl: { baselineUploadStatus: baseline.status, retrievalUrl },
     });
-    coverage.push({ endpoint, method, vulnClass: 'file_upload', identity: String(args.session ?? 'default'), status: uploadOk && !readback ? 'tested' : 'negative', result: uploadOk && !readback ? 'uploaded-no-retrieval-proof' : 'upload-rejected-or-inactive', evidenceTrafficIds: rawEvidence(attack) });
+    coverage.push({ endpoint, method, vulnClass: 'file_upload', identity: String(args.session ?? 'default'), parameter: field, location: 'form', status: uploadOk && !readback ? 'tested' : 'negative', result: uploadOk && !readback ? 'uploaded-no-retrieval-proof' : 'upload-rejected-or-inactive', evidenceTrafficIds: rawEvidence(attack) });
   }
   const cands = observations.filter((o) => o.status === 'candidate');
   return { ok: true, action: 'file_upload', observations, coverage, data: { url, filename, field, candidates: cands.length, uploadStatus: attack.status, baselineUploadStatus: baseline.status, retrievalUrl, retrievalStatus: readback?.status ?? null, retrievalContentType: readback?.headers?.['content-type'] ?? null }, text: `File upload probe on ${method} ${redactUrl(url)} field "${field}": ${cands.length} candidate(s); upload HTTP ${attack.status}, readback ${readback ? `HTTP ${readback.status}` : 'none'}.` };
@@ -1544,10 +1547,10 @@ async function fileDownload(args: Record<string, unknown>, ctx: HttpToolContext)
       evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(baseline), ...rawEvidence(attack)],
       negativeControl: { controlStatus: control.status, controlSensitive: sensitiveFileRe.test(control.body ?? ''), baselineStatus: baseline.status, baselineSensitive: baselineHasSensitive },
     });
-    coverage.push({ endpoint, method, vulnClass: 'file_download', identity: String(args.session ?? 'default'), status: 'candidate', result: sensitive ? 'sensitive-file-download' : 'unauthorized-file-download', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(attack)] });
+    coverage.push({ endpoint, method, vulnClass: 'file_download', identity: String(args.session ?? 'default'), parameter: 'file', location: 'path', status: 'candidate', result: sensitive ? 'sensitive-file-download' : 'unauthorized-file-download', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(attack)] });
   } else {
     observations.push({ status: 'negative', vulnClass: 'file_download', endpoint, method, confidence: 'medium', summary: `No unauthorized file download observed (control HTTP ${control.status}, baseline HTTP ${baseline.status}, attack HTTP ${attack.status}, sensitive=${sensitive}, fileLike=${fileLike}).`, details: { controlStatus: control.status, baselineStatus: baseline.status, attackStatus: attack.status, attackContentType: attack.headers?.['content-type'] ?? null, sensitive, fileLike }, evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(baseline), ...rawEvidence(attack)], negativeControl: { controlStatus: control.status, baselineStatus: baseline.status } });
-    coverage.push({ endpoint, method, vulnClass: 'file_download', identity: String(args.session ?? 'default'), status: 'negative', result: 'no-unauthorized-file-download', evidenceTrafficIds: rawEvidence(attack) });
+    coverage.push({ endpoint, method, vulnClass: 'file_download', identity: String(args.session ?? 'default'), parameter: 'file', location: 'path', status: 'negative', result: 'no-unauthorized-file-download', evidenceTrafficIds: rawEvidence(attack) });
   }
   const cands = observations.filter((o) => o.status === 'candidate');
   return { ok: true, action: 'file_download', observations, coverage, data: { url, candidates: cands.length, controlStatus: control.status, baselineStatus: baseline.status, attackStatus: attack.status, attackContentType: attack.headers?.['content-type'] ?? null }, text: `File download probe on ${redactUrl(url)}: ${cands.length} candidate(s); control=${control.status}, baseline=${baseline.status}, attack=${attack.status}.` };
@@ -1590,7 +1593,7 @@ async function websocketAuthz(args: Record<string, unknown>, ctx: HttpToolContex
       evidenceTrafficIds: [...rawEvidence(deniedPlain), ...rawEvidence(control), ...rawEvidence(baseline)],
       negativeControl: { controlHeadersEmpty: true, baselineStatus: baseline.status, controlStatus: control.status, plainControlStatus: deniedPlain.status },
     });
-    coverage.push({ endpoint, method: 'GET', vulnClass: 'websocket', identity: 'anonymous', status: 'candidate', result: 'unauthenticated-101-upgrade', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(baseline)] });
+    coverage.push({ endpoint, method: 'GET', vulnClass: 'websocket', identity: 'anonymous', location: 'header', status: 'candidate', result: 'unauthenticated-101-upgrade', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(baseline)] });
   }
   if (baselineOk && is101(crossOrigin) && attackOrigin !== origin) {
     observations.push({
@@ -1600,11 +1603,11 @@ async function websocketAuthz(args: Record<string, unknown>, ctx: HttpToolContex
       evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(deniedPlain), ...rawEvidence(control), ...rawEvidence(crossOrigin)],
       negativeControl: { controlStatus: control.status, origin, attackOrigin, plainControlStatus: deniedPlain.status },
     });
-    coverage.push({ endpoint, method: 'GET', vulnClass: 'websocket', identity: String(args.session ?? 'default'), status: 'candidate', result: 'cross-origin-101-upgrade', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(crossOrigin)] });
+    coverage.push({ endpoint, method: 'GET', vulnClass: 'websocket', identity: String(args.session ?? 'default'), location: 'header', status: 'candidate', result: 'cross-origin-101-upgrade', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(crossOrigin)] });
   }
   if (!observations.length) {
     observations.push({ status: 'negative', vulnClass: 'websocket', endpoint, method: 'GET', confidence: 'medium', summary: `WebSocket handshake authorization enforced in tested cases: baseline legit-origin HTTP ${baseline.status}, unauthenticated control HTTP ${control.status}, credentialed attacker-origin HTTP ${crossOrigin.status}.`, details: { baselineStatus: baseline.status, controlStatus: control.status, crossOriginStatus: crossOrigin.status, crossOriginNoCredsStatus: crossOriginNoCreds.status, origin, attackOrigin }, evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(control), ...rawEvidence(crossOrigin)], negativeControl: { controlStatus: control.status, crossOriginStatus: crossOrigin.status } });
-    coverage.push({ endpoint, method: 'GET', vulnClass: 'websocket', identity: String(args.session ?? 'default'), status: 'negative', result: 'handshake-authorization-enforced', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(crossOrigin)] });
+    coverage.push({ endpoint, method: 'GET', vulnClass: 'websocket', identity: String(args.session ?? 'default'), location: 'header', status: 'negative', result: 'handshake-authorization-enforced', evidenceTrafficIds: [...rawEvidence(control), ...rawEvidence(crossOrigin)] });
   }
   const cands = observations.filter((o) => o.status === 'candidate');
   return { ok: true, action: 'websocket_authz', observations, coverage, data: { url: httpUrl, candidates: cands.length, baselineStatus: baseline.status, controlStatus: control.status, crossOriginStatus: crossOrigin.status, origin, attackOrigin }, text: `WebSocket handshake probe on ${redactUrl(httpUrl)}: ${cands.length} candidate(s); baseline HTTP ${baseline.status}, unauthenticated HTTP ${control.status}, cross-origin HTTP ${crossOrigin.status}.` };
@@ -1635,7 +1638,7 @@ async function apiMethods(args: Record<string, unknown>, ctx: HttpToolContext): 
         evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)],
         negativeControl: { baselineMethod, baselineStatus: baseline.status, testMethod: method },
       });
-      coverage.push({ endpoint, method, vulnClass: 'api', identity: String(args.session ?? 'default'), status: 'candidate', result: `method-accepted:${method}`, evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)] });
+      coverage.push({ endpoint, method, vulnClass: 'api', identity: String(args.session ?? 'default'), parameter: 'method', location: 'header', status: 'candidate', result: `method-accepted:${method}`, evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)] });
       break;
     }
   }
@@ -1652,7 +1655,7 @@ async function apiMethods(args: Record<string, unknown>, ctx: HttpToolContext): 
         evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)],
         negativeControl: { baselineStatus: baseline.status, override },
       });
-      coverage.push({ endpoint, method: override, vulnClass: 'api', identity: String(args.session ?? 'default'), status: 'candidate', result: 'method-override-accepted', evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)] });
+      coverage.push({ endpoint, method: override, vulnClass: 'api', identity: String(args.session ?? 'default'), parameter: 'X-HTTP-Method-Override', location: 'header', status: 'candidate', result: 'method-override-accepted', evidenceTrafficIds: [...rawEvidence(baseline), ...rawEvidence(res)] });
     }
   }
   // Content-type parser inconsistency probes (when supplied or for POST/PUT/PATCH methods).
@@ -1671,14 +1674,14 @@ async function apiMethods(args: Record<string, unknown>, ctx: HttpToolContext): 
           evidenceTrafficIds: [...rawEvidence(primary), ...rawEvidence(res)],
           negativeControl: { primaryStatus: primary.status, alternateContentType: ct },
         });
-        coverage.push({ endpoint, method: tryMethod, vulnClass: 'api', identity: String(args.session ?? 'default'), status: 'candidate', result: `content-type-accepted:${ct}`, evidenceTrafficIds: [...rawEvidence(primary), ...rawEvidence(res)] });
+        coverage.push({ endpoint, method: tryMethod, vulnClass: 'api', identity: String(args.session ?? 'default'), parameter: 'Content-Type', location: 'header', status: 'candidate', result: `content-type-accepted:${ct}`, evidenceTrafficIds: [...rawEvidence(primary), ...rawEvidence(res)] });
         break;
       }
     }
   }
   if (!observations.length) {
     observations.push({ status: 'negative', vulnClass: 'api', endpoint, method: baselineMethod, confidence: 'medium', summary: `No API method/content-type inconsistency observed: baseline ${baselineMethod} HTTP ${baseline.status}; alternate method(s) ${altMethods.join(', ') || '(none)'} did not bypass denial with sensitive/state data.`, details: { baselineMethod, baselineStatus: baseline.status, baselineDenied, tested }, evidenceTrafficIds: rawEvidence(baseline), negativeControl: { baselineDenied, tested } });
-    coverage.push({ endpoint, method: baselineMethod, vulnClass: 'api', identity: String(args.session ?? 'default'), status: 'negative', result: 'methods-consistent', evidenceTrafficIds: rawEvidence(baseline) });
+    coverage.push({ endpoint, method: baselineMethod, vulnClass: 'api', identity: String(args.session ?? 'default'), parameter: 'method', location: 'header', status: 'negative', result: 'methods-consistent', evidenceTrafficIds: rawEvidence(baseline) });
   }
   const cands = observations.filter((o) => o.status === 'candidate');
   return { ok: true, action: 'api_methods', observations, coverage, data: { url, baselineMethod, baselineStatus: baseline.status, candidates: cands.length, tested }, text: `API method/content-type probe on ${redactUrl(url)}: ${cands.length} candidate(s); baseline ${baselineMethod} HTTP ${baseline.status}, tested ${tested.length} alternate variant(s).` };

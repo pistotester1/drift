@@ -31,7 +31,7 @@ import { reconAction, runPlaybook, ScopeViolation } from './recon.js';
 import { runHuntingAction } from '../hunting/engine.js';
 import { validateValidationPlan, inspectArtifact, validateChainStepCoverage, validateImpactEvidenceDeterministically } from '../services/evidence-analysis.js';
 import type { ResourceGovernor } from '../services/governor.js';
-import type { CoverageRepo } from '../repositories/coverage.js';
+import { coverageGapHandle, normalizeCoverageLocation, type CoverageRepo } from '../repositories/coverage.js';
 import { ResourceLimitError } from '../services/governor.js';
 
 export type AgentRole = 'assessment' | 'verifier' | 'retest' | 'specialist' | 'planner' | 'validator' | 'chain_analyst' | 'impact_escalation' | 'reporter';
@@ -715,6 +715,118 @@ export class ToolGateway {
     return { ok: true, text, data: result.data };
   }
 
+  private endpointPath(raw: unknown, base?: unknown): string {
+    const value = String(raw ?? '').trim();
+    if (!value) return '/';
+    try { const u = new URL(value, typeof base === 'string' && base ? base : 'http://local.invalid'); return (u.pathname || '/').replace(/%7B/gi, '{').replace(/%7D/gi, '}'); } catch { return value.split('?')[0] ?? value; }
+  }
+
+  /** Ingest structured OpenAPI/GraphQL/crawl/JS/API-inventory parameters into the coverage parameter inventory. */
+  private ingestReconCoverageParameters(task: Task, action: string, args: Record<string, unknown>, data: Record<string, any>): void {
+    if (!this.deps.coverage || !data) return;
+    try {
+      const ingest = (endpoint: string, method: string, params: Array<string | { name: string; location?: string; required?: boolean; notes?: string; metadata?: Record<string, unknown> }>, source: string) => {
+        const cleaned = params.filter((p) => (typeof p === 'string' ? p.trim() : String(p?.name ?? '').trim())).slice(0, 500);
+        if (cleaned.length) this.deps.coverage!.ingestParameters(task.id, { endpoint, method, parameters: cleaned, source });
+      };
+      const mapLocation = (inValue: unknown): string => {
+        const v = String(inValue ?? '').toLowerCase();
+        if (v === 'query') return 'query';
+        if (v === 'path') return 'path';
+        if (v === 'header') return 'header';
+        if (v === 'cookie') return 'cookie';
+        if (v === 'formdata' || v === 'form') return 'form';
+        if (v === 'body') return 'json';
+        return 'query';
+      };
+      if (action === 'openapi') {
+        const base = data.baseUrl || args.url;
+        for (const op of Array.isArray(data.operations) ? data.operations.slice(0, 500) : []) {
+          const endpoint = this.endpointPath(op.path, base);
+          const method = String(op.method ?? 'GET').toUpperCase();
+          const params: Array<{ name: string; location?: string; required?: boolean; metadata?: Record<string, unknown> }> = [];
+          for (const raw of Array.isArray(op.parameters) ? op.parameters : []) {
+            if (typeof raw === 'string') params.push({ name: raw, location: method === 'GET' ? 'query' : 'json' });
+            else if (raw && raw.name) params.push({ name: String(raw.name), location: mapLocation(raw.in), required: Boolean(raw.required), metadata: { source: 'openapi', schema: raw.schema ?? null } });
+          }
+          const bodyLoc = (Array.isArray(op.requestBodyContentTypes) ? op.requestBodyContentTypes : []).some((ct: unknown) => /form-urlencoded|multipart\/form-data/i.test(String(ct))) ? 'form' : 'json';
+          for (const field of Array.isArray(op.requestBodyFields) ? op.requestBodyFields : []) params.push({ name: String(field), location: bodyLoc, metadata: { source: 'openapi', requestBody: true } });
+          ingest(endpoint, method, params, 'openapi');
+        }
+        // Older/alternate endpoint shape without operations: endpoints[].parameters are names without locations.
+        if (!Array.isArray(data.operations) || data.operations.length === 0) {
+          for (const ep of Array.isArray(data.endpoints) ? data.endpoints.slice(0, 500) : []) {
+            const endpoint = this.endpointPath(ep.rawPath ?? ep.path, base);
+            for (const method of Array.isArray(ep.methods) ? ep.methods : ['GET']) {
+              ingest(endpoint, String(method).toUpperCase(), (Array.isArray(ep.parameters) ? ep.parameters : []).map((x: unknown) => String(x)).map((name: string) => ({ name, location: String(method).toUpperCase() === 'GET' ? 'query' : 'json', metadata: { source: 'openapi' } })), 'openapi');
+            }
+          }
+        }
+      } else if (action === 'graphql' && data.found && data.endpoint) {
+        const endpoint = this.endpointPath(data.endpoint, args.url);
+        const fields = [
+          ...(Array.isArray(data.queries) ? data.queries.map((f: any) => ({ ...f, operationType: 'query' })) : []),
+          ...(Array.isArray(data.mutations) ? data.mutations.map((f: any) => ({ ...f, operationType: 'mutation' })) : []),
+          ...(Array.isArray(data.subscriptions) ? data.subscriptions.map((f: any) => ({ ...f, operationType: 'subscription' })) : []),
+        ];
+        const params: Array<{ name: string; location?: string; required?: boolean; metadata?: Record<string, unknown> }> = [];
+        for (const f of fields.slice(0, 300)) {
+          const name = String(f?.name ?? '').trim();
+          if (!name) continue;
+          params.push({ name, location: 'graphql', metadata: { source: 'graphql', operationType: f.operationType, field: name, returnType: f.returnType ?? null, args: f.args ?? [] } });
+          for (const argRaw of Array.isArray(f.args) ? f.args : []) {
+            const arg = typeof argRaw === 'string' ? { name: argRaw } : argRaw;
+            const argName = String((arg as any)?.name ?? '').trim();
+            if (argName) params.push({ name: `${name}.${argName}`, location: 'graphql', metadata: { source: 'graphql', operationType: f.operationType, field: name, argument: argName, argType: (arg as any)?.type ?? (arg as any)?.argType ?? null } });
+          }
+        }
+        ingest(endpoint, 'POST', params, 'graphql');
+      } else if (action === 'api_inventory') {
+        for (const ep of Array.isArray(data.endpoints) ? data.endpoints.slice(0, 300) : []) {
+          const endpoint = this.endpointPath(ep.endpoint, data.url || args.url);
+          const methods = Array.isArray(ep.methods) && ep.methods.length ? ep.methods : ['GET'];
+          const names = Array.isArray(ep.parameters) ? ep.parameters : [];
+          for (const method of methods) ingest(endpoint, String(method).toUpperCase(), names.map((p: any) => typeof p === 'string' ? { name: p, location: String(method).toUpperCase() === 'GET' ? 'query' : 'json', metadata: { source: ep.kind ?? 'api_inventory' } } : p), 'api_inventory');
+        }
+      } else if (action === 'crawl') {
+        for (const form of Array.isArray(data.forms) ? data.forms.slice(0, 100) : []) {
+          const endpoint = this.endpointPath(form.action, data.url || args.url);
+          const method = String(form.method ?? 'GET').toUpperCase();
+          const params = (Array.isArray(form.inputs) ? form.inputs : []).filter((i: any) => i?.name).map((i: any) => ({ name: String(i.name), location: String(i.type ?? '').toLowerCase() === 'hidden' ? (method === 'GET' ? 'query' : 'form') : (method === 'GET' ? 'query' : 'form'), metadata: { source: 'html-form', inputType: i.type ?? null } }));
+          ingest(endpoint, method, params, 'html-form');
+        }
+        for (const p of Array.isArray(data.parameters) ? data.parameters.slice(0, 500) : []) {
+          if (!p?.name) continue;
+          const endpoint = this.endpointPath(p.endpoint, data.url || args.url);
+          const loc = String(p.kind ?? p.source ?? '').toLowerCase();
+          const location = /body|form/.test(loc) ? (String(p.kind ?? '').toLowerCase() === 'form' ? 'query' : 'form') : /path/.test(loc) ? 'path' : /header/.test(loc) ? 'header' : 'query';
+          ingest(endpoint, /body|form/.test(loc) ? 'POST' : 'GET', [{ name: String(p.name), location, metadata: { source: p.source ?? 'crawl', kind: p.kind ?? null } }], 'crawl');
+        }
+        for (const link of Array.isArray(data.links) ? data.links.slice(0, 300) : []) {
+          try {
+            const u = new URL(String(link), data.url || args.url);
+            if (!u.search) continue;
+            ingest(u.pathname, 'GET', [...u.searchParams.keys()].map((name) => ({ name, location: 'query', metadata: { source: 'crawl-link' } })), 'crawl');
+          } catch { /* ignore */ }
+        }
+      } else if (action === 'js_analysis') {
+        const base = data.scriptsScanned?.[0]?.url || args.url;
+        for (const ep of Array.isArray(data.endpoints) ? data.endpoints.slice(0, 300) : []) {
+          const endpoint = this.endpointPath(ep.endpoint, base);
+          const names = Array.isArray(ep.parameterHints) ? ep.parameterHints : [];
+          for (const method of Array.isArray(ep.methods) && ep.methods.length ? ep.methods : ['GET']) ingest(endpoint, String(method).toUpperCase(), names.map((p: any) => ({ name: String(p), location: String(method).toUpperCase() === 'GET' ? 'query' : 'json', metadata: { source: 'javascript' } })), 'javascript');
+        }
+      } else if (action === 'parameters') {
+        for (const p of Array.isArray(data.parameters) ? data.parameters.slice(0, 500) : []) {
+          if (!p?.name) continue;
+          const endpoint = this.endpointPath(p.endpoint, data.url || args.url);
+          const loc = String(p.kind ?? p.source ?? '').toLowerCase();
+          ingest(endpoint, /form|body/.test(loc) ? 'POST' : 'GET', [{ name: String(p.name), location: /form|body/.test(loc) ? 'form' : /path/.test(loc) ? 'path' : 'query', metadata: { source: p.source ?? 'recon_parameters', kind: p.kind ?? null } }], 'recon_parameters');
+        }
+      }
+    } catch { /* parameter ingestion is best effort and must not fail recon */ }
+  }
+
   private async toolRecon(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResponse> {
     const action = String(args.action ?? '').trim();
     if (!action) return { ok: false, text: 'ERROR: action is required (dns, tls, ports, subdomains, fingerprint, robots, security_headers, cors, methods, sensitive_paths, crawl, js_analysis, openapi, graphql, jwt_analyze, content_discovery, playbook).' };
@@ -748,6 +860,7 @@ export class ToolGateway {
     }
     try {
       this.deps.assets.ingestRecon(task.projectId, task.id, action, args, result as Record<string, any>, `recon:${role}`);
+      this.ingestReconCoverageParameters(task, action, args, result as Record<string, any>);
       const r = result as Record<string, any>;
       const discovered: string[] = [];
       for (const u of [r.url, r.endpoint, args.url]) if (typeof u === 'string' && /^https?:\/\//i.test(u)) discovered.push(u);
@@ -1114,7 +1227,7 @@ export class ToolGateway {
       try {
         const blockers = this.deps.planner.finishBlockers(task);
         for (const x of blockers.frontier) finishBlockers.push({ handle: `node:${x.node.id}`, label: `frontier node ${x.node.id} [score ${x.score}] ${x.node.title} -> ${x.node.specialist || 'lead'}: ${x.reason}`, kind: 'frontier' });
-        for (const g of blockers.coverageGaps) finishBlockers.push({ handle: `coverage:${g.method} ${g.endpoint}`, label: `coverage gap ${g.method} ${g.endpoint}: untested ${g.missingClasses.join(', ')} (${g.reason})`, kind: 'coverage' });
+        for (const g of blockers.coverageGaps) finishBlockers.push({ handle: coverageGapHandle(g), label: `coverage gap ${coverageGapHandle(g).replace(/^coverage:/, '')}: untested ${g.missingClasses.join(', ')}${g.missingAuthStates?.length ? `; auth states ${g.missingAuthStates.join(', ')}` : ''} (${g.reason})`, kind: 'coverage' });
       } catch { /* best effort planner gate */ }
     }
     if (finishBlockers.length) {
@@ -1347,8 +1460,18 @@ export class ToolGateway {
     if (violations.length) return this.scopeError(task.id, role, 'drift_test', violations[0]!);
     for (const c of result.coverage ?? []) {
       try {
-        this.deps.coverage?.upsert({ taskId: task.id, runId: session.runId ?? null, endpoint: c.endpoint, method: c.method, vulnClass: c.vulnClass, identity: c.identity ?? (session.name || role), status: c.status, result: c.result, notes: c.notes ?? '', evidenceTrafficIds: c.evidenceTrafficIds ?? [] });
-      } catch { /* best effort */ }
+        const firstEvidence = c.evidenceTrafficIds?.[0] ? this.deps.traffic.get(c.evidenceTrafficIds[0]) : undefined;
+        const fp = firstEvidence ? (firstEvidence.requestHeaders?.['x-drift-request-fingerprint'] ?? '') : '';
+        const headers = firstEvidence?.requestHeaders ?? {};
+        const hasAuthHeaders = Object.entries(headers).some(([k, v]) => /^(?:cookie|authorization|x-api-key|api-key)$/i.test(k) && String(v ?? '').trim().length > 0);
+        const authState = c.authState ?? (hasAuthHeaders ? 'authenticated' : 'anonymous');
+        const identity = c.identity ?? (session.name || role);
+        const identityFp = c.identityFp ?? (fp || sha256(`${identity}:${session.id}`).slice(0, 24));
+        this.deps.coverage?.upsert({ taskId: task.id, runId: session.runId ?? null, endpoint: c.endpoint, method: c.method, vulnClass: c.vulnClass, identity, identityFp, parameter: c.parameter ?? '', location: c.location ?? '', authState, role: c.role ?? '', methodology: c.methodology ?? action, verificationState: c.status === 'candidate' ? 'suspected' : c.status === 'verified' ? 'verified' : 'unverified', status: c.status, result: c.result, notes: c.notes ?? '', waiverReason: c.waiverReason ?? '', source: c.source ?? `hunting:${action}`, evidenceTrafficIds: c.evidenceTrafficIds ?? [], evidenceArtifactIds: c.evidenceArtifactIds ?? [] });
+      } catch (err) {
+        const ev = this.deps.tasks.addEvent(task.id, { type: 'coverage_write_warning', level: 'warn', source: role, message: `Hunting coverage write skipped for ${c.method} ${c.endpoint}: ${(err as Error).message}`, data: { action, coverage: c } });
+        this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+      }
     }
     const ev = this.deps.tasks.addEvent(task.id, {
       type: 'test_result', level: result.observations.some((o) => o.status === 'candidate') ? 'success' : 'info', source: role === 'specialist' ? `specialist:${session.name || 'general'}` : role,
@@ -1376,26 +1499,53 @@ export class ToolGateway {
         const t = this.deps.traffic.get(id);
         if (!t || t.taskId !== task.id) return { ok: false, text: `ERROR: evidence traffic ${id} does not belong to this task.` };
       }
-      const closedStatuses = ['tested', 'negative', 'candidate', 'verified', 'falsified'];
-      const waiverReason = String(args.waiver_reason ?? args.waiver ?? '').trim();
-      let notesInput = args.notes ? String(args.notes).slice(0, 1000) : '';
-      if (closedStatuses.includes(status) && !evidenceTrafficIds.length) {
-        if (['candidate', 'verified', 'falsified'].includes(status)) return { ok: false, text: `ERROR: coverage status "${status}" requires at least one evidence_traffic_id belonging to this task.` };
-        if (waiverReason.length < 8 && !/^waiver\s*:/i.test(notesInput)) return { ok: false, text: `ERROR: closing coverage as "${status}" requires at least one evidence_traffic_id or an explicit justified waiver (waiver_reason >= 8 chars or notes prefixed "waiver:").` };
+      const evidenceArtifactIds = stringArray(args.evidence_artifact_ids ?? args.evidenceArtifactIds);
+      for (const id of evidenceArtifactIds) {
+        const a = this.deps.tasks.getArtifactRow(id);
+        if (!a || a.task_id !== task.id) return { ok: false, text: `ERROR: evidence artifact ${id} does not belong to this task.` };
       }
-      if (closedStatuses.includes(status) && !evidenceTrafficIds.length && waiverReason.length >= 8) notesInput = `${notesInput ? notesInput + ' — ' : ''}waiver: ${waiverReason}`.slice(0, 1000);
-      const entry = this.deps.coverage.upsert({ taskId: task.id, runId: session.runId ?? null, endpoint, method: args.method ? String(args.method).toUpperCase() : 'GET', vulnClass: args.vuln_class ? String(args.vuln_class) : args.vulnClass ? String(args.vulnClass) : 'general', identity: args.identity ? String(args.identity) : (session.name || role), status: status as Parameters<typeof this.deps.coverage.upsert>[0]['status'], result: args.result ? String(args.result) : 'agent-recorded', notes: notesInput, evidenceTrafficIds });
-      this.applyPlannerTrigger(task, 'coverage_gap', { endpoint: entry.endpoint, method: entry.method, vulnClass: entry.vulnClass, status: entry.status }, session.name || role);
-      return { ok: true, text: `Coverage recorded: [${entry.status}] ${entry.method} ${entry.endpoint} — ${entry.vulnClass} (${entry.identity})`, data: { entry, summary: this.deps.coverage.summary(task.id) } };
+      const closedStatuses = ['tested', 'negative', 'candidate', 'verified', 'falsified'];
+      const waiverReason = String(args.waiver_reason ?? args.waiverReason ?? args.waiver ?? '').trim();
+      let notesInput = args.notes ? String(args.notes).slice(0, 1000) : '';
+      if (closedStatuses.includes(status) && !evidenceTrafficIds.length && !evidenceArtifactIds.length) {
+        if (['candidate', 'verified', 'falsified'].includes(status)) return { ok: false, text: `ERROR: coverage status "${status}" requires at least one evidence_traffic_id or evidence_artifact_id belonging to this task.` };
+        if (waiverReason.length < 8 && !/^waiver\s*:/i.test(notesInput)) return { ok: false, text: `ERROR: closing coverage as "${status}" requires at least one evidence traffic/artifact ID or an explicit justified waiver (waiver_reason >= 8 chars or notes prefixed "waiver:").` };
+      }
+      if (closedStatuses.includes(status) && !evidenceTrafficIds.length && !evidenceArtifactIds.length && waiverReason.length >= 8) notesInput = `${notesInput ? notesInput + ' — ' : ''}waiver: ${waiverReason}`.slice(0, 1000);
+      const location = normalizeCoverageLocation(args.location ?? args.parameter_location ?? args.param_location ?? '');
+      const parameter = String(args.parameter ?? args.param ?? '').trim();
+      const identityFp = String(args.identity_fp ?? args.identityFp ?? '').trim();
+      try {
+        const entry = this.deps.coverage.upsert({ taskId: task.id, runId: session.runId ?? null, endpoint, method: args.method ? String(args.method).toUpperCase() : 'GET', vulnClass: args.vuln_class ? String(args.vuln_class) : args.vulnClass ? String(args.vulnClass) : 'general', identity: args.identity ? String(args.identity) : (session.name || role), identityFp, asset: args.asset ? String(args.asset) : '', parameter, location, authState: args.auth_state ? String(args.auth_state) : args.authState ? String(args.authState) : 'anonymous', role: args.role_name ? String(args.role_name) : args.auth_role ? String(args.auth_role) : '', methodology: args.methodology ? String(args.methodology) : '', verificationState: args.verification_state ? String(args.verification_state) : args.verificationState ? String(args.verificationState) : 'unverified', source: args.source ? String(args.source) : 'agent', status: status as Parameters<typeof this.deps.coverage.upsert>[0]['status'], result: args.result ? String(args.result) : 'agent-recorded', notes: notesInput, waiverReason, evidenceTrafficIds, evidenceArtifactIds });
+        this.applyPlannerTrigger(task, 'coverage_gap', { endpoint: entry.endpoint, method: entry.method, vulnClass: entry.vulnClass, status: entry.status, parameter: entry.parameter, location: entry.location, missingClasses: args.missing_classes }, session.name || role);
+        return { ok: true, text: `Coverage recorded: [${entry.status}] ${entry.method} ${entry.endpoint}${entry.parameter ? ` ${entry.parameter}@${entry.location || 'unspecified'}` : ''} — ${entry.vulnClass} (${entry.identity})`, data: { entry, summary: this.deps.coverage.summary(task.id) } };
+      } catch (err) {
+        return { ok: false, text: `ERROR: ${(err as Error).message}` };
+      }
+    }
+    if (action === 'ingest' || action === 'ingest_parameters' || action === 'register_parameters') {
+      if (!['assessment', 'specialist', 'verifier', 'retest', 'chain_analyst', 'impact_escalation'].includes(role)) return { ok: false, text: 'ERROR: this role cannot ingest coverage parameters.' };
+      const endpoint = String(args.endpoint ?? '').trim();
+      if (!endpoint) return { ok: false, text: 'ERROR: endpoint is required for parameter ingestion.' };
+      const rawParams = Array.isArray(args.parameters) ? args.parameters as Array<Record<string, unknown> | string> : [];
+      if (!rawParams.length) return { ok: false, text: 'ERROR: parameters array is required.' };
+      const method = args.method ? String(args.method).toUpperCase() : 'GET';
+      const res = this.deps.coverage.ingestParameters(task.id, { endpoint, method, source: args.source ? String(args.source) : 'agent', parameters: rawParams.map((x) => typeof x === 'string' ? { name: x } : { name: String(x.name ?? ''), location: x.location !== undefined ? String(x.location) : undefined, required: Boolean(x.required), notes: x.notes ? String(x.notes) : '', metadata: x.metadata && typeof x.metadata === 'object' ? x.metadata as Record<string, unknown> : undefined }) });
+      return { ok: true, text: `Ingested ${res.registered} new parameter(s) (${res.total} total listed) for ${method} ${endpoint}.`, data: { ...res, summary: this.deps.coverage.summary(task.id) } };
+    }
+    if (action === 'parameters' || action === 'list_parameters') {
+      const parameters = this.deps.coverage.listParameters(task.id, { endpoint: args.endpoint ? String(args.endpoint) : undefined, method: args.method ? String(args.method) : undefined, parameter: args.parameter ? String(args.parameter) : undefined, location: args.location ? String(args.location) : undefined, source: args.source ? String(args.source) : undefined, limit: Number(args.limit ?? 2000) });
+      const summary = this.deps.coverage.summary(task.id);
+      return { ok: true, text: parameters.length ? clipJson({ parameters, summary: { total: summary.parameters?.total, tested: summary.parameters?.tested, untested: summary.parameters?.untested?.slice(0, 100) } }, 30000) : 'No coverage parameters registered for this task yet.', data: { parameters, summary } };
     }
     if (action === 'list' || action === 'gaps') {
-      const entries = this.deps.coverage.list(task.id, { vulnClass: args.vuln_class ? String(args.vuln_class) : args.vulnClass ? String(args.vulnClass) : undefined, endpoint: args.endpoint ? String(args.endpoint) : undefined });
+      const entries = this.deps.coverage.list(task.id, { vulnClass: args.vuln_class ? String(args.vuln_class) : args.vulnClass ? String(args.vulnClass) : undefined, endpoint: args.endpoint ? String(args.endpoint) : undefined, parameter: args.parameter ? String(args.parameter) : undefined, location: args.location ? String(args.location) : undefined, authState: args.auth_state ? String(args.auth_state) : undefined });
       const summary = this.deps.coverage.summary(task.id);
-      if (action === 'gaps') return { ok: true, text: summary.gaps.length ? clipJson({ gaps: summary.gaps, totals: summary.byStatus }, 20000) : 'No coverage gaps detected across tested endpoints. Continue verifying untested surfaces.', data: { gaps: summary.gaps, summary } };
+      if (action === 'gaps') return { ok: true, text: summary.gaps.length || (summary.parameterGaps?.length ?? 0) ? clipJson({ gaps: summary.gaps, parameterGaps: summary.parameterGaps, totals: summary.byStatus, parameters: summary.parameters }, 25000) : 'No coverage gaps detected across tested endpoints. Continue verifying untested surfaces.', data: { gaps: summary.gaps, parameterGaps: summary.parameterGaps, summary } };
       return { ok: true, text: entries.length ? clipJson({ entries, summary }, 30000) : 'No coverage entries recorded yet.', data: { entries, summary } };
     }
     const summary = this.deps.coverage.summary(task.id);
-    return { ok: true, text: `Coverage: ${summary.total} cell(s) across ${summary.byEndpoint.length} endpoint(s); gaps=${summary.gaps.length}. ${JSON.stringify(summary.byClass)}`, data: summary };
+    return { ok: true, text: `Coverage: ${summary.total} cell(s) across ${summary.byEndpoint.length} endpoint(s); closed=${summary.closedCells ?? 0}, waived=${summary.waivedCells ?? 0}, open parameter cells=${summary.openCells ?? 0}; parameters ${summary.parameters?.tested ?? 0}/${summary.parameters?.total ?? 0} tested; endpoint gaps=${summary.gaps.length}, parameter gaps=${summary.parameterGaps?.length ?? 0}. ${JSON.stringify(summary.byClass)}`, data: summary };
   }
 
   private async toolAdapter(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResponse> {
@@ -1620,7 +1770,7 @@ export class ToolGateway {
       const blockers = [
         ...pendingPlan.map((i) => ({ handle: `plan:${i.id}`, kind: 'plan', title: i.title, status: i.status })),
         ...fb.frontier.map((x) => ({ handle: `node:${x.node.id}`, kind: 'frontier', title: x.node.title, score: x.score, specialist: x.node.specialist, reason: x.reason })),
-        ...fb.coverageGaps.map((g) => ({ handle: `coverage:${g.method} ${g.endpoint}`, kind: 'coverage', endpoint: g.endpoint, method: g.method, missingClasses: g.missingClasses, priority: g.priority, reason: g.reason })),
+        ...fb.coverageGaps.map((g) => ({ handle: coverageGapHandle(g), kind: 'coverage', endpoint: g.endpoint, method: g.method, parameter: g.parameter ?? '', location: g.location ?? '', missingClasses: g.missingClasses, missingAuthStates: g.missingAuthStates ?? [], priority: g.priority, reason: g.reason })),
       ];
       const text = blockers.length
         ? `Finish blockers (${blockers.length}) — resolve each or bind an explicit waiver via waivers=[{blocker, reason}]:\n${blockers.map((b) => { const x = b as Record<string, unknown>; const label = x.title ? String(x.title) : `${String(x.method)} ${String(x.endpoint)}`; return `- ${String(b.handle)} — ${String(b.kind)}: ${label}${x.reason ? ` (${String(x.reason)})` : ''}`; }).join('\n')}`

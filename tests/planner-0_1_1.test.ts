@@ -122,7 +122,7 @@ test('0.1.1 planner: model-proposal validation, semantic near-duplicate preventi
     // Finish gate catches high-value coverage gaps even before planner.seed() has created nodes.
     const gapTask = await t.api('POST', '/api/tasks', { projectId: project.id, title: 'Unseeded coverage gap finish gate', targets: ['http://127.0.0.1:1'], scope: [{ type: 'url', value: 'http://127.0.0.1:1' }], authorized: true, authorizationNote: 'owned local test', allowStateChanges: true, maxTurns: 20 });
     t.platform.tasks.update(gapTask.id, { status: 'running', phase: 'testing', startedAt: new Date().toISOString() });
-    t.platform.coverage.upsert({ taskId: gapTask.id, endpoint: '/api/admin/users', method: 'GET', vulnClass: 'http', identity: 'assessment', status: 'tested' });
+    t.platform.coverage.upsert({ taskId: gapTask.id, endpoint: '/api/admin/users', method: 'GET', vulnClass: 'http', identity: 'assessment', status: 'tested', waiverReason: 'coverage fixture without captured traffic for finish-gate test' });
     assert.equal(t.platform.exploration.list(gapTask.id, { limit: 100 }).length, 0, 'no exploration nodes seeded yet');
     const gapRow = t.platform.tasks.get(gapTask.id)!;
     const blockers = t.platform.planner.finishBlockers(gapRow);

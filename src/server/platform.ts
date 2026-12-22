@@ -164,7 +164,7 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus, assets, knowledge, plans, governor, coverage, exploration, collab, chains, impact, promotionRetests, lifecycleEvents, policies, lifecycle, planner, chainEngine, impactEngine, promptRepo: prompts, playbookLoads, falsePositive });
   const adapters = new AdapterService({ paths, tasks, traffic, assets, toolExecutions, coverage, governor, bus, scopeFor: (task) => gateway.scopeForTask(task) });
   gateway.setAdapter((task, context, args, signal) => adapters.run(task, context, args, signal));
-  const reports = new ReportService({ paths, reports: reportsRepo, projects, tasks, findings, bus, audit });
+  const reports = new ReportService({ paths, reports: reportsRepo, projects, tasks, findings, bus, audit, coverage });
   const config: ServerConfig = {
     host,
     port,

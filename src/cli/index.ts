@@ -425,13 +425,18 @@ export function buildProgram(): Command {
     .option('--result <text>', 'Result summary')
     .option('--notes <text>', 'Notes')
     .option('--traffic <ids>', 'Comma-separated evidence traffic IDs')
+    .option('--artifacts <ids>', 'Comma-separated evidence artifact IDs')
     .option('--asset <asset>', 'Asset identifier')
     .option('--parameter <parameter>', 'Parameter tested')
-    .option('--auth-state <state>', 'anonymous|authenticated|...')
+    .option('--location <location>', 'Parameter location (query|path|json|form|header|cookie|graphql|...)')
+    .option('--identity-fp <fingerprint>', 'Opaque identity-context fingerprint')
+    .option('--auth-state <state>', 'anonymous|authenticated|other_identity|...')
     .option('--role-name <role>', 'Authorization role tested')
     .option('--methodology <name>', 'Methodology/playbook used')
     .option('--verification-state <state>', 'unverified|candidate|verified|falsified')
-    .action(action(async (id, opts, cmd) => { const g = globals(cmd); await tasksCoverage(await getClient(g), id, { ...g, record: opts.record, endpoint: opts.endpoint, method: opts.method, vulnClass: opts.vulnClass, status: opts.status, identity: opts.identity, result: opts.result, notes: opts.notes, traffic: opts.traffic, asset: opts.asset, parameter: opts.parameter, authState: opts.authState, roleName: opts.roleName, methodology: opts.methodology, verificationState: opts.verificationState }); }));
+    .option('--waiver-reason <text>', 'Justified waiver reason for closing a tested/negative cell without evidence')
+    .option('--source <source>', 'Coverage record source')
+    .action(action(async (id, opts, cmd) => { const g = globals(cmd); await tasksCoverage(await getClient(g), id, { ...g, record: opts.record, endpoint: opts.endpoint, method: opts.method, vulnClass: opts.vulnClass, status: opts.status, identity: opts.identity, result: opts.result, notes: opts.notes, traffic: opts.traffic, artifacts: opts.artifacts, asset: opts.asset, parameter: opts.parameter, location: opts.location, identityFp: opts.identityFp, authState: opts.authState, roleName: opts.roleName, methodology: opts.methodology, verificationState: opts.verificationState, waiverReason: opts.waiverReason, source: opts.source }); }));
   tasks.command('traffic <id>').description('Inspect captured HTTP traffic with provenance').option('--limit <n>').option('--search <text>').option('--method <method>').option('--status <code>').action(action(async (id, opts, cmd) => { const g = globals(cmd); await tasksTraffic(await getClient(g), id, { ...g, limit: intOpt(opts.limit), search: opts.search, method: opts.method, status: opts.status !== undefined ? intOpt(opts.status) : undefined }); }));
   tasks.command('artifacts <id>').description('Inspect task artifacts with provenance').action(action(async (id, _o, cmd) => tasksArtifacts(await getClient(globals(cmd)), id, globals(cmd))));
   tasks.command('tool <id> <tool>').description('Run an operator tool (drift_test, drift_http, drift_recon, drift_coverage, drift_tool, ...) against a task').option('--args <json>', 'JSON arguments').action(action(async (id, tool, opts, cmd) => { const g = globals(cmd); await tasksToolRun(await getClient(g), id, tool, { ...g, args: opts.args }); }));

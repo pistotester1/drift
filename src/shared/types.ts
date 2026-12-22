@@ -3,7 +3,7 @@
  * No Node-only imports here: this file is bundled into the browser app.
  */
 
-export const VERSION = '0.3.1';
+export const VERSION = '0.3.2';
 
 export const TASK_STATUSES = [
   'queued',
@@ -650,8 +650,10 @@ export interface CoverageEntry {
   method: string;
   vulnClass: string;
   identity: string;
+  identityFp?: string;
   asset?: string;
   parameter?: string;
+  location?: string;
   authState?: string;
   role?: string;
   methodology?: string;
@@ -659,9 +661,42 @@ export interface CoverageEntry {
   status: CoverageStatus;
   result: string;
   notes: string;
+  waiverReason?: string;
+  source?: string;
   evidenceTrafficIds: string[];
+  evidenceArtifactIds?: string[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CoverageParameter {
+  id: string;
+  taskId: string;
+  endpoint: string;
+  method: string;
+  parameter: string;
+  location: string;
+  source: string;
+  required: boolean;
+  notes: string;
+  metadata: Record<string, unknown>;
+  inferredClasses?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CoverageParameterGap {
+  endpoint: string;
+  method: string;
+  parameter: string;
+  location: string;
+  missingClasses: string[];
+  missingAuthStates: string[];
+  requiredAuthStates: string[];
+  observedAuthStates: string[];
+  testedClasses: string[];
+  priority: number;
+  reason: string;
 }
 
 export interface CoverageSummary {
@@ -670,8 +705,16 @@ export interface CoverageSummary {
   byClass: Record<string, number>;
   byIdentity?: Record<string, number>;
   byMethodology?: Record<string, number>;
-  byEndpoint: Array<{ endpoint: string; method: string; classes: string[]; statuses: string[] }>;
-  gaps: Array<{ endpoint: string; method: string; missingClasses: string[] }>;
+  byLocation?: Record<string, number>;
+  byAuthState?: Record<string, number>;
+  bySource?: Record<string, number>;
+  parameters?: { total: number; tested: number; untested: string[]; byLocation: Record<string, number> };
+  closedCells?: number;
+  waivedCells?: number;
+  openCells?: number;
+  byEndpoint: Array<{ endpoint: string; method: string; classes: string[]; statuses: string[]; parameterCount?: number; testedParameters?: string[]; openCells?: number }>;
+  gaps: Array<{ endpoint: string; method: string; missingClasses: string[]; missingParameters?: string[]; reason?: string }>;
+  parameterGaps?: CoverageParameterGap[];
 }
 
 export interface ToolExecution {

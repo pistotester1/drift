@@ -387,7 +387,7 @@ export class AdapterService {
         try {
           let endpointPath = o.endpoint;
           try { endpointPath = new URL(o.endpoint).pathname; } catch { /* host or source */ }
-          this.deps.coverage.upsert({ taskId: task.id, runId: context.session.runId ?? null, endpoint: endpointPath.slice(0, 300), method: (o.method && o.method !== 'SOURCE' ? o.method : 'GET').toUpperCase(), vulnClass: o.vulnClass, identity: sourceLabel, status: o.status === 'candidate' ? 'candidate' : 'tested', result: `adapter:${adapter.name}`, notes: o.summary.slice(0, 400), evidenceTrafficIds: [] });
+          this.deps.coverage.upsert({ taskId: task.id, runId: context.session.runId ?? null, endpoint: endpointPath.slice(0, 300), method: (o.method && o.method !== 'SOURCE' ? o.method : 'GET').toUpperCase(), vulnClass: o.vulnClass, identity: sourceLabel, source: `adapter:${adapter.name}`, status: o.status === 'candidate' ? 'candidate' : 'tested', result: `adapter:${adapter.name}`, notes: o.summary.slice(0, 400), evidenceTrafficIds: [], evidenceArtifactIds: [artifact.id] });
         } catch { /* ignore */ }
       }
       try {

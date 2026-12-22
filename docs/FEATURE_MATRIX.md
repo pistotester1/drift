@@ -201,3 +201,14 @@ Limitations: live TokenRouter/LLM validation and Wine/win32 validation were not 
 | Finish gate integrity | Explicit per-blocker waiver binding via `waivers`/handles for open plan items, frontier nodes and coverage gaps; `drift_planner action=blockers` | `src/server/tools/gateway.ts`, `src/server/services/planner.ts` |
 | Coverage closure | Closed statuses require task-owned evidence traffic IDs or justified waivers; candidate/verified/falsified require evidence | `src/server/tools/gateway.ts`, regression tests |
 | Redaction-safe markers | Non-secret identity/test-case/hash markers let analyzers distinguish contexts without persisting credentials | `src/server/hunting/engine.ts`, redaction tests |
+
+
+## 11. 0.3.2 milestone additions (Milestone B — parameter-aware coverage intelligence, schema v6)
+
+| Area | Added in 0.3.2 | Evidence |
+| --- | --- | --- |
+| Coverage schema v6 | `test_coverage` location/identity_fp/waiver_reason/evidence_artifact_ids/source columns, expanded unique key, `endpoint_parameters` inventory table, additive migration preserving v5 rows | `src/server/db.ts`, `src/server/repositories/coverage.ts`, migration test |
+| Closure integrity | candidate/verified/falsified require evidence IDs; tested/negative require evidence IDs or justified waiver; task ownership validation in gateway/API | `src/server/repositories/coverage.ts`, `src/server/tools/gateway.ts`, `src/server/api/server.ts` |
+| Parameter/location/identity/auth-state intelligence | `inferCoverageClasses`, `requiredAuthStatesFor`, `parameterGaps`, `intelligenceFrontier`, closed/waived/open counts and location/auth-state/source breakdowns; 40-parameter acceptance test | `tests/coverage-intelligence-0_3_2.test.ts` |
+| Ingestion | OpenAPI/GraphQL/crawl/JS/API inventory/parameter recon feed inventory; `drift_coverage ingest_parameters/parameters`; REST `/api/tasks/:id/coverage/parameters` | `src/server/tools/gateway.ts`, `tests/coverage-intelligence-0_3_2.test.ts` |
+| Planner/dashboard/report integration | parameter-aware seed metadata, distinct blocker handles, task detail inventory, coverage tab breakdowns/gaps/inventory, report coverage ledger | `src/server/services/planner.ts`, `web/src/pages/TaskDetailPage.tsx`, `src/server/reports/service.ts` |

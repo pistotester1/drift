@@ -1,5 +1,22 @@
 # DRIFT Changelog
 
+## 0.3.2 — Milestone B: parameter-aware coverage intelligence
+
+### Schema v6 and coverage model
+- Migrated `test_coverage` additively to schema **v6** (existing rows preserved) adding `location`, `identity_fp`, `waiver_reason`, `evidence_artifact_ids_json`, `source`; unique cell key now includes identity fingerprint, parameter and location. Added `endpoint_parameters` parameter inventory table. Added explicit migration test from v5 preserving coverage rows.
+- Closed cells require task-owned evidence traffic/artifact IDs or a justified waiver; candidate/verified/falsified always require evidence. Enforced centrally in `CoverageRepo` and validated in gateway/REST.
+- Added semantic class inference and auth-state obligations (`anonymous`, `authenticated`, `other_identity`) per parameter/location/class. Summary now reports closed/waived/open counts, parameter tested/untested totals, location/auth-state/source breakdowns, endpoint gaps and detailed parameterGaps. `intelligenceFrontier()` is parameter/location/auth-state aware.
+
+### Structured ingestion and integration
+- OpenAPI and GraphQL recon ingest parameters/fields/arguments with locations and metadata; crawl/JS/API inventory/parameter recon also feed inventory. Added `drift_coverage` `ingest_parameters`/`parameters` actions and REST `GET/POST /api/tasks/:id/coverage/parameters`.
+- Structured hunting writes now include parameter/location/methodology/source/identityFp/authState/evidence for affected probes; xss endpoint normalized to path; adapter coverage cites its saved output artifact.
+- Planner coverage-gap seeding/triggers include parameter/location/auth-state metadata; finish-gate handles distinguish parameter cells (`coverage:<METHOD> <endpoint> <param>@<location>`).
+- Dashboard Task Detail coverage tab shows closed/waived/open obligations, parameter tested/total, location/auth-state breakdowns, parameter gaps, location/waiver/source/identity metadata and parameter inventory. Reports include a coverage ledger and open parameter-level gaps in Markdown/HTML/JSON.
+
+### Verification
+- Added `tests/coverage-intelligence-0_3_2.test.ts` (3 tests) including the 40-parameter acceptance test (one tested parameter leaves 39+ parameters open, location/auth-state isolation, planner/gate integration), OpenAPI/GraphQL/structured hunting ingestion + API/detail/report integration, and v5→v6 migration preserving rows.
+- Product version `0.3.2`; schema version **6**; historical 0.3.1/0.3.0/v5 artifacts untouched; hosted GitHub Actions remains unexecuted (token lacks `workflow` scope).
+
 ## 0.3.1 — Milestone A: evidence integrity, proof-grade analyzers and finish/coverage safety
 
 ### Proof-grade evidence analyzers

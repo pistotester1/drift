@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import type { Finding, FindingEvidence, Project, Report, Task } from '../../shared/types.js';
+import type { CoverageSummary, Finding, FindingEvidence, Project, Report, Task } from '../../shared/types.js';
 import { VERSION } from '../../shared/types.js';
 import { newId, nowIso, redactText, redactUrl, sha256 } from '../crypto.js';
 import type { RuntimePaths } from '../config.js';
@@ -10,6 +10,7 @@ import { FindingRepo } from '../repositories/findings.js';
 import { ProjectRepo } from '../repositories/projects.js';
 import { ReportRepo } from '../repositories/reports.js';
 import { AuditRepo } from '../repositories/settings.js';
+import type { CoverageRepo } from '../repositories/coverage.js';
 import { TaskRepo } from '../repositories/tasks.js';
 import { ScopeEngine } from '../scope.js';
 import { checkArtifactPathContained } from '../services/evidence-analysis.js';
@@ -22,6 +23,7 @@ export interface ReportServiceDeps {
   findings: FindingRepo;
   bus: EventBus;
   audit: AuditRepo;
+  coverage?: CoverageRepo;
 }
 
 export interface EvidenceModel {
@@ -57,7 +59,7 @@ export interface ReportModel {
     bySeverity: Record<string, number>;
     confirmedOrPotential: number;
   };
-  coverage: { summary: string; tests: string[]; unresolved: string[] };
+  coverage: { summary: string; tests: string[]; unresolved: string[]; ledger?: { totalCells: number; closedCells: number; waivedCells: number; openCells: number; parameterTotal: number; parameterTested: number; parameterUntested: string[]; byLocation: Record<string, number>; byAuthState: Record<string, number>; parameterGaps: Array<{ endpoint: string; method: string; parameter: string; location: string; missingClasses: string[]; missingAuthStates: string[]; reason: string }>; gaps: Array<{ endpoint: string; method: string; missingClasses: string[]; missingParameters?: string[] }> } };
   tasksSummary: Array<{ id: string; title: string; kind: string; status: string; model: string; turns: number; findings: number }>;
   findings: FindingModel[];
   falsified: FindingModel[];
@@ -98,7 +100,7 @@ function redactDeep(value: unknown, maxString = 4000, depth = 0): unknown {
   return value;
 }
 
-export function buildReportModel(input: { project: Project; task: Task | null; findings: Finding[]; tasks: Task[]; findingRepo: FindingRepo; taskRepo: TaskRepo; title: string; artifactRoot?: string }): ReportModel {
+export function buildReportModel(input: { project: Project; task: Task | null; findings: Finding[]; tasks: Task[]; findingRepo: FindingRepo; taskRepo: TaskRepo; title: string; artifactRoot?: string; coverageSummary?: CoverageSummary }): ReportModel {
   const { project, task, findings, tasks, findingRepo, taskRepo, title } = input;
   const models: FindingModel[] = findings.map((f) => {
     const evidence: EvidenceModel[] = f.evidence.map((e) => {
@@ -190,7 +192,22 @@ export function buildReportModel(input: { project: Project; task: Task | null; f
       bySeverity,
       confirmedOrPotential: (byVerification.confirmed ?? 0) + (byVerification.potential ?? 0),
     },
-    coverage: { summary: finishSummary, tests: tests.map((t) => safeRedact(t, 500)), unresolved: unresolved.map((t) => safeRedact(t, 1000)) },
+    coverage: {
+      summary: finishSummary, tests: tests.map((t) => safeRedact(t, 500)), unresolved: unresolved.map((t) => safeRedact(t, 1000)),
+      ...(input.coverageSummary ? { ledger: {
+        totalCells: input.coverageSummary.total,
+        closedCells: input.coverageSummary.closedCells ?? 0,
+        waivedCells: input.coverageSummary.waivedCells ?? 0,
+        openCells: input.coverageSummary.openCells ?? 0,
+        parameterTotal: input.coverageSummary.parameters?.total ?? 0,
+        parameterTested: input.coverageSummary.parameters?.tested ?? 0,
+        parameterUntested: (input.coverageSummary.parameters?.untested ?? []).slice(0, 200),
+        byLocation: input.coverageSummary.byLocation ?? {},
+        byAuthState: input.coverageSummary.byAuthState ?? {},
+        parameterGaps: (input.coverageSummary.parameterGaps ?? []).slice(0, 100).map((g) => ({ endpoint: g.endpoint, method: g.method, parameter: g.parameter, location: g.location, missingClasses: g.missingClasses, missingAuthStates: g.missingAuthStates, reason: safeRedact(g.reason, 400) })),
+        gaps: input.coverageSummary.gaps.slice(0, 100).map((g) => ({ endpoint: g.endpoint, method: g.method, missingClasses: g.missingClasses, missingParameters: g.missingParameters })),
+      } } : {}),
+    },
     tasksSummary: tasks.map((t) => ({ id: t.id, title: t.title, kind: t.kind, status: t.status, model: t.model, turns: t.turns, findings: t.findingsCount ?? 0 })),
     findings: visible,
     falsified,
@@ -354,6 +371,26 @@ export function renderMarkdown(m: ReportModel): string {
     lines.push('Tests and coverage reported by the executing agent:');
     lines.push('');
     for (const t of m.coverage.tests) lines.push(`- ${t}`);
+    lines.push('');
+  }
+  if (m.coverage.ledger) {
+    const l = m.coverage.ledger;
+    lines.push('Coverage ledger (parameter / location / identity / auth-state aware):');
+    lines.push('');
+    lines.push(`- Cells: **${l.totalCells}** total · **${l.closedCells}** closed with evidence/waiver · **${l.waivedCells}** waived · **${l.openCells}** open parameter/auth-state obligations`);
+    lines.push(`- Parameters: **${l.parameterTested}/${l.parameterTotal}** tested${l.parameterUntested.length ? ` (untested: ${l.parameterUntested.slice(0, 25).join(', ')}${l.parameterUntested.length > 25 ? ', …' : ''})` : ''}`);
+    if (Object.keys(l.byLocation).length) lines.push(`- Locations: ${Object.entries(l.byLocation).map(([k, n]) => `${k}=${n}`).join(', ')}`);
+    if (Object.keys(l.byAuthState).length) lines.push(`- Auth states: ${Object.entries(l.byAuthState).map(([k, n]) => `${k}=${n}`).join(', ')}`);
+    if (l.parameterGaps.length) {
+      lines.push('');
+      lines.push('Open parameter-level coverage gaps:');
+      lines.push('');
+      for (const g of l.parameterGaps.slice(0, 25)) lines.push(`- ${g.method} ${g.endpoint} \`${g.parameter}\` (${g.location || 'unspecified'}) — missing ${g.missingClasses.join(', ')}${g.missingAuthStates.length ? `; missing auth states: ${g.missingAuthStates.join(', ')}` : ''}`);
+      if (l.parameterGaps.length > 25) lines.push(`- … ${l.parameterGaps.length - 25} more parameter gap(s) in the coverage ledger`);
+    } else if (l.gaps.length) {
+      lines.push('');
+      for (const g of l.gaps.slice(0, 15)) lines.push(`- ${g.method} ${g.endpoint} — missing ${g.missingClasses.join(', ')}`);
+    }
     lines.push('');
   }
   if (m.coverage.unresolved.length) {
@@ -543,6 +580,12 @@ export function renderHtml(m: ReportModel): string {
   } else {
     parts.push(`<p>Project-wide report covering ${m.tasksSummary.length} task(s).</p>`);
   }
+  if (m.coverage.ledger) {
+    const l = m.coverage.ledger;
+    parts.push(`<div class="label">Coverage ledger (parameter / location / identity / auth-state aware)</div><ul><li>Cells: ${l.totalCells} total · ${l.closedCells} closed with evidence/waiver · ${l.waivedCells} waived · ${l.openCells} open obligations</li><li>Parameters: ${l.parameterTested}/${l.parameterTotal} tested${l.parameterUntested.length ? ` (untested: ${esc(l.parameterUntested.slice(0, 25).join(', '))})` : ''}</li><li>Locations: ${esc(Object.entries(l.byLocation).map(([k, n]) => `${k}=${n}`).join(', ') || 'none')} · Auth states: ${esc(Object.entries(l.byAuthState).map(([k, n]) => `${k}=${n}`).join(', ') || 'none')}</li></ul>`);
+    if (l.parameterGaps.length) parts.push('<div class="label">Open parameter-level coverage gaps</div><ul>' + l.parameterGaps.slice(0, 25).map((g) => `<li>${esc(g.method)} ${esc(g.endpoint)} <code>${esc(g.parameter)}</code> (${esc(g.location || 'unspecified')}) — missing ${esc(g.missingClasses.join(', '))}${g.missingAuthStates.length ? `; missing auth states: ${esc(g.missingAuthStates.join(', '))}` : ''}</li>`).join('') + '</ul>');
+    else if (l.gaps.length) parts.push('<div class="label">Endpoint coverage gaps</div><ul>' + l.gaps.slice(0, 15).map((g) => `<li>${esc(g.method)} ${esc(g.endpoint)} — missing ${esc(g.missingClasses.join(', '))}</li>`).join('') + '</ul>');
+  }
   if (m.coverage.tests.length) parts.push('<div class="label">Tests and coverage</div><ul>' + m.coverage.tests.map((t) => `<li>${esc(t)}</li>`).join('') + '</ul>');
   if (m.coverage.unresolved.length) parts.push('<div class="label">Limitations / unresolved areas</div><ul>' + m.coverage.unresolved.map((t) => `<li>${esc(t)}</li>`).join('') + '</ul>');
   if (!m.task && m.tasksSummary.length) {
@@ -652,7 +695,8 @@ export class ReportService {
     const tasks = this.deps.tasks.list({ projectId: project.id, limit: 500 });
     const scopeLines = task ? new ScopeEngine(task.scope).describe() : new ScopeEngine(this.deps.projects.listScopes(project.id)).describe();
     const title = (input.title || (task ? `${project.name} — ${task.title}` : `${project.name} — Security Assessment Report`)).slice(0, 200);
-    const model = buildReportModel({ project, task, findings, tasks, findingRepo: this.deps.findings, taskRepo: this.deps.tasks, title, artifactRoot: this.deps.paths.evidenceDir });
+    const coverageSummary = task && this.deps.coverage ? this.deps.coverage.summary(task.id) : undefined;
+    const model = buildReportModel({ project, task, findings, tasks, findingRepo: this.deps.findings, taskRepo: this.deps.tasks, title, artifactRoot: this.deps.paths.evidenceDir, coverageSummary });
     model.scopeLines = scopeLines;
     const formats = input.formats?.length ? [...new Set(input.formats)] : (['markdown', 'html'] as const);
     const output: Report[] = [];

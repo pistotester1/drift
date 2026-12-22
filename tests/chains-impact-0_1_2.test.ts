@@ -206,9 +206,9 @@ test('0.1.2 context-aware impact ranking: known identities/roles/tenants, contro
     const project = await t.api('POST', '/api/projects', { name: 'Impact context' });
     const task = await makeRunningTask(t, project.id, 'Impact context ranking task', { allowStateChanges: false });
     // Context signals: coverage identities/roles, asset technologies + domain roles/tenants, knowledge roles/tenants.
-    t.platform.coverage.upsert({ taskId: task.id, endpoint: '/api/tenants/42/orders', method: 'GET', vulnClass: 'authz', identity: 'alice@test.local', role: 'owner', status: 'verified' });
-    t.platform.coverage.upsert({ taskId: task.id, endpoint: '/api/tenants/42/orders', method: 'GET', vulnClass: 'authz', identity: 'bob@test.local', role: 'admin', status: 'verified' });
-    t.platform.coverage.upsert({ taskId: task.id, endpoint: '/api/checkout/coupon', method: 'POST', vulnClass: 'business_logic', identity: 'carol@test.local', role: 'member', status: 'verified' });
+    t.platform.coverage.upsert({ taskId: task.id, endpoint: '/api/tenants/42/orders', method: 'GET', vulnClass: 'authz', identity: 'alice@test.local', role: 'owner', authState: 'authenticated', status: 'tested', waiverReason: 'identity/role context fixture for impact ranking test' });
+    t.platform.coverage.upsert({ taskId: task.id, endpoint: '/api/tenants/42/orders', method: 'GET', vulnClass: 'authz', identity: 'bob@test.local', role: 'admin', authState: 'other_identity', status: 'tested', waiverReason: 'identity/role context fixture for impact ranking test' });
+    t.platform.coverage.upsert({ taskId: task.id, endpoint: '/api/checkout/coupon', method: 'POST', vulnClass: 'business_logic', identity: 'carol@test.local', role: 'member', authState: 'authenticated', status: 'tested', waiverReason: 'identity/role context fixture for impact ranking test' });
     t.platform.assets.upsert({ projectId: project.id, taskId: task.id, type: 'technology', value: 'Express', normalized: 'express', source: 'test' });
     t.platform.assets.upsert({ projectId: project.id, taskId: task.id, type: 'domain', value: 'app.example.test', normalized: 'app.example.test', source: 'test', metadata: { roles: ['owner', 'admin', 'billing'], tenants: ['tenant-a', 'tenant-b'] } });
     t.platform.knowledge.upsert({ projectId: project.id, taskId: task.id, category: 'tenant', title: 'tenant-b', content: 'Second tenant context for controlled cross-tenant tests.', source: 'test' });

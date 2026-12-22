@@ -1031,7 +1031,7 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         if (method === 'GET') {
           const task = orchestrator.resolveTask(id);
           const detail = tasks.get(task.id)!;
-          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id), candidates: lifecycle.candidateQueue({ taskId: task.id, limit: 500 }), chains: chains.list({ taskId: task.id, limit: 100 }), impacts: impact.list({ taskId: task.id, limit: 200 }), exploration: exploration.graph(task.id), promptVersions: prompts.list({ taskId: task.id, limit: 30 }).map((p) => ({ id: p.id, agentRole: p.agentRole, version: p.version, hash: p.hash, runId: p.runId, createdAt: p.createdAt })), plannerCycles: plannerCycles.list(task.id, 50), playbookLoads: playbookLoads.summary(task.id) });
+          sendJson(res, 200, { ...detail, checkpoints: tasks.listCheckpoints(task.id, 50), artifacts: tasks.listArtifacts(task.id), trafficCount: traffic.count(task.id), plan: plans.list(task.id), planCounts: plans.counts(task.id), runs: runs.list(task.id, 100), coverage: coverage.summary(task.id), coverageEntries: coverage.list(task.id, { limit: 500 }), coverageParameters: coverage.listParameters(task.id, { limit: 1000 }), toolExecutions: toolExecutions.list(task.id, 50), resource: governor.stats(task.id), candidates: lifecycle.candidateQueue({ taskId: task.id, limit: 500 }), chains: chains.list({ taskId: task.id, limit: 100 }), impacts: impact.list({ taskId: task.id, limit: 200 }), exploration: exploration.graph(task.id), promptVersions: prompts.list({ taskId: task.id, limit: 30 }).map((p) => ({ id: p.id, agentRole: p.agentRole, version: p.version, hash: p.hash, runId: p.runId, createdAt: p.createdAt })), plannerCycles: plannerCycles.list(task.id, 50), playbookLoads: playbookLoads.summary(task.id) });
           return;
         }
         if (method === 'PATCH') {
@@ -1172,10 +1172,30 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         sendJson(res, 200, runs.list(task.id, toInt(queryOne(url, 'limit'), 100)));
         return;
       }
+      const coverageParamsMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/coverage\/parameters$/);
+      if (coverageParamsMatch) {
+        const task = orchestrator.resolveTask(decodeURIComponent(coverageParamsMatch[1]));
+        if (method === 'GET') {
+          const parameters = coverage.listParameters(task.id, { endpoint: queryOne(url, 'endpoint') || undefined, method: queryOne(url, 'method') || undefined, parameter: queryOne(url, 'parameter') || undefined, location: queryOne(url, 'location') || undefined, source: queryOne(url, 'source') || undefined, limit: toInt(queryOne(url, 'limit'), 2000) });
+          sendJson(res, 200, { parameters, summary: coverage.summary(task.id) });
+          return;
+        }
+        if (method === 'POST') {
+          const body = asObject(await readBody(req));
+          const endpoint = String(body.endpoint ?? '').trim();
+          if (!endpoint) throw new HttpError(400, 'endpoint is required');
+          const rawParams = Array.isArray(body.parameters) ? body.parameters : [];
+          if (!rawParams.length) throw new HttpError(400, 'parameters array is required');
+          const result = coverage.ingestParameters(task.id, { endpoint, method: body.method ? String(body.method).toUpperCase() : 'GET', source: String(body.source ?? 'operator'), parameters: rawParams.map((x: any) => typeof x === 'string' ? { name: x } : { name: String(x?.name ?? ''), location: x?.location !== undefined ? String(x.location) : undefined, required: Boolean(x?.required), notes: x?.notes ? String(x.notes) : '', metadata: x?.metadata && typeof x.metadata === 'object' ? x.metadata : undefined }) });
+          audit.add(actor, 'coverage.parameters_ingested', 'task', task.id, { endpoint, method: body.method ?? 'GET', registered: result.registered, total: result.total, source: body.source ?? 'operator' });
+          sendJson(res, 200, { ...result, entries: result.parameters, summary: coverage.summary(task.id) });
+          return;
+        }
+      }
       const coverageMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/coverage$/);
       if (coverageMatch) {
         const task = orchestrator.resolveTask(decodeURIComponent(coverageMatch[1]));
-        if (method === 'GET') { sendJson(res, 200, { summary: coverage.summary(task.id), entries: coverage.list(task.id, { limit: toInt(queryOne(url, 'limit'), 500) }) }); return; }
+        if (method === 'GET') { sendJson(res, 200, { summary: coverage.summary(task.id), entries: coverage.list(task.id, { limit: toInt(queryOne(url, 'limit'), 500), parameter: queryOne(url, 'parameter') || undefined, location: queryOne(url, 'location') || undefined, authState: queryOne(url, 'auth_state') || undefined }), parameters: coverage.listParameters(task.id, { limit: 2000 }) }); return; }
         if (method === 'POST') {
           const body = asObject(await readBody(req));
           const endpoint = String(body.endpoint ?? '').trim();
@@ -1185,11 +1205,16 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           if (!statuses.includes(status)) throw new HttpError(400, `status must be one of ${statuses.join(', ')}`);
           const evidenceIds = Array.isArray(body.evidenceTrafficIds) ? body.evidenceTrafficIds.map(String) : Array.isArray(body.evidence_traffic_ids) ? body.evidence_traffic_ids.map(String) : [];
           for (const tid of evidenceIds) { const t = traffic.get(tid); if (!t || t.taskId !== task.id) throw new HttpError(400, `traffic ${tid} does not belong to task`); }
-          const entry = coverage.upsert({
-            taskId: task.id, endpoint, method: body.method ? String(body.method).toUpperCase() : 'GET', vulnClass: String(body.vulnClass ?? body.vuln_class ?? 'general'), identity: String(body.identity ?? actor), status: status as Parameters<typeof coverage.upsert>[0]['status'], result: String(body.result ?? 'operator-recorded'), notes: String(body.notes ?? '').slice(0, 1000), evidenceTrafficIds: evidenceIds,
-            asset: String(body.asset ?? ''), parameter: String(body.parameter ?? ''), authState: String(body.authState ?? body.auth_state ?? 'anonymous'), role: String(body.roleName ?? body.role_name ?? body.authRole ?? ''), methodology: String(body.methodology ?? ''), verificationState: String(body.verificationState ?? body.verification_state ?? 'unverified'),
-          });
-          audit.add(actor, 'coverage.updated', 'task', task.id, { coverageId: entry.id, endpoint, vulnClass: entry.vulnClass, status });
+          const artifactIds = Array.isArray(body.evidenceArtifactIds) ? body.evidenceArtifactIds.map(String) : Array.isArray(body.evidence_artifact_ids) ? body.evidence_artifact_ids.map(String) : [];
+          for (const aid of artifactIds) { const a = tasks.getArtifactRow(aid); if (!a || a.task_id !== task.id) throw new HttpError(400, `artifact ${aid} does not belong to task`); }
+          let entry;
+          try {
+            entry = coverage.upsert({
+              taskId: task.id, endpoint, method: body.method ? String(body.method).toUpperCase() : 'GET', vulnClass: String(body.vulnClass ?? body.vuln_class ?? 'general'), identity: String(body.identity ?? actor), identityFp: String(body.identityFp ?? body.identity_fp ?? ''), status: status as Parameters<typeof coverage.upsert>[0]['status'], result: String(body.result ?? 'operator-recorded'), notes: String(body.notes ?? '').slice(0, 1000), waiverReason: String(body.waiverReason ?? body.waiver_reason ?? body.waiver ?? '').slice(0, 1000), source: String(body.source ?? 'operator'), evidenceTrafficIds: evidenceIds, evidenceArtifactIds: artifactIds,
+              asset: String(body.asset ?? ''), parameter: String(body.parameter ?? '').trim(), location: String(body.location ?? body.parameterLocation ?? ''), authState: String(body.authState ?? body.auth_state ?? 'anonymous'), role: String(body.roleName ?? body.role_name ?? body.authRole ?? ''), methodology: String(body.methodology ?? ''), verificationState: String(body.verificationState ?? body.verification_state ?? 'unverified'),
+            });
+          } catch (err) { throw new HttpError(400, (err as Error).message); }
+          audit.add(actor, 'coverage.updated', 'task', task.id, { coverageId: entry.id, endpoint, parameter: entry.parameter, location: entry.location, vulnClass: entry.vulnClass, status });
           sendJson(res, 200, { entry, summary: coverage.summary(task.id) });
           return;
         }

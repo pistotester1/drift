@@ -159,7 +159,7 @@ test('0.3.0 performance: playbook file cache avoids repeated disk reads, retriev
     const specs = ['web', 'api', 'auth', 'authz', 'injection', 'business-logic', 'browser', 'recon'];
     for (let i = 0; i < 160; i++) {
       t.platform.exploration.create({ taskId: task.id, kind: i % 4 === 0 ? 'hypothesis' : 'intent', title: `Large graph node ${i}`, target: `http://127.0.0.1:4100/api/item/${i}`, vulnClass: i % 2 ? 'authz' : 'xss', specialist: specs[i % specs.length], priority: 1 + (i % 3), direction: `perf-node-${i}` });
-      if (i < 80) t.platform.coverage.upsert({ taskId: task.id, endpoint: `/api/item/${i}`, method: 'GET', vulnClass: i % 2 ? 'authz' : 'xss', identity: 'assessment', status: 'tested', result: 'baseline tested' });
+      if (i < 80) t.platform.coverage.upsert({ taskId: task.id, endpoint: `/api/item/${i}`, method: 'GET', vulnClass: i % 2 ? 'authz' : 'xss', identity: 'assessment', status: 'tested', result: 'baseline tested', waiverReason: 'synthetic performance fixture baseline coverage without captured traffic' });
     }
     const taskObj = t.platform.tasks.get(task.id)!;
     const t0 = Date.now();
@@ -273,18 +273,18 @@ test('0.3.0 restart/migration integrity: reopening the same data dir keeps schem
     const task = await t.api('POST', '/api/tasks', { projectId, title: 'Restart integrity task', targets: ['http://127.0.0.1:4100'], scope: [{ type: 'url', value: 'http://127.0.0.1:4100' }], authorized: true, authorizationNote: 'owned lab', maxTurns: 10 });
     taskId = task.id;
     const health = await t.api('GET', '/api/health');
-    assert.equal(health.version, '0.3.1');
-    assert.equal(VERSION, '0.3.1');
+    assert.equal(health.version, '0.3.2');
+    assert.equal(VERSION, '0.3.2');
   } finally { await t.close({ keepFiles: true }); }
   t = await startTestServer({ dataDir });
   try {
     assert.equal(t.platform.projects.get(projectId)?.name, 'Restart integrity project');
     assert.equal(t.platform.tasks.get(taskId)?.title, 'Restart integrity task');
-    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '5');
+    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '6');
     t.platform.db.migrate(); // idempotent reopen/migrate
     const check = t.platform.db.raw.prepare('PRAGMA quick_check').get() as Record<string, unknown>;
     assert.equal(String(Object.values(check ?? {})[0]), 'ok');
     const health = await t.api('GET', '/api/health');
-    assert.equal(health.version, '0.3.1');
+    assert.equal(health.version, '0.3.2');
   } finally { await t.close(); }
 });

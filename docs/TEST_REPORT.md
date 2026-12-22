@@ -1,8 +1,19 @@
-# DRIFT Test Report — current pre-1.0 line (0.3.1 Milestone A) with historical records
+# DRIFT Test Report — current pre-1.0 line (0.3.2 Milestone B) with historical records
 
 Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed.
 
-> **Versioning note:** product version is **0.3.1** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema remains **5**. The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+> **Versioning note:** product version is **0.3.2** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema is **6** (schema v5 was used through 0.3.1; 0.3.2 adds the additive parameter-aware coverage migration). The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+
+## 0.3.2 Milestone B — parameter-aware coverage intelligence (schema v6)
+
+- Typecheck + build: PASS (`npm run typecheck`, `npm test` build).
+- Full Linux suite (`npm test`, final code): **136 tests · 134 passed · 0 failed · 2 skipped** (~381s; default skips: env-gated Windows/Wine and key-gated `tokenrouter-live`).
+- New `tests/coverage-intelligence-0_3_2.test.ts` (3 tests):
+  1. 40-parameter endpoint acceptance: OpenAPI-like 40 query parameters yield 40 parameter gaps; recording one `status_1@query` evidence-backed cell leaves 39+ parameters open (never closes endpoint); closure evidence/waiver rules; location isolation (header vs query); `tenant_id` authz requires `authenticated` + `other_identity`; planner seeds parameter-specific nodes and finish blockers produce distinct parameter handles.
+  2. OpenAPI (`/api/orders/{id}` path id) and GraphQL (`deleteOrder.id`, `user.id` graphql fields) recon ingestion into `endpoint_parameters`; structured `xss_scan` coverage writes q/query/hunting methodology/identityFp/evidence; manual parameter ingestion API; coverage/detail API output; report Markdown/JSON coverage ledger with parameter gaps.
+  3. Explicit v5 `test_coverage` table fixture migrates to schema v6 preserving rows and adding location/identity_fp/evidence_artifact_ids/waiver_reason/endpoint_parameters, then reopens idempotently.
+- Updated migration/version expectations to schema v6 and product 0.3.2; direct synthetic coverage fixtures in older tests now provide explicit justified waivers (no silent evidence-free closures). Existing hunting/planner/report/dashboard suites verified.
+- Schema version **6**; historical 0.3.1/0.3.0/v5 artifacts untouched. Hosted GitHub Actions remains unexecuted (token lacks `workflow` scope).
 
 ## 0.3.1 Milestone A — evidence integrity, proof-grade analyzers and finish/coverage safety
 

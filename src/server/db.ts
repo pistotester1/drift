@@ -466,8 +466,10 @@ export class Database {
         method TEXT NOT NULL DEFAULT 'GET',
         vuln_class TEXT NOT NULL DEFAULT 'general',
         identity TEXT NOT NULL DEFAULT 'default',
+        identity_fp TEXT NOT NULL DEFAULT '',
         asset TEXT NOT NULL DEFAULT '',
         parameter TEXT NOT NULL DEFAULT '',
+        location TEXT NOT NULL DEFAULT '',
         auth_state TEXT NOT NULL DEFAULT 'anonymous',
         role TEXT NOT NULL DEFAULT '',
         methodology TEXT NOT NULL DEFAULT '',
@@ -475,12 +477,31 @@ export class Database {
         status TEXT NOT NULL DEFAULT 'tested',
         result TEXT NOT NULL DEFAULT 'observed',
         notes TEXT NOT NULL DEFAULT '',
+        waiver_reason TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT '',
         evidence_traffic_ids_json TEXT NOT NULL DEFAULT '[]',
+        evidence_artifact_ids_json TEXT NOT NULL DEFAULT '[]',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        UNIQUE(task_id, endpoint, method, vuln_class, identity, parameter, auth_state, role, methodology)
+        UNIQUE(task_id, endpoint, method, vuln_class, identity, identity_fp, parameter, location, auth_state, role, methodology)
       );
       CREATE INDEX IF NOT EXISTS idx_coverage_task ON test_coverage(task_id, updated_at);
+      CREATE TABLE IF NOT EXISTS endpoint_parameters (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL,
+        method TEXT NOT NULL DEFAULT 'GET',
+        parameter TEXT NOT NULL,
+        location TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT '',
+        required INTEGER NOT NULL DEFAULT 0,
+        notes TEXT NOT NULL DEFAULT '',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(task_id, endpoint, method, parameter, location)
+      );
+      CREATE INDEX IF NOT EXISTS idx_endpoint_parameters_task ON endpoint_parameters(task_id, endpoint, method);
 
       CREATE TABLE IF NOT EXISTS tool_executions (
         id TEXT PRIMARY KEY,
@@ -827,6 +848,61 @@ export class Database {
       );
       CREATE INDEX IF NOT EXISTS idx_playbook_loads_task ON playbook_loads(task_id, created_at);
     `);
-    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '5') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
+    // v6 schema migration: parameter/location/identity/auth-state coverage model and parameter inventory.
+    if (!this.columnNames('test_coverage').includes('location') || !this.columnNames('test_coverage').includes('identity_fp') || !this.columnNames('test_coverage').includes('evidence_artifact_ids_json')) {
+      this.exec(`
+        CREATE TABLE test_coverage_v6 (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          run_id TEXT,
+          endpoint TEXT NOT NULL,
+          method TEXT NOT NULL DEFAULT 'GET',
+          vuln_class TEXT NOT NULL DEFAULT 'general',
+          identity TEXT NOT NULL DEFAULT 'default',
+          identity_fp TEXT NOT NULL DEFAULT '',
+          asset TEXT NOT NULL DEFAULT '',
+          parameter TEXT NOT NULL DEFAULT '',
+          location TEXT NOT NULL DEFAULT '',
+          auth_state TEXT NOT NULL DEFAULT 'anonymous',
+          role TEXT NOT NULL DEFAULT '',
+          methodology TEXT NOT NULL DEFAULT '',
+          verification_state TEXT NOT NULL DEFAULT 'unverified',
+          status TEXT NOT NULL DEFAULT 'tested',
+          result TEXT NOT NULL DEFAULT 'observed',
+          notes TEXT NOT NULL DEFAULT '',
+          waiver_reason TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT '',
+          evidence_traffic_ids_json TEXT NOT NULL DEFAULT '[]',
+          evidence_artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE(task_id, endpoint, method, vuln_class, identity, identity_fp, parameter, location, auth_state, role, methodology)
+        );
+        INSERT OR IGNORE INTO test_coverage_v6(id, task_id, run_id, endpoint, method, vuln_class, identity, asset, parameter, auth_state, role, methodology, verification_state, status, result, notes, evidence_traffic_ids_json, created_at, updated_at)
+          SELECT id, task_id, run_id, endpoint, method, vuln_class, identity, asset, parameter, auth_state, role, methodology, verification_state, status, result, notes, evidence_traffic_ids_json, created_at, updated_at FROM test_coverage;
+        DROP TABLE test_coverage;
+        ALTER TABLE test_coverage_v6 RENAME TO test_coverage;
+        CREATE INDEX IF NOT EXISTS idx_coverage_task ON test_coverage(task_id, updated_at);
+      `);
+    }
+    this.exec(`
+      CREATE TABLE IF NOT EXISTS endpoint_parameters (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL,
+        method TEXT NOT NULL DEFAULT 'GET',
+        parameter TEXT NOT NULL,
+        location TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT '',
+        required INTEGER NOT NULL DEFAULT 0,
+        notes TEXT NOT NULL DEFAULT '',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(task_id, endpoint, method, parameter, location)
+      );
+      CREATE INDEX IF NOT EXISTS idx_endpoint_parameters_task ON endpoint_parameters(task_id, endpoint, method);
+    `);
+    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '6') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
   }
 }

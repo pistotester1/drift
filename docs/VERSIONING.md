@@ -3,7 +3,7 @@
 DRIFT uses two independent version axes:
 
 1. **Product release version** (`package.json`, `VERSION` in `src/shared/types.ts`, CLI `--version`, `/api/health`, dashboard footer, release notes, benchmark metadata).
-2. **Database schema version** (`schema_meta.schema_version`, currently **5**). The schema version is a storage/migration contract and is **not** derived from the product release version.
+2. **Database schema version** (`schema_meta.schema_version`, currently **6**; schema v5 was used through 0.3.1, and 0.3.2 introduced additive schema v6 for parameter-aware coverage). The schema version is a storage/migration contract and is **not** derived from the product release version.
 
 ## Historical transition (honest record)
 
@@ -23,6 +23,7 @@ DRIFT uses two independent version axes:
 | `0.2.1` | Delivered: reliability/performance/filesystem/concurrency/recovery hardening — artifact realpath containment + streaming hashes, playbook cache, planner lease/token/single-shot hardening, adapter process-tree/watchdog/output/JSON edge cases, browser in-flight recovery, restart/migration integrity, Wine timeout robustness |
 | `0.3.0` | Delivered: expanded independent 0.3 benchmark (new classes/hard negatives/chains/stateful/recovery/performance), real-app ground truth, executed live-model decision/contract benchmark, reproducible competitor comparison harness with explicit null metrics |
 | `0.3.1` | Delivered: proof-grade evidence analyzers and contracts (authz/JWT/OAuth/session/GraphQL/API/XSS-CSP/info/CSRF/CORS/cache/race/HPP/proto/injection/redirect/upload/WebSocket/impact), 84 benign fixtures zero confirmations, explicit blocker waiver finish gate, coverage evidence/waiver enforcement |
+| `0.3.2` | Delivered: parameter/location/identity/auth-state-aware coverage model (schema v6), semantic class inference, OpenAPI/GraphQL/parameter ingestion, structured hunting writes, parameter-aware planner/finish gate/dashboard/report integration, 40-parameter acceptance test |
 | `0.3.x+` / `1.0.0` | Further hardening/independent reproduction when warranted; **1.0.0 only when genuine release criteria are met** (stable API/schema, sustained reliability, broad benchmarks, documented limitations, independent reproducibility) |
 | `0.3.0` | Expanded independent benchmarks, real-app ground truth, reproducible competitor comparison where executable |
 | … | Continue incrementally; **1.0.0 only when genuine release criteria are met** (stable API/schema, sustained reliability, broad benchmarks, documented limitations, independent reproducibility) |

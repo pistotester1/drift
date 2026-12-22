@@ -35,8 +35,8 @@ test('v4 planner/exploration/collab + gateway tools: seed/frontier/update, speci
     t.platform.tasks.update(task.id, { status: 'running', phase: 'testing', startedAt: new Date().toISOString() });
     await t.api('POST', `/api/tasks/${task.id}/plan`, { title: 'Test authz on /api/users', phase: 'testing', priority: 1 });
     // Seed from coverage gaps + high-value assets + collab.
-    t.platform.coverage.upsert({ taskId: task.id, endpoint: '/search', method: 'GET', vulnClass: 'xss', identity: 'assessment', status: 'tested', methodology: 'xss_scan', verificationState: 'verified' });
-    t.platform.coverage.upsert({ taskId: task.id, endpoint: '/api/users/:id', method: 'GET', vulnClass: 'authz', identity: 'assessment', status: 'tested', methodology: 'authz_matrix' });
+    t.platform.coverage.upsert({ taskId: task.id, endpoint: '/search', method: 'GET', vulnClass: 'xss', identity: 'assessment', status: 'tested', methodology: 'xss_scan', verificationState: 'verified', waiverReason: 'planner seed fixture coverage without captured traffic' });
+    t.platform.coverage.upsert({ taskId: task.id, endpoint: '/api/users/:id', method: 'GET', vulnClass: 'authz', identity: 'assessment', status: 'tested', methodology: 'authz_matrix', waiverReason: 'planner seed fixture coverage without captured traffic' });
     t.platform.assets.upsert({ projectId: project.id, type: 'endpoint', value: `${lab.url}/api/users/:id`, normalized: `/api/users/:id`, source: 'test', metadata: { method: 'GET' } });
     t.platform.assets.upsert({ projectId: project.id, type: 'technology', value: 'Express', normalized: 'express', source: 'test' });
 

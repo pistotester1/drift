@@ -27,14 +27,15 @@ export async function tasksTools(client: ApiClient, id: string, opts: CliOptions
   ) + '\n');
 }
 
-export async function tasksCoverage(client: ApiClient, id: string, opts: CliOptions & { record?: boolean; endpoint?: string; method?: string; vulnClass?: string; status?: string; identity?: string; result?: string; notes?: string; traffic?: string; asset?: string; parameter?: string; authState?: string; roleName?: string; methodology?: string; verificationState?: string }): Promise<void> {
+export async function tasksCoverage(client: ApiClient, id: string, opts: CliOptions & { record?: boolean; endpoint?: string; method?: string; vulnClass?: string; status?: string; identity?: string; result?: string; notes?: string; traffic?: string; artifacts?: string; asset?: string; parameter?: string; location?: string; identityFp?: string; authState?: string; roleName?: string; methodology?: string; verificationState?: string; waiverReason?: string; source?: string }): Promise<void> {
   if (opts.record) {
     if (!opts.endpoint) throw new Error('--endpoint is required with --record');
     const body: Record<string, unknown> = {
       endpoint: opts.endpoint, method: opts.method ?? 'GET', vulnClass: opts.vulnClass ?? 'general', status: opts.status ?? 'tested',
       identity: opts.identity ?? 'operator', result: opts.result ?? 'operator-recorded', notes: opts.notes ?? '',
-      asset: opts.asset ?? '', parameter: opts.parameter ?? '', authState: opts.authState ?? 'anonymous', roleName: opts.roleName ?? '', methodology: opts.methodology ?? '', verificationState: opts.verificationState ?? 'unverified',
+      asset: opts.asset ?? '', parameter: opts.parameter ?? '', location: opts.location ?? '', identityFp: opts.identityFp ?? '', authState: opts.authState ?? 'anonymous', roleName: opts.roleName ?? '', methodology: opts.methodology ?? '', verificationState: opts.verificationState ?? 'unverified', waiverReason: opts.waiverReason ?? '', source: opts.source ?? 'cli',
       evidenceTrafficIds: opts.traffic ? opts.traffic.split(',').map((s) => s.trim()).filter(Boolean) : [],
+      evidenceArtifactIds: opts.artifacts ? opts.artifacts.split(',').map((s) => s.trim()).filter(Boolean) : [],
     };
     const res = await client.post<{ entry: CoverageEntry; summary: CoverageSummary }>(`/api/tasks/${encodeURIComponent(id)}/coverage`, body);
     if (opts.json) { printJson(res); return; }
@@ -44,16 +45,23 @@ export async function tasksCoverage(client: ApiClient, id: string, opts: CliOpti
   const data = await client.get<{ summary: CoverageSummary; entries: CoverageEntry[] }>(`/api/tasks/${encodeURIComponent(id)}/coverage?limit=500`);
   if (opts.json) { printJson(data); return; }
   const s = data.summary;
-  process.stdout.write(`\n${pc.bold('Coverage')} — ${s.total} cell(s), ${s.byEndpoint.length} endpoint/method pair(s), ${s.gaps.length} with gaps\n`);
-  process.stdout.write(`  Status: ${Object.entries(s.byStatus).map(([k, v]) => `${k}=${v}`).join('  ') || '—'}\n`);
+  process.stdout.write(`\n${pc.bold('Coverage')} — ${s.total} cell(s), ${s.byEndpoint.length} endpoint/method pair(s), ${s.gaps.length} endpoint gap(s), ${s.parameterGaps?.length ?? 0} parameter gap(s)\n`);
+  process.stdout.write(`  Status: ${Object.entries(s.byStatus).map(([k, v]) => `${k}=${v}`).join('  ') || '—'}  closed=${s.closedCells ?? 0} waived=${s.waivedCells ?? 0} open=${s.openCells ?? 0}\n`);
   process.stdout.write(`  Classes: ${Object.entries(s.byClass).map(([k, v]) => `${k}=${v}`).join('  ') || '—'}\n`);
+  if (s.parameters?.total) process.stdout.write(`  Parameters: ${s.parameters.tested}/${s.parameters.total} tested${s.parameters.untested.length ? ` (untested: ${s.parameters.untested.slice(0, 12).join(', ')}${s.parameters.untested.length > 12 ? ', …' : ''})` : ''}\n`);
+  if (s.byLocation && Object.keys(s.byLocation).length) process.stdout.write(`  Locations: ${Object.entries(s.byLocation).map(([k, v]) => `${k}=${v}`).join('  ')}\n`);
+  if (s.byAuthState && Object.keys(s.byAuthState).length) process.stdout.write(`  Auth states: ${Object.entries(s.byAuthState).map(([k, v]) => `${k}=${v}`).join('  ')}\n`);
   if (s.byMethodology && Object.keys(s.byMethodology).length) process.stdout.write(`  Methodologies: ${Object.entries(s.byMethodology).map(([k, v]) => `${k}=${v}`).join('  ')}\n`);
   if (data.entries.length) {
     process.stdout.write('\n' + table(
-      ['Endpoint', 'Method', 'Class', 'Identity', 'Auth', 'Asset/Param', 'Methodology', 'Status', 'Result', 'Evidence', 'Updated'],
-      data.entries.map((e) => [truncate(e.endpoint, 36), e.method, e.vulnClass, truncate(e.identity, 16), truncate(`${e.authState ?? ''}${e.role ? '/' + e.role : ''}`, 16), truncate(`${e.asset ?? ''}${e.parameter ? ':' + e.parameter : ''}` || '—', 22), truncate(e.methodology || '—', 16), statusColor(e.status), truncate(e.result, 24), e.evidenceTrafficIds.length ? String(e.evidenceTrafficIds.length) : '—', fmtDate(e.updatedAt)]),
+      ['Endpoint', 'Method', 'Class', 'Identity', 'Auth', 'Param@location', 'Source', 'Status', 'Result', 'Evidence', 'Updated'],
+      data.entries.map((e) => [truncate(e.endpoint, 36), e.method, e.vulnClass, truncate(e.identity, 16), truncate(`${e.authState ?? ''}${e.role ? '/' + e.role : ''}`, 16), truncate(e.parameter ? `${e.parameter}@${e.location || 'unspecified'}` : (e.location || '—'), 24), truncate(e.source || e.methodology || '—', 18), statusColor(e.status), truncate(e.result + (e.waiverReason ? ` [waiver]` : ''), 24), (e.evidenceTrafficIds.length + (e.evidenceArtifactIds?.length ?? 0)) ? String(e.evidenceTrafficIds.length + (e.evidenceArtifactIds?.length ?? 0)) : '—', fmtDate(e.updatedAt)]),
       { maxWidth: 42 },
     ) + '\n');
+  }
+  if (s.parameterGaps?.length) {
+    process.stdout.write(`\n${pc.yellow('Parameter gaps')} (${s.parameterGaps.length}):\n`);
+    for (const g of s.parameterGaps.slice(0, 20)) process.stdout.write(`  ${g.method} ${g.endpoint} ${g.parameter}@${g.location || 'unspecified'} — missing: ${g.missingClasses.join(', ')}${g.missingAuthStates.length ? ` (auth: ${g.missingAuthStates.join(', ')})` : ''}\n`);
   }
   if (s.gaps.length) {
     process.stdout.write(`\n${pc.yellow('Gaps')} (${s.gaps.length}):\n`);

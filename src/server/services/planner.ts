@@ -1,6 +1,6 @@
-import type { Asset, CoverageEntry, ExplorationNode, Finding, Task } from '../../shared/types.js';
+import type { Asset, CoverageEntry, CoverageParameterGap, ExplorationNode, Finding, Task } from '../../shared/types.js';
 import { ExplorationRepo } from '../repositories/exploration.js';
-import { CoverageRepo } from '../repositories/coverage.js';
+import { CoverageRepo, coverageClassFamily } from '../repositories/coverage.js';
 import { AssetRepo } from '../repositories/assets.js';
 import { FindingRepo } from '../repositories/findings.js';
 import { KnowledgeRepo } from '../repositories/knowledge.js';
@@ -322,13 +322,13 @@ export class PlannerService {
     let created = 0;
     const trackedClass = new Set<string>();
     const trackedPathSpecialist = new Set<string>();
-    const track = (path: string, cls: string, specialist: string) => {
+    const track = (path: string, cls: string, specialist: string, parameter = '', location = '') => {
       const p = canonicalPath(path);
-      if (p && cls) trackedClass.add(`${p}::${classFamily(cls)}`);
+      if (p && cls) trackedClass.add(`${p}::${coverageClassFamily(cls)}::${String(parameter ?? '').toLowerCase()}::${String(location ?? '').toLowerCase()}`);
       if (p && specialist) trackedPathSpecialist.add(`${p}::${specialist}`);
     };
     for (const n of existing) {
-      track(n.target, n.vulnClass, n.specialist);
+      track(n.target, n.vulnClass, n.specialist, String(n.metadata?.parameter ?? ''), String(n.metadata?.location ?? ''));
     }
     const coverageAll = this.deps.coverage.list(task.id, { limit: 2000 });
     const coverageByEndpoint = new Map<string, CoverageEntry[]>();
@@ -347,26 +347,29 @@ export class PlannerService {
       if (created >= 14) break;
       if (gap.priority > 2) continue;
       const gapPath = canonicalPath(gap.endpoint);
-      const untracked = gap.missingClasses.filter((c) => !trackedClass.has(`${gapPath}::${classFamily(c)}`));
+      const gapParam = String(gap.parameter ?? '').toLowerCase();
+      const gapLoc = String(gap.location ?? '').toLowerCase();
+      const untracked = gap.missingClasses.filter((c) => !trackedClass.has(`${gapPath}::${coverageClassFamily(c)}::${gapParam}::${gapLoc}`));
       const classes = untracked.slice(0, 3);
       if (!classes.length) continue;
-      const specialist = inferSpecialist('', gap.endpoint);
-      // An active broad investigation for this endpoint and specialist already covers the gap; don't seed duplicate checklist work.
-      if (existing.some((n) => ['open', 'claimed', 'in_progress'].includes(n.status) && ['asset_investigation', 'operator_focus'].includes(n.kind) && canonicalPath(n.target) === gapPath && (!n.specialist || n.specialist === specialist))) continue;
-      const title = `${gap.method} ${gap.endpoint}: ${classes.map(inferVulnClass).join(', ')}`;
-      const candidate = { title, target: gap.endpoint, vulnClass: classes[0] ?? '', specialist, direction: normalizeDirection(`${gap.method} ${gap.endpoint} ${classes.join(',')}`) };
+      const specialist = gap.parameter ? inferSpecialist(classes[0] ?? '', gap.endpoint) : inferSpecialist('', gap.endpoint);
+      // A broad endpoint investigation only covers parameter-specific gaps when no parameter inventory exists.
+      if (!gap.parameter && existing.some((n) => ['open', 'claimed', 'in_progress'].includes(n.status) && ['asset_investigation', 'operator_focus'].includes(n.kind) && canonicalPath(n.target) === gapPath && (!n.specialist || n.specialist === specialist))) continue;
+      const paramLabel = gap.parameter ? ` [${gap.parameter}@${gap.location || 'unspecified'}]` : '';
+      const title = `${gap.method} ${gap.endpoint}${paramLabel}: ${classes.map(inferVulnClass).join(', ')}`;
+      const candidate = { title, target: gap.endpoint, vulnClass: classes[0] ?? '', specialist, direction: normalizeDirection(`${gap.method} ${gap.endpoint} ${paramLabel} ${classes.join(',')}`) };
       if (existing.some((n) => this.nodesAreNearDuplicate(candidate, n).match)) continue;
       const bundle = recommendPlaybookBundles({ roleId: specialist, categories: classes, endpoints: [gap.endpoint], query: gap.reason, limit: 1 })[0];
       const skills = [...new Set([...(bundle?.skills ?? []), ...recommendSkills({ roleId: specialist, categories: classes, endpoints: [gap.endpoint], profile: task.profile, limit: 5 })])].slice(0, 7);
       const node = this.deps.exploration.create({
-        taskId: task.id, kind: 'coverage_gap', title, description: `${gap.reason}. Test meaningful ${classes.join(', ')} hypotheses on this endpoint using baseline/negative controls before claiming coverage.`,
+        taskId: task.id, kind: 'coverage_gap', title, description: `${gap.reason}. Test meaningful ${classes.join(', ')} hypotheses${gap.parameter ? ` for parameter ${gap.parameter} (${gap.location || 'unspecified'})` : ''} on this endpoint using baseline/negative controls before claiming coverage${gap.missingAuthStates?.length ? `; required identity/auth states: ${gap.missingAuthStates.join(', ')}` : ''}.`,
         priority: gap.priority, target: gap.endpoint, vulnClass: classes[0] ?? '', specialist, direction: candidate.direction,
         skillNames: skills,
-        expectedEvidence: 'Fresh Traffic-ID/Artifact-ID demonstrating a concrete security impact with negative control; otherwise record negative coverage.',
-        metadata: { method: gap.method, missingClasses: gap.missingClasses, testedClasses: gap.testedClasses, route: 'api_or_web', playbookBundle: bundle?.id ?? null, playbookRationale: bundle?.rationale ?? null }, createdBy: 'planner', maxAttempts: 2,
+        expectedEvidence: 'Fresh Traffic-ID/Artifact-ID demonstrating a concrete security impact with negative control; otherwise record negative coverage for this exact parameter/location/auth-state cell.',
+        metadata: { method: gap.method, parameter: gap.parameter ?? '', location: gap.location ?? '', missingClasses: gap.missingClasses, testedClasses: gap.testedClasses, requiredAuthStates: gap.requiredAuthStates ?? [], missingAuthStates: gap.missingAuthStates ?? [], observedAuthStates: gap.observedAuthStates ?? [], route: 'api_or_web', playbookBundle: bundle?.id ?? null, playbookRationale: bundle?.rationale ?? null }, createdBy: 'planner', maxAttempts: 2,
       });
       existing.push(node); createdNodes.push(node); created++;
-      track(gap.endpoint, node.vulnClass, specialist);
+      track(gap.endpoint, node.vulnClass, specialist, gap.parameter ?? '', gap.location ?? '');
     }
     const assets = this.deps.assets.list({ projectId: task.projectId, type: 'endpoint', limit: 300 });
     for (const a of assets) {
@@ -611,15 +614,20 @@ export class PlannerService {
       }
     } else if (trig === 'coverage_gap') {
       const endpoint = endpoints[0] ?? '';
+      const triggerParam = String(detail.parameter ?? '');
+      const triggerLoc = String(detail.location ?? '');
       if (endpoint) {
         let missing = Array.isArray(detail.missingClasses) ? (detail.missingClasses as unknown[]).map(String) : [];
+        let missingAuth: string[] = [];
         if (!missing.length) {
-          const gap = this.deps.coverage.intelligenceFrontier(task.id).find((g) => canonicalPath(g.endpoint) === canonicalPath(endpoint));
+          const gap = this.deps.coverage.intelligenceFrontier(task.id).find((g) => canonicalPath(g.endpoint) === canonicalPath(endpoint) && (!triggerParam || String(g.parameter ?? '') === triggerParam));
           missing = gap?.missingClasses ?? [];
+          missingAuth = gap?.missingAuthStates ?? [];
         }
         if (missing.length) {
-          const specialist = inferSpecialist('', endpoint);
-          const res = this.addIntent(task, { title: `Test ${missing.slice(0, 3).map(inferVulnClass).join(', ')} coverage gap on ${endpoint}`, target: endpoint, vulnClass: missing[0] ?? '', specialist, description: `Coverage trigger detected untested classes (${missing.join(', ')}). Test with baseline/negative controls before claiming coverage.`, kind: 'coverage_gap', createdBy: 'planner_trigger', priority: HIGH_VALUE_RE.test(endpoint) ? 1 : 2, metadata: { trigger: trig, missingClasses: missing, method: String(detail.method ?? 'GET') } });
+          const specialist = inferSpecialist(missing[0] ?? '', endpoint);
+          const pLabel = triggerParam ? ` [${triggerParam}@${triggerLoc || 'unspecified'}]` : '';
+          const res = this.addIntent(task, { title: `Test ${missing.slice(0, 3).map(inferVulnClass).join(', ')} coverage gap on ${endpoint}${pLabel}`, target: endpoint, vulnClass: missing[0] ?? '', specialist, description: `Coverage trigger detected untested classes (${missing.join(', ')})${triggerParam ? ` for parameter ${triggerParam} (${triggerLoc || 'unspecified'})` : ''}${missingAuth.length ? ` and missing auth states (${missingAuth.join(', ')})` : ''}. Test with baseline/negative controls before claiming coverage.`, kind: 'coverage_gap', createdBy: 'planner_trigger', priority: HIGH_VALUE_RE.test(endpoint) ? 1 : 2, metadata: { trigger: trig, missingClasses: missing, missingAuthStates: missingAuth, method: String(detail.method ?? 'GET'), parameter: triggerParam, location: triggerLoc } });
           if (res.node && !res.duplicate) created.push(res.node);
         }
       }
@@ -801,19 +809,25 @@ export class PlannerService {
     ].join('\n');
   }
 
-  /** High-value actionable frontier + unprocessed coverage gaps used by the drift_finish gate. */
-  finishBlockers(task: Task, opts: { minScore?: number } = {}): { frontier: PlannerFrontierItem[]; coverageGaps: Array<{ endpoint: string; method: string; missingClasses: string[]; priority: number; reason: string }> } {
+  /** High-value actionable frontier + unprocessed parameter/identity-aware coverage gaps used by the drift_finish gate. */
+  finishBlockers(task: Task, opts: { minScore?: number } = {}): { frontier: PlannerFrontierItem[]; coverageGaps: CoverageParameterGap[] } {
     const minScore = opts.minScore ?? 16;
     const scored = this.scoreFrontier(task);
     const frontier = scored.filter((x) => ['open', 'failed'].includes(x.node.status) && Number(x.node.attempts ?? 0) < Math.max(1, Number(x.node.maxAttempts ?? 2)) && x.dependenciesSatisfied && x.score >= minScore && ['coverage_gap', 'asset_investigation', 'hypothesis', 'chain_hypothesis', 'intent', 'operator_focus'].includes(x.node.kind));
     const allNodes = this.deps.exploration.list(task.id, { limit: 1000 });
-    const handled = (gap: { endpoint: string; missingClasses: string[] }) => {
+    const handled = (gap: CoverageParameterGap) => {
       const gp = canonicalPath(gap.endpoint);
       if (!gp) return false;
-      const gapClasses = new Set(gap.missingClasses.map(classFamily));
+      const gapClasses = new Set(gap.missingClasses.map(coverageClassFamily));
+      const gapParam = String(gap.parameter ?? '').toLowerCase();
+      const gapLoc = String(gap.location ?? '').toLowerCase();
       for (const n of allNodes) {
         if (canonicalPath(n.target) !== gp) continue;
-        const covers = gapClasses.has(classFamily(n.vulnClass)) || (Array.isArray(n.metadata?.missingClasses) && (n.metadata!.missingClasses as unknown[]).some((c) => gapClasses.has(classFamily(String(c)))));
+        const nParam = String(n.metadata?.parameter ?? '').toLowerCase();
+        const nLoc = String(n.metadata?.location ?? '').toLowerCase();
+        if (gapParam && nParam !== gapParam) continue;
+        if (gapParam && gapLoc && nLoc && nLoc !== gapLoc) continue;
+        const covers = gapClasses.has(coverageClassFamily(n.vulnClass)) || (Array.isArray(n.metadata?.missingClasses) && (n.metadata!.missingClasses as unknown[]).some((c) => gapClasses.has(coverageClassFamily(String(c)))));
         if (!covers) continue;
         if (['done', 'blocked', 'dead', 'closed', 'superseded'].includes(n.status)) return true;
         if (frontier.some((f) => f.node.id === n.id)) return true;

@@ -119,7 +119,8 @@ export async function chainsShow(client: ApiClient, id: string, opts: CliOptions
 export async function chainsPropose(client: ApiClient, taskId: string, opts: CliOptions): Promise<void> {
   const res = await client.post<any>(`/api/tasks/${encodeURIComponent(taskId)}/chains/propose`, {});
   if (opts.json) { printJson(res); return; }
-  process.stdout.write(`${pc.green('Chain proposals evaluated')}: ${res.created?.length ?? 0} new proposal(s), ${res.chains?.length ?? 0} total.\n  Chain verification still requires a fresh chain-analyst session with evidence; proposals are not findings.\n`);
+  const st = res.stats ? ` [${res.stats.mode}: pairs ${res.stats.evaluatedPairs}/${res.stats.totalPairs}, capability-rejected ${res.stats.capabilityRejectedPairs}]` : '';
+  process.stdout.write(`${pc.green('Chain proposals evaluated')}${st}: ${res.created?.length ?? 0} new proposal(s), ${res.chains?.length ?? 0} total.\n  Chain verification still requires a fresh chain-analyst session with evidence; proposals are not findings.\n`);
 }
 
 export async function chainsGraph(client: ApiClient, taskId: string, opts: CliOptions): Promise<void> {
@@ -157,7 +158,8 @@ export async function impactsShow(client: ApiClient, id: string, opts: CliOption
 export async function impactsPropose(client: ApiClient, taskId: string, opts: CliOptions): Promise<void> {
   const res = await client.post<any>(`/api/tasks/${encodeURIComponent(taskId)}/impacts/propose`, {});
   if (opts.json) { printJson(res); return; }
-  process.stdout.write(`${pc.green('Impact hypotheses evaluated')}: ${res.created?.length ?? 0} new, ${res.assessments?.length ?? 0} total.\n`);
+  const st = res.stats ? ` [${res.stats.mode}: findings ${res.stats.evaluatedFindings}/${res.stats.totalFindings}]` : '';
+  process.stdout.write(`${pc.green('Impact hypotheses evaluated')}${st}: ${res.created?.length ?? 0} new, ${res.assessments?.length ?? 0} total.\n`);
 }
 
 /* ------------------------------- Policies ------------------------------- */

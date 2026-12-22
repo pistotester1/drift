@@ -338,3 +338,10 @@ Discovery never infers authorization from DNS/public access; unrelated assets in
 - `POST /api/tasks/:id/oast/tokens/:ref/poll` — `{ wait_ms?, after_id? }` bounded long-poll.
 - `POST /api/tasks/:id/oast/tokens/:ref/receipt` — `{ interaction_ids? }` mint HMAC-signed receipt artifact; returns `{ receipt, artifactId }`.
 - Settings: `oastEnabled`, `oastPublicUrl`, `oastTokenTtlSeconds` (60–604800), `oastMaxTokensPerTask` (1–1000), `oastMaxInteractionsPerToken` (1–500).
+
+
+## Capability & incremental analysis endpoints (0.5.1)
+
+- `POST /api/tasks/:id/chains/propose` — body `{ incremental?: boolean (default true), force?: boolean }`; returns `{ created, chains, stats, capabilities }`.
+- `POST /api/tasks/:id/impacts/propose` — body `{ incremental?: boolean, force?: boolean }`; returns `{ created, assessments, stats, capabilities }`.
+- `GET /api/tasks/:id/capabilities` — promoted finding capability profiles + last chain/impact stats + `analysis_cache` entries.

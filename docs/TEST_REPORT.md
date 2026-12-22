@@ -1,8 +1,17 @@
-# DRIFT Test Report — current pre-1.0 line (0.5.0 Milestone E) with historical records
+# DRIFT Test Report — current pre-1.0 line (0.5.1 Milestone F) with historical records
 
 Date: 2026-12-21. Host: Linux sandbox (x64), Node.js v22.23.3, system Chromium via Playwright, Docker daemon, optional external binaries installed.
 
-> **Versioning note:** product version is **0.5.0** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema is **8** (v5 through 0.3.1; v6 parameter-aware coverage in 0.3.2; v7 encrypted identities in 0.4.1; v8 OAST ledger + analysis cache in 0.5.0). The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+> **Versioning note:** product version is **0.5.1** under the controlled pre-1.0 policy (`docs/VERSIONING.md`); database schema is **8** (v5 through 0.3.1; v6 parameter-aware coverage in 0.3.2; v7 encrypted identities in 0.4.1; v8 OAST ledger + analysis cache in 0.5.0; unchanged in 0.5.1). The v5.0.0 section below is retained as historical baseline test evidence; Milestones A (0.1.0), B (0.1.1), C (0.1.2), D (0.2.0), E (0.2.1) and F (0.3.0) results are recorded below and in `docs/CHANGELOG.md`. Tests run against local ephemeral authorized labs, deterministic scripted mock LLM endpoints (pipeline plumbing only), and local Docker OWASP Juice Shop when requested; no external target is contacted and no provider key is stored in the repository.
+
+## 0.5.1 Milestone F — incremental capability-based chains and impact intelligence (schema v8 unchanged)
+
+- Typecheck: PASS (`npm run typecheck`); web build PASS (`npm run build:web`).
+- New `tests/incremental-capabilities-0_5_1.test.ts` (2 tests):
+  1. Chains: capability profile provides, credential→object-boundary transition matching, capability-incompatible category pair rejection/count, full analysis (6/6 pairs) → cached hit (0/6) → add one finding incremental (6/12 pairs evaluated, only new chains involving new finding) → context change full re-evaluation with unique signatures/preserved prior chains → cached; tool/REST/CLI stats/capabilities; restart-persisted cache hit.
+  2. Impacts: capability basis in scores/hypotheses/steps, full (2 findings) → cached (0 evaluated) → add one finding incremental (1/3 evaluated, new proposals only for new finding) → cached; tool/REST capabilities/cache entries; forced full re-analysis no duplicates; restart-persisted cache hit.
+- Focused regressions at 0.5.1: `chains-impact-0_1_2`, `v4-planner-chains-impact`, `v5-core`, OAST, identities-budgets, evidence-integrity, evidence-hardening, coverage-intelligence, `incremental-capabilities-0_5_1` passed.
+- Full Linux suite at 0.5.1: **144 tests · 142 passed · 0 failed · 2 skipped** (Wine/Windows skipped by default; TokenRouter live skipped without env key), ~387s.
 
 ## 0.5.0 Milestone E — first-class OAST collaborator and blind validation receipts (schema v8)
 

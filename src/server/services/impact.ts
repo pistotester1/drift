@@ -1,7 +1,7 @@
 import type { Finding, ImpactAssessment, Severity, Task } from '../../shared/types.js';
 import { ImpactRepo } from '../repositories/impact.js';
 import { FindingRepo } from '../repositories/findings.js';
-import { nowIso } from '../crypto.js';
+import { nowIso, sha256 } from '../crypto.js';
 import type { TrafficRepo } from '../repositories/traffic.js';
 import type { TaskRepo } from '../repositories/tasks.js';
 import type { CoverageRepo } from '../repositories/coverage.js';
@@ -11,6 +11,8 @@ import type { ChainRepo } from '../repositories/chains.js';
 import { inspectArtifact, validateImpactEvidenceDeterministically } from './evidence-analysis.js';
 import { verifyOastReceiptArtifacts } from './evidence-validation.js';
 import type { OastService } from './oast.js';
+import type { AnalysisCacheRepo } from '../repositories/analysis-cache.js';
+import { deriveCapabilityProfile, type FindingCapabilityProfile } from './capabilities.js';
 
 interface ImpactRule {
   match: RegExp; type: string; weight: number;
@@ -63,6 +65,8 @@ interface ImpactContext {
   qualityGateScore: number | null;
   relatedVerifiedFindings: number;
   verifiedChainCount: number;
+  capabilities: string[];
+  capabilityBasis: string;
 }
 
 function findingText(f: Finding): string {
@@ -130,6 +134,7 @@ function buildImpactContext(task: Task, finding: Finding, deps: { findings: Find
   } catch { /* optional */ }
   try { verifiedChains = deps.chains?.list({ taskId: task.id, status: 'verified', limit: 100 }).filter((c) => c.componentFindingIds.includes(finding.id)).length ?? 0; } catch { /* optional */ }
   const credentialHints = termsIn(lower, ['token', 'secret', 'password', 'cookie', 'session', 'oauth', 'jwt', 'api_key', 'authorization', 'reset']);
+  const capProfile = deriveCapabilityProfile(finding);
   return {
     identities: [...identities].slice(0, 10), roles: [...roles].slice(0, 15), tenants: [...tenants].slice(0, 15), technologies: [...technologies].slice(0, 15),
     objectTypes: termsIn(lower, OBJECT_TERMS).concat((finding.parameter ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((x) => OBJECT_TERMS.includes(x))).filter((x, i, arr) => arr.indexOf(x) === i).slice(0, 10),
@@ -140,6 +145,8 @@ function buildImpactContext(task: Task, finding: Finding, deps: { findings: Find
     evidenceTraffic, evidenceArtifact, evidenceNote,
     qualityGateScore: finding.qualityGate?.score ?? null,
     relatedVerifiedFindings: related, verifiedChainCount: verifiedChains,
+    capabilities: capProfile.provides,
+    capabilityBasis: capProfile.provides.length ? capProfile.provides.join(', ') : 'none derived',
   };
 }
 
@@ -155,14 +162,73 @@ const TENANT_RULES = new Set(['cross_user_tenant_or_privilege', 'privileged_work
 const STATE_RULES = new Set(['economic_or_state_abuse', 'cross_tenant_or_workflow_chain', 'privileged_workflow_or_admin_action', 'trust_boundary_or_cache_impact']);
 const DATA_RULES = new Set(['data_or_code_execution', 'internal_network_service_access', 'cross_user_tenant_or_privilege', 'account_boundary', 'token_or_oauth_material_access']);
 
+const IMPACT_CAPABILITY_RELEVANCE: Record<string, string[]> = {
+  cross_user_tenant_or_privilege: ['object_boundary_access', 'auth_boundary_weakness', 'credential_or_secret', 'schema_api_surface'],
+  privileged_workflow_or_admin_action: ['privilege_boundary_access', 'state_change_trigger', 'auth_boundary_weakness'],
+  account_boundary: ['auth_boundary_weakness', 'credential_or_secret', 'auth_flow_weakness'],
+  internal_network_service_access: ['server_side_request', 'internal_network_position'],
+  data_or_code_execution: ['command_or_code_execution', 'file_content_control', 'server_side_request', 'sensitive_data_access'],
+  economic_or_state_abuse: ['state_change_trigger', 'workflow_state_manipulation', 'economy_state_impact', 'cross_site_request'],
+  cross_tenant_or_workflow_chain: ['object_boundary_access', 'state_change_trigger', 'workflow_state_manipulation', 'privilege_boundary_access'],
+  session_or_action_compromise: ['client_script_execution', 'victim_browser_context', 'state_change_trigger', 'credential_or_secret'],
+  token_or_oauth_material_access: ['credential_or_secret', 'client_script_execution', 'auth_flow_weakness'],
+  trust_boundary_or_cache_impact: ['redirect_control', 'trust_boundary_manipulation', 'cache_or_trust_boundary'],
+  graphql_or_schema_boundary: ['schema_api_surface', 'auth_boundary_weakness', 'object_boundary_access'],
+  account_or_data_impact: ['sensitive_data_access', 'object_boundary_access', 'auth_boundary_weakness'],
+};
+
+export interface ImpactAnalysisStats {
+  mode: 'full' | 'incremental' | 'cached';
+  cacheHit: boolean;
+  totalFindings: number;
+  changedFindingIds: string[];
+  evaluatedFindings: number;
+  reusedFindings: number;
+  created: number;
+  durationMs: number;
+}
+
+export interface ImpactAnalysisResult {
+  created: ImpactAssessment[];
+  stats: ImpactAnalysisStats;
+  capabilities: FindingCapabilityProfile[];
+}
+
 /** Proposes multiple ranked, controlled, authorized escalation hypotheses per promoted finding using available target/identity/control context. Verified only by fresh evidence via Impact Specialist. */
 export class ImpactEngine {
-  constructor(private readonly deps: { impact: ImpactRepo; findings: FindingRepo; traffic?: TrafficRepo; tasks?: TaskRepo; coverage?: CoverageRepo; assets?: AssetRepo; knowledge?: KnowledgeRepo; chains?: ChainRepo; oast?: OastService }) {}
+  constructor(private readonly deps: { impact: ImpactRepo; findings: FindingRepo; traffic?: TrafficRepo; tasks?: TaskRepo; coverage?: CoverageRepo; assets?: AssetRepo; knowledge?: KnowledgeRepo; chains?: ChainRepo; oast?: OastService; cache?: AnalysisCacheRepo }) {}
+
+  private impactContextHash(task: Task): string {
+    const material = {
+      coverage: (() => { try { return (this.deps.coverage?.list(task.id, { limit: 2000 }) ?? []).map((c) => [c.id, c.status, c.updatedAt, c.parameter, c.location, c.authState, c.role, c.identityFp]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))); } catch { return []; } })(),
+      assets: (() => { try { return (this.deps.assets?.list({ projectId: task.projectId, limit: 1500 }) ?? []).map((a) => [a.id, a.type, a.value, a.lastSeen]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))); } catch { return []; } })(),
+      knowledge: (() => { try { return (this.deps.knowledge?.list({ projectId: task.projectId, limit: 500 }) ?? []).map((k) => [k.id, k.category, k.title, k.updatedAt]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))); } catch { return []; } })(),
+      chains: (() => { try { return (this.deps.chains?.list({ taskId: task.id, status: 'verified', limit: 200 }) ?? []).map((c) => [c.id, c.status, c.componentFindingIds, c.combinedImpact]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))); } catch { return []; } })(),
+    };
+    return sha256(JSON.stringify(material)).slice(0, 32);
+  }
+
+  private impactStateHash(items: ImpactAssessment[]): string {
+    const material = items.map((x) => ({ id: x.id, findingId: x.findingId, type: x.escalationType, status: x.status, score: x.rankScore ?? 0 })).sort((a, b) => a.id.localeCompare(b.id));
+    return sha256(JSON.stringify(material)).slice(0, 32);
+  }
+
+  lastAnalysis(taskId: string): ImpactAnalysisStats | null {
+    const row = this.deps.cache?.get(taskId, 'impact:last_stats');
+    return row ? (row.result as unknown as ImpactAnalysisStats) : null;
+  }
 
   private rank(f: Finding, rule: ImpactRule, index: number, ctx: ImpactContext): { score: number; rationale: string[] } {
     const rationale: string[] = [];
     let score = SEV_BASE[f.severity] ?? 40;
     rationale.push(`finding severity ${f.severity} => base ${score}`);
+    const relevantCaps = (IMPACT_CAPABILITY_RELEVANCE[rule.type] ?? IMPACT_CAPABILITY_RELEVANCE.account_or_data_impact!).filter((c) => ctx.capabilities.includes(c));
+    if (relevantCaps.length) {
+      score += 2;
+      rationale.push(`capability basis (${relevantCaps.join(', ')}) directly supports ${rule.type} +2`);
+    } else if (ctx.capabilities.length) {
+      rationale.push(`finding capabilities (${ctx.capabilities.slice(0, 6).join(', ')}) are indirect for ${rule.type}`);
+    }
     score += rule.weight;
     rationale.push(`escalation hypothesis fit (${rule.type}) +${rule.weight}`);
     const ev = endpointValue(f.endpoint);
@@ -225,6 +291,7 @@ export class ImpactEngine {
     if (rule.type === 'token_or_oauth_material_access' && ctx.controlSignals.length) bits.push(`Finding evidence mentions controls (${ctx.controlSignals.join(', ')}); focus on token/storage material not protected by those controls.`);
     if (ctx.approvalConstrained && ctx.stateChanging) bits.push('This is a state-changing path under the task approval policy; obtain operator approval where required and use only controlled lab/test data.');
     if (ctx.relatedVerifiedFindings || ctx.verifiedChainCount) bits.push(`Context includes ${ctx.relatedVerifiedFindings} related verified finding(s) and ${ctx.verifiedChainCount} verified chain(s).`);
+    if (ctx.capabilities.length) bits.push(`Derived capability basis: ${ctx.capabilityBasis}.`);
     void f;
     return bits.filter(Boolean).join(' ');
   }
@@ -239,18 +306,50 @@ export class ImpactEngine {
     if (rule.type === 'token_or_oauth_material_access' && ctx.controlSignals.length) steps.push(`Account for observed control signal(s) (${ctx.controlSignals.join(', ')}); test only reachable token/storage paths not blocked by them.`);
     if (ctx.approvalConstrained && ctx.stateChanging) steps.push('Follow the task approval policy before any state-changing request; keep the test within controlled test data.');
     if (ctx.sensitivityTerms.length && DATA_RULES.has(rule.type)) steps.push(`Limit collection to a minimal marker/test record demonstrating the sensitive field(s) context (${ctx.sensitivityTerms.slice(0, 4).join(', ')}) without bulk extraction.`);
+    if (ctx.capabilities.length) steps.push(`Demonstrate the capability transition from (${ctx.capabilities.slice(0, 5).join(', ')}) to a concrete escalation effect with fresh evidence and baseline control.`);
     void f;
     return steps;
   }
 
-  propose(task: Task): ImpactAssessment[] {
+  analyze(task: Task, opts: { incremental?: boolean; force?: boolean } = {}): ImpactAnalysisResult {
+    const started = Date.now();
     const promoted = this.deps.findings.list({ taskId: task.id, lifecycle: 'promoted', limit: 200 }).map((f) => this.deps.findings.get(f.id) ?? f);
+    const capabilities = promoted.map(deriveCapabilityProfile);
+    const capById = new Map(capabilities.map((c) => [c.findingId, c]));
     const existing = this.deps.impact.list({ taskId: task.id, limit: 1000 });
+    const totalFindings = promoted.length;
+    if (!promoted.length) {
+      const stats: ImpactAnalysisStats = { mode: 'full', cacheHit: false, totalFindings: 0, changedFindingIds: [], evaluatedFindings: 0, reusedFindings: 0, created: 0, durationMs: Date.now() - started };
+      return { created: [], stats, capabilities };
+    }
+    const findingHashes: Record<string, string> = Object.fromEntries(capabilities.map((c) => [c.findingId, c.hash]));
+    const contextHash = this.impactContextHash(task);
+    const currentStateHash = this.impactStateHash(existing);
+    const inputHash = sha256(JSON.stringify({ findingHashes, contextHash, impactStateHash: currentStateHash })).slice(0, 32);
+    const prev = this.deps.cache?.get(task.id, 'impact:snapshot');
+    const prevData = prev?.result as { inputHash?: string; contextHash?: string; impactStateHash?: string; findingHashes?: Record<string, string> } | undefined;
+    if (!opts.force && prevData && prevData.inputHash === inputHash) {
+      return { created: [], stats: { mode: 'cached', cacheHit: true, totalFindings, changedFindingIds: [], evaluatedFindings: 0, reusedFindings: totalFindings, created: 0, durationMs: Date.now() - started }, capabilities };
+    }
+    let mode: 'full' | 'incremental' = 'full';
+    let changedIds = promoted.map((f) => f.id);
+    if (!opts.force && opts.incremental !== false && prevData && prevData.contextHash === contextHash && prevData.impactStateHash === currentStateHash && prevData.findingHashes) {
+      const currentIds = new Set(promoted.map((f) => f.id));
+      const missing = Object.keys(prevData.findingHashes).some((id) => !currentIds.has(id));
+      if (!missing) {
+        const changed = capabilities.filter((c) => prevData.findingHashes![c.findingId] !== c.hash).map((c) => c.findingId);
+        if (changed.length) { mode = 'incremental'; changedIds = changed; }
+      }
+    }
+    const targetSet = new Set(changedIds);
+    const target = mode === 'incremental' ? promoted.filter((f) => targetSet.has(f.id)) : promoted;
     const created: ImpactAssessment[] = [];
-    for (const f of promoted) {
+    for (const f of target) {
+      const cap = capById.get(f.id);
       let matched = IMPACT_RULES.filter((r) => r.match.test(f.category));
       if (!matched.length) matched = [FALLBACK_RULE];
       const ctx = buildImpactContext(task, f, this.deps);
+      if (cap) { ctx.capabilities = cap.provides; ctx.capabilityBasis = cap.provides.length ? cap.provides.join(', ') : ctx.capabilityBasis; }
       const scored = matched.map((rule, idx) => {
         const { score, rationale } = this.rank(f, rule, idx, ctx);
         return { rule, score, rationale };
@@ -264,7 +363,19 @@ export class ImpactEngine {
         created.push(this.deps.impact.create({ taskId: task.id, projectId: task.projectId, findingId: f.id, escalationType: rule.type, hypothesis, suggestedSteps, rankScore: score, rationale }));
       }
     }
-    return created;
+    const stats: ImpactAnalysisStats = { mode, cacheHit: false, totalFindings, changedFindingIds: changedIds, evaluatedFindings: target.length, reusedFindings: Math.max(0, totalFindings - target.length), created: created.length, durationMs: Date.now() - started };
+    if (this.deps.cache) {
+      const after = this.deps.impact.list({ taskId: task.id, limit: 1000 });
+      const afterStateHash = this.impactStateHash(after);
+      const snapshotInputHash = sha256(JSON.stringify({ findingHashes, contextHash, impactStateHash: afterStateHash })).slice(0, 32);
+      this.deps.cache.set(task.id, 'impact:snapshot', snapshotInputHash, { inputHash: snapshotInputHash, contextHash, impactStateHash: afterStateHash, findingHashes, updatedAt: nowIso() });
+      this.deps.cache.set(task.id, 'impact:last_stats', snapshotInputHash, stats as unknown as Record<string, unknown>);
+    }
+    return { created, stats, capabilities };
+  }
+
+  propose(task: Task): ImpactAssessment[] {
+    return this.analyze(task).created;
   }
 
   /**

@@ -171,7 +171,7 @@ test('CLI v3: providers probe, settings limits, tasks test/coverage/traffic/tool
 
   // System health JSON includes v3 governor/adapters
   const healthJson = await cliJson(['system', 'health']);
-  assert.equal(healthJson.version, '0.5.0');
+  assert.equal(healthJson.version, '0.5.1');
   assert.ok(healthJson.governor);
   assert.ok(healthJson.adapters.length === 9);
 

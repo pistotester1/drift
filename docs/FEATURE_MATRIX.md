@@ -239,3 +239,12 @@ Limitations: live TokenRouter/LLM validation and Wine/win32 validation were not 
 | OAST schema/service | `oast_tokens`/`oast_interactions`/`oast_receipts` schema v8, persistent collaborator with TTL/budgets/caps, redacted interaction capture, callback route `/oast/callback/<token>` | `src/server/db.ts`, `src/server/services/oast.ts`, `src/server/api/server.ts` |
 | Blind probe workflow | `drift_test action=oast_probe` baseline/attack callback injection + templates, bounded wait, honest inconclusive/pollable token; `drift_oast` allocate/poll/receipt/revoke; CLI `drift oast ...`; REST `/api/tasks/:id/oast*`; dashboard OAST panel/settings | `src/server/hunting/engine.ts`, gateway/CLI/API/web, `tests/oast-blind-0_5_0.test.ts` |
 | Signed receipts & proof contracts | HMAC ledger-bound receipt artifacts verified against persisted rows; fabricated/tampered JSON rejected at save/verification/impact; analyzer accepts verified receipts only with fresh token-bearing attack traffic + baseline control and timing window | `src/server/services/oast.ts`, `evidence-validation.ts`, `evidence-analysis.ts`, gateway/impact tests |
+
+
+## 15. 0.5.1 milestone additions (Milestone F — incremental capability-based chains/impact, schema v8 unchanged)
+
+| Area | Added in 0.5.1 | Evidence |
+| --- | --- | --- |
+| Capability model | Deterministic finding capability profiles + explicit provider→consumer capability transitions for all chain relations; capability incompatibility rejects category-only pairs; chain relations/description/prerequisites expose matched capabilities; impact ranking/hypotheses/steps include capability basis | `src/server/services/capabilities.ts`, `src/server/services/chains.ts`, `src/server/services/impact.ts`, `tests/incremental-capabilities-0_5_1.test.ts` |
+| Incremental analysis cache | Persistent `analysis_cache` snapshots for chains/impacts: cached repeat, changed-finding/pair evaluation, cached pair-ground reuse, context/ledger invalidation without duplicate proposals, restart persistence, force full mode | `src/server/repositories/analysis-cache.ts`, `src/server/services/chains.ts`, `impact.ts`, test |
+| Visibility/parity | `drift_chain`/`drift_impact` `analyze`/`capabilities` actions, chain/impact events with stats, API propose responses with stats/capabilities, `GET /api/tasks/:id/capabilities`, CLI stats output | gateway/API/CLI changes, test |

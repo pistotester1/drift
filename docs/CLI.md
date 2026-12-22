@@ -370,3 +370,10 @@ drift settings set --planner-provider <id|default> --planner-model <model|defaul
 - `drift oast receipt <task> <token> [--interactions id1,id2]` — mint signed receipt artifact.
 - `drift oast revoke <task> <token>` — revoke token.
 - Identity CLI (0.4.1): `drift identities list|add|refresh|remove`; settings flags include `--task-max-tokens`, `--task-max-cost-usd`, `--max-specialist-turns`, `--max-specialist-depth`, `--oast-public-url`, `--oast-enabled on|off`, `--oast-token-ttl`, `--oast-max-tokens`, `--oast-max-interactions`.
+
+
+## Capability / incremental analysis (0.5.1)
+
+- `drift chains propose <task> [--json]` — incremental capability-grounded chain analysis; output includes cached/incremental/full mode and pair evaluation stats.
+- `drift impacts propose <task> [--json]` — incremental capability-aware impact proposal; output includes mode and finding evaluation stats.
+- `drift tasks tool <task> drift_chain --args '{"action":"capabilities"}'` / `drift_impact` `analyze|capabilities` expose profiles/stats to agents and operators.

@@ -4,6 +4,9 @@ import { FindingRepo } from '../repositories/findings.js';
 import type { AssetRepo } from '../repositories/assets.js';
 import type { CoverageRepo } from '../repositories/coverage.js';
 import type { KnowledgeRepo } from '../repositories/knowledge.js';
+import type { AnalysisCacheRepo } from '../repositories/analysis-cache.js';
+import { sha256 } from '../crypto.js';
+import { capabilityPairCompatible, capabilitySummary, type FindingCapabilityProfile } from './capabilities.js';
 
 function hostOf(endpoint: string): string {
   try { return new URL(endpoint).host; } catch { try { return new URL(endpoint, 'http://local').host; } catch { return endpoint.split('/')[0] ?? ''; } }
@@ -254,7 +257,7 @@ interface RelationshipIndex {
   knownIdentities: string[];
 }
 
-function buildRelationshipIndex(findings: Finding[], ctx: RelationshipContext = {}): RelationshipIndex {
+function buildRelationshipIndex(findings: Finding[], ctx: RelationshipContext = {}, onlyPairsTouching?: Set<string>): RelationshipIndex {
   const profiles = new Map(findings.map((f) => [f.id, profileForFinding(f)]));
   const knownRoles = new Set<string>(); const knownTenants = new Set<string>(); const knownIdentities = new Set<string>();
   for (const c of ctx.coverage ?? []) {
@@ -326,6 +329,8 @@ function buildRelationshipIndex(findings: Finding[], ctx: RelationshipContext = 
   for (const a of list) {
     for (const b of list) {
       if (a.finding.id === b.finding.id) continue;
+      // Incremental mode only recomputes grounding for pairs involving a new/changed finding.
+      if (onlyPairsTouching && !onlyPairsTouching.has(a.finding.id) && !onlyPairsTouching.has(b.finding.id)) continue;
       const f = a.finding; const g = b.finding;
       const grounds: ChainGrounding[] = [];
       const sameHost = Boolean(a.host && a.host === b.host);
@@ -455,8 +460,28 @@ function scorePath(path: GroundedPath): { score: number; rationale: string[]; gr
 }
 
 /** Graph-based multi-step chain proposal engine. Proposals are never findings; only independent fresh-evidence verification sets status=verified. */
+export interface ChainAnalysisStats {
+  mode: 'full' | 'incremental' | 'cached';
+  cacheHit: boolean;
+  totalFindings: number;
+  changedFindingIds: string[];
+  evaluatedPairs: number;
+  reusedPairs: number;
+  totalPairs: number;
+  capabilityRejectedPairs: number;
+  created: number;
+  durationMs: number;
+}
+
+export interface ChainAnalysisResult {
+  created: Chain[];
+  stats: ChainAnalysisStats;
+  capabilities: FindingCapabilityProfile[];
+}
+
+/** Graph-based multi-step chain proposal engine with capability transitions and persistent incremental analysis. */
 export class ChainEngine {
-  constructor(private readonly deps: { chains: ChainRepo; findings: FindingRepo; assets?: AssetRepo; coverage?: CoverageRepo; knowledge?: KnowledgeRepo }) {}
+  constructor(private readonly deps: { chains: ChainRepo; findings: FindingRepo; assets?: AssetRepo; coverage?: CoverageRepo; knowledge?: KnowledgeRepo; cache?: AnalysisCacheRepo }) {}
 
   private buildContext(task: Task): RelationshipContext {
     const ctx: RelationshipContext = {};
@@ -467,6 +492,22 @@ export class ChainEngine {
     return ctx;
   }
 
+  private contextHash(task: Task): string {
+    const ctx = this.buildContext(task);
+    const material = {
+      assets: (ctx.assets ?? []).map((a) => [a.id, a.type, a.normalized, a.value, a.lastSeen]).sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+      assetEdges: (ctx.assetEdges ?? []).map((e) => [e.id, e.fromAssetId, e.toAssetId, e.relation]).sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+      coverage: (ctx.coverage ?? []).map((c) => [c.id, c.status, c.updatedAt, c.parameter, c.location, c.authState, c.role, c.vulnClass, c.identityFp]).sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+      knowledge: (ctx.knowledge ?? []).map((k) => [k.id, k.category, k.title, k.updatedAt]).sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+    };
+    return sha256(JSON.stringify(material)).slice(0, 32);
+  }
+
+  private chainStateHash(prior: Chain[]): string {
+    const material = prior.map((c) => ({ id: c.id, status: c.status, components: c.componentFindingIds, rules: (c.relations ?? []).map((r) => String((r as Record<string, unknown>).rule ?? '')).sort() })).sort((a, b) => a.id.localeCompare(b.id));
+    return sha256(JSON.stringify(material)).slice(0, 32);
+  }
+
   private existingKeys(taskId: string, prior: Chain[]): Set<string> {
     const seen = new Set<string>();
     for (const c of prior) {
@@ -474,15 +515,64 @@ export class ChainEngine {
       const titleKey = c.title.split(':')[0] ?? c.title;
       seen.add(comps + '|' + titleKey);
       seen.add(comps + '|' + c.id);
-      seen.add(comps + '|rules:' + (c.relations ?? []).map((r) => String(r.rule ?? '')).join('>'));
+      seen.add(comps + '|rules:' + (c.relations ?? []).map((r) => String((r as Record<string, unknown>).rule ?? '')).join('>'));
     }
     return seen;
   }
 
-  propose(task: Task): Chain[] {
+  lastAnalysis(taskId: string): ChainAnalysisStats | null {
+    const row = this.deps.cache?.get(taskId, 'chains:last_stats');
+    return row ? (row.result as unknown as ChainAnalysisStats) : null;
+  }
+
+  analyze(task: Task, opts: { incremental?: boolean; force?: boolean } = {}): ChainAnalysisResult {
+    const started = Date.now();
     const promoted = this.deps.findings.list({ taskId: task.id, lifecycle: 'promoted', limit: 200 }).map((f) => this.deps.findings.get(f.id) ?? f).filter((f) => f.evidence.length > 0 && f.retestState !== 'fixed');
-    if (promoted.length < 2) return [];
+    const capabilities = capabilitySummary(promoted);
+    const capById = new Map(capabilities.map((c) => [c.findingId, c]));
+    const totalPairs = promoted.length * (promoted.length - 1);
+    if (promoted.length < 2) {
+      const stats: ChainAnalysisStats = { mode: 'full', cacheHit: false, totalFindings: promoted.length, changedFindingIds: promoted.map((f) => f.id), evaluatedPairs: 0, reusedPairs: 0, totalPairs, capabilityRejectedPairs: 0, created: 0, durationMs: Date.now() - started };
+      return { created: [], stats, capabilities };
+    }
     const prior = this.deps.chains.list({ taskId: task.id, limit: 500 });
+    const contextHash = this.contextHash(task);
+    const currentChainStateHash = this.chainStateHash(prior);
+    const findingHashes: Record<string, string> = Object.fromEntries(capabilities.map((c) => [c.findingId, c.hash]));
+    const inputHash = sha256(JSON.stringify({ findingHashes, contextHash, chainStateHash: currentChainStateHash })).slice(0, 32);
+    const prev = this.deps.cache?.get(task.id, 'chains:snapshot');
+    const prevData = prev?.result as {
+      inputHash?: string; contextHash?: string; chainStateHash?: string; findingHashes?: Record<string, string>;
+      pairGrounds?: Array<[string, ChainGrounding[]]>;
+    } | undefined;
+
+    if (!opts.force && prevData && prevData.inputHash === inputHash) {
+      const stats: ChainAnalysisStats = { mode: 'cached', cacheHit: true, totalFindings: promoted.length, changedFindingIds: [], evaluatedPairs: 0, reusedPairs: totalPairs, totalPairs, capabilityRejectedPairs: 0, created: 0, durationMs: Date.now() - started };
+      return { created: [], stats, capabilities };
+    }
+
+    let mode: 'full' | 'incremental' = 'full';
+    let changedIds = promoted.map((f) => f.id);
+    const basePairGrounds = new Map<string, ChainGrounding[]>();
+    if (!opts.force && opts.incremental !== false && prevData && prevData.contextHash === contextHash && prevData.chainStateHash === currentChainStateHash && prevData.findingHashes) {
+      const currentIds = new Set(promoted.map((f) => f.id));
+      const missingFromCurrent = Object.keys(prevData.findingHashes).some((id) => !currentIds.has(id));
+      if (!missingFromCurrent) {
+        const changed = capabilities.filter((c) => prevData.findingHashes![c.findingId] !== c.hash).map((c) => c.findingId);
+        if (changed.length) {
+          mode = 'incremental';
+          changedIds = changed;
+          for (const [k, v] of Array.isArray(prevData.pairGrounds) ? prevData.pairGrounds : []) basePairGrounds.set(String(k), v as ChainGrounding[]);
+        }
+      }
+    }
+    const changedSet = new Set(changedIds);
+    const totalPairsWithChange = mode === 'incremental'
+      ? totalPairs - (promoted.length - changedSet.size) * (promoted.length - changedSet.size - 1)
+      : totalPairs;
+    const evaluatedPairs = totalPairsWithChange;
+    const reusedPairs = Math.max(0, totalPairs - evaluatedPairs);
+
     const seen = this.existingKeys(task.id, prior);
     const rejectedExact = new Set(prior.filter((c) => c.status === 'rejected').map((c) => c.componentFindingIds.join('>')));
     const pairCounterevidence = new Map<string, string[]>();
@@ -503,17 +593,34 @@ export class ChainEngine {
       }
     }
     const context = this.buildContext(task);
-    const idx = buildRelationshipIndex(promoted, context);
+    const idx = buildRelationshipIndex(promoted, context, mode === 'incremental' ? changedSet : undefined);
+    if (mode === 'incremental') {
+      const merged = new Map(basePairGrounds);
+      for (const [k, v] of idx.pairGrounds) merged.set(k, v);
+      idx.pairGrounds = merged;
+    }
     const created: Chain[] = [];
-    const candidates: Array<{ path: GroundedPath; title: string; severity: Severity; combinedImpact: string; score: number; rationale: string[] }> = [];
+    let capabilityRejectedPairs = 0;
+    const candidates: Array<{ path: GroundedPath; title: string; severity: Severity; combinedImpact: string; score: number; rationale: string[]; capabilityMatches: Array<{ rule: string; providerId: string; consumerId: string; providerCapability: string; consumerCapability: string; reason: string }> }> = [];
 
     const addCandidate = (findingsPath: Finding[], relations: ChainRelation[], edgeGrounds: ChainGrounding[][]) => {
       const first = findingsPath[0]; const last = findingsPath[findingsPath.length - 1];
       if (!first || !last) return;
+      if (mode === 'incremental' && !findingsPath.some((f) => changedSet.has(f.id))) return;
       if (findingsPath.map((f) => f.id).join('>') && rejectedExact.has(findingsPath.map((f) => f.id).join('>'))) return;
       const key = findingsPath.map((f) => f.id).sort().join('|') + '|rules:' + relations.map((r) => r.id).join('>');
       if (seen.has(key)) return;
       seen.add(key);
+      const capabilityMatches: Array<{ rule: string; providerId: string; consumerId: string; providerCapability: string; consumerCapability: string; reason: string }> = [];
+      for (let i = 0; i < relations.length; i++) {
+        const rel = relations[i]!;
+        const provider = capById.get(findingsPath[i]!.id);
+        const consumer = capById.get(findingsPath[i + 1]!.id);
+        if (!provider || !consumer) { capabilityRejectedPairs++; return; }
+        const compat = capabilityPairCompatible(rel.id, provider, consumer);
+        if (!compat.compatible) { capabilityRejectedPairs++; return; }
+        capabilityMatches.push({ rule: rel.id, providerId: provider.findingId, consumerId: consumer.findingId, providerCapability: compat.matchedProvider ?? '', consumerCapability: compat.matchedConsumer ?? '', reason: compat.reason });
+      }
       const counterevidence: string[] = [];
       for (let i = 0; i + 1 < findingsPath.length; i++) {
         const arr = pairCounterevidence.get(`${findingsPath[i]!.id}->${findingsPath[i + 1]!.id}`);
@@ -521,24 +628,25 @@ export class ChainEngine {
       }
       const groundedPath: GroundedPath = {
         findings: findingsPath, relations, edgeGrounds,
-        edgeRationale: relations.map((r, i) => `${r.title} (${r.id}, ${r.relationClass}); grounding: ${(edgeGrounds[i] ?? []).map((g) => g.detail).join('; ')}`),
+        edgeRationale: relations.map((r, i) => `${r.title} (${r.id}, ${r.relationClass}); capability: ${capabilityMatches[i]?.reason ?? 'n/a'}; grounding: ${(edgeGrounds[i] ?? []).map((g) => g.detail).join('; ')}`),
         counterevidence: [...new Set(counterevidence)],
       };
       const { score, rationale } = scorePath(groundedPath);
-      if (score < 15) return; // prune very weak/unsubstantiated paths
+      if (score < 15) return;
       const sevOrder: Severity[] = ['info', 'low', 'medium', 'high', 'critical'];
       const severity = relations.reduce<Severity>((max, r) => sevOrder.indexOf(r.severity) > sevOrder.indexOf(max) ? r.severity : max, 'medium');
       const combinedImpact = relations.length === 1
         ? relations[0]!.combinedImpact
         : `${relations.map((r) => r.combinedImpact.replace(/\.$/, '')).join('; then ')} (${findingsPath.length}-step composed sequence).`;
       const title = (relations.length === 1 ? `${relations[0]!.title}: ${first.title} → ${last.title}` : `Multi-step chain (${relations.map((r) => r.id).join(' → ')}): ${findingsPath.map((f) => f.category).join(' → ')}`).slice(0, 240);
-      candidates.push({ path: groundedPath, title, severity, combinedImpact, score, rationale });
+      const capRationale = capabilityMatches.map((m) => `capability transition ${m.rule}: ${m.providerId} provides ${m.providerCapability} -> ${m.consumerId} consumes ${m.consumerCapability}`);
+      candidates.push({ path: groundedPath, title, severity, combinedImpact, score, rationale: [...rationale, ...capRationale], capabilityMatches });
     };
 
-    // Two-step directed relations grounded by real asset/identity/flow/trust relationships.
     for (const a of promoted) {
       for (const b of promoted) {
         if (a.id === b.id) continue;
+        if (mode === 'incremental' && !changedSet.has(a.id) && !changedSet.has(b.id)) continue;
         const grounds = idx.pairGrounds.get(`${a.id}->${b.id}`) ?? [];
         if (!hasRequiredRelationshipGround(a, b, grounds)) continue;
         for (const rel of CHAIN_RELATIONS) {
@@ -547,7 +655,6 @@ export class ChainEngine {
         }
       }
     }
-    // Multi-step composition (3-4 nodes) only when every consecutive edge is concretely grounded.
     const visit = (path: Finding[], rels: ChainRelation[], grounds: ChainGrounding[][], depth: number, maxDepth: number) => {
       if (depth >= 3 || depth >= maxDepth) return;
       const last = path[path.length - 1]!;
@@ -559,6 +666,7 @@ export class ChainEngine {
         for (const rel of CHAIN_RELATIONS) {
           if (!rel.from.test(last.category) || !rel.to.test(next.category)) continue;
           const nextPath = [...path, next]; const nextRels = [...rels, rel]; const nextGrounds = [...grounds, pairGrounds];
+          if (mode === 'incremental' && !nextPath.some((f) => changedSet.has(f.id))) continue;
           addCandidate(nextPath, nextRels, nextGrounds);
           visit(nextPath, nextRels, nextGrounds, depth + 1, maxDepth);
         }
@@ -568,7 +676,7 @@ export class ChainEngine {
       for (const a of promoted) visit([a], [], [], 0, 3);
     }
     const ranked = candidates.sort((x, y) => y.score - x.score || y.path.findings.length - x.path.findings.length).slice(0, 24);
-    for (const { path: p, title, severity, combinedImpact, score, rationale } of ranked) {
+    for (const { path: p, title, severity, combinedImpact, score, rationale, capabilityMatches } of ranked) {
       const fids = p.findings.map((f) => f.id);
       const relations = p.relations.map((r, i) => {
         const from = p.findings[i]!; const to = p.findings[i + 1]!;
@@ -578,7 +686,8 @@ export class ChainEngine {
           grounds: gs,
           groundWeight: gs.reduce((s, g) => s + g.weight, 0),
           crossService: hostOf(from.endpoint) !== hostOf(to.endpoint),
-          rationale: `${r.hypothesis(from, to)}${gs.length ? ` Grounding evidence: ${gs.map((g) => g.detail).join('; ')}.` : ''}`,
+          capabilityMatch: capabilityMatches[i],
+          rationale: `${r.hypothesis(from, to)} Capability match: ${capabilityMatches[i]?.reason ?? 'n/a'}.${gs.length ? ` Grounding evidence: ${gs.map((g) => g.detail).join('; ')}.` : ''}`,
         };
       });
       const prerequisites = p.relations.flatMap((r, i) => {
@@ -586,6 +695,7 @@ export class ChainEngine {
         const gs = p.edgeGrounds[i] ?? [];
         return [
           ...r.prerequisites(from, to).map((pr) => `[${r.id}] ${pr}`),
+          ...(capabilityMatches[i] ? [`[capability:${r.id}] ${capabilityMatches[i]!.reason}`] : []),
           ...(gs.length ? [`[grounding:${r.id}] Relationship basis: ${gs.map((g) => g.detail).join('; ')}`] : []),
         ];
       });
@@ -595,7 +705,7 @@ export class ChainEngine {
       }));
       const chain = this.deps.chains.create({
         taskId: task.id, projectId: task.projectId, title,
-        description: `Component findings (ranked sequence): ${p.findings.map((f) => `${f.id} (${f.category})`).join(' → ')}. Relations: ${p.relations.map((r, i) => `${r.relation}[${r.relationClass}] grounded by ${(p.edgeGrounds[i] ?? []).map((g) => g.kind).join('+') || 'relationship'}`).join(', ')}.`,
+        description: `Component findings (ranked sequence): ${p.findings.map((f) => `${f.id} (${f.category}: ${(capById.get(f.id)?.provides ?? []).join(', ')})`).join(' → ')}. Relations: ${p.relations.map((r, i) => `${r.relation}[${r.relationClass}] capability ${capabilityMatches[i]?.providerCapability ?? '?'}→${capabilityMatches[i]?.consumerCapability ?? '?'} grounded by ${(p.edgeGrounds[i] ?? []).map((g) => g.kind).join('+') || 'relationship'}`).join(', ')}.`,
         hypothesis: p.relations.map((r, i) => r.hypothesis(p.findings[i]!, p.findings[i + 1]!)).join(' Then '),
         severity, confidence: 'low', combinedImpact,
         prerequisites, sequence: steps, testSteps: steps.map((s) => ({ method: s.method, url: s.url, note: s.note })),
@@ -603,10 +713,25 @@ export class ChainEngine {
       });
       created.push(chain);
     }
-    return created;
+    const stats: ChainAnalysisStats = { mode, cacheHit: false, totalFindings: promoted.length, changedFindingIds: changedIds, evaluatedPairs, reusedPairs, totalPairs, capabilityRejectedPairs, created: created.length, durationMs: Date.now() - started };
+    if (this.deps.cache) {
+      const after = this.deps.chains.list({ taskId: task.id, limit: 500 });
+      const afterHash = this.chainStateHash(after);
+      const snapshotInputHash = sha256(JSON.stringify({ findingHashes, contextHash, chainStateHash: afterHash })).slice(0, 32);
+      this.deps.cache.set(task.id, 'chains:snapshot', snapshotInputHash, {
+        inputHash: snapshotInputHash, contextHash, chainStateHash: afterHash, findingHashes,
+        pairGrounds: [...idx.pairGrounds.entries()].slice(0, 5000), updatedAt: new Date().toISOString(),
+      });
+      this.deps.cache.set(task.id, 'chains:last_stats', snapshotInputHash, stats as unknown as Record<string, unknown>);
+    }
+    return { created, stats, capabilities };
   }
 
-  graph(taskId: string): { nodes: Array<{ findingId: string; title: string; category: string; severity: string; endpoint: string; parameter: string; evidenceCount: number }>; edges: Array<{ from: string; to: string; relation: string; relationClass?: string; rationale?: string; weight?: number; grounds?: ChainGrounding[] }>; chains: Chain[] } {
+  propose(task: Task): Chain[] {
+    return this.analyze(task).created;
+  }
+
+  graph(taskId: string): { nodes: Array<{ findingId: string; title: string; category: string; severity: string; endpoint: string; parameter: string; evidenceCount: number }>; edges: Array<{ from: string; to: string; relation: string; relationClass?: string; rationale?: string; weight?: number; grounds?: ChainGrounding[] }>; chains: Chain[]; capabilities: FindingCapabilityProfile[] } {
     const findings = this.deps.findings.list({ taskId, lifecycle: 'promoted', limit: 200 }).map((f) => this.deps.findings.get(f.id) ?? f);
     const chains = this.deps.chains.list({ taskId, limit: 200 });
     const projectId = findings[0]?.projectId ?? chains[0]?.projectId;
@@ -620,6 +745,6 @@ export class ChainEngine {
       for (const fid of c.componentFindingIds) edges.push({ from: c.id, to: fid, relation: c.status === 'verified' ? 'verified-chain-component' : 'proposed-chain-component' });
       for (const r of c.relations ?? []) edges.push({ from: c.id, to: String(r.fromFindingId ?? ''), relation: `chain-relation:${String(r.relation ?? '')}`, relationClass: String(r.relationClass ?? ''), rationale: String(r.rationale ?? ''), grounds: Array.isArray(r.grounds) ? r.grounds as ChainGrounding[] : undefined });
     }
-    return { nodes: findings.map((f) => ({ findingId: f.id, title: f.title, category: f.category, severity: f.severity, endpoint: f.endpoint, parameter: f.parameter ?? '', evidenceCount: f.evidence.length })), edges, chains };
+    return { nodes: findings.map((f) => ({ findingId: f.id, title: f.title, category: f.category, severity: f.severity, endpoint: f.endpoint, parameter: f.parameter ?? '', evidenceCount: f.evidence.length })), edges, chains, capabilities: capabilitySummary(findings) } as ReturnType<ChainEngine['graph']> & { capabilities: FindingCapabilityProfile[] };
   }
 }

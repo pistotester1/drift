@@ -1,5 +1,24 @@
 # DRIFT Changelog
 
+## 0.5.1 — Milestone F: incremental capability-based chains and impact intelligence
+
+### Capability model
+- Added deterministic finding capability profiles (`src/server/services/capabilities.ts`): derives capability sets from category + concrete finding content signals (credential disclosure, identifier/schema, server-side request/internal position, client script/victim context, cross-site request/state change, workflow/economic state, object/privilege boundary access, auth/OAuth weakness, redirect control, file/content control, command/code execution, schema/API surface, cache/trust boundary) with stable per-finding hashes and rationale.
+- Added explicit capability transition rules for every chain relation (`CHAIN_CAPABILITY_RULES`): chain candidates now require matching provider capability and consumer capability in addition to category relation and concrete grounding. Relations/descriptions/prerequisites/rationale persist matched capabilities; capability-incompatible pairs are counted as rejected rather than proposed.
+- Impact escalation hypotheses now rank with capability basis (+2 when relevant capabilities support the escalation type), include `Derived capability basis: ...` in hypotheses, and suggest step(s) demonstrating the capability transition.
+
+### Incremental persistent analysis cache
+- Added `AnalysisCacheRepo` over schema v8 `analysis_cache` (introduced in 0.5.0) and integrated it into `ChainEngine.analyze()` and `ImpactEngine.analyze()`:
+  - repeat analysis with unchanged finding/context/ledger hashes is a persistent cache hit (zero pair/finding evaluation, no duplicate proposals), surviving restart;
+  - adding/changing a promoted finding evaluates only changed findings and pair groundings touching them (chains: only pairs with at least one changed finding; impact: only changed/new findings), reusing cached pair groundings for old pairs and preserving prior proposals;
+  - context/ledger changes invalidate the snapshot and trigger safe full re-evaluation without duplicating existing component+rule signatures or impact type rows;
+  - `force`/`incremental:false` options permit explicit full analysis.
+- Added `ChainEngine.lastAnalysis()` / `ImpactEngine.lastAnalysis()`, `analyze` actions on `drift_chain` and `drift_impact`, `capabilities` actions, chain/impact task events with stats, proposal API responses with stats/capabilities, and `GET /api/tasks/:id/capabilities` (capability profiles + last chain/impact stats + cache entries). CLI chain/impact propose prints stats and supports JSON with stats/capabilities.
+
+### Verification
+- New `tests/incremental-capabilities-0_5_1.test.ts` (2 tests): capability profile/transition assertions, incompatible-pair rejection, full→cached→incremental→context-invalidation→cached chain analysis with exact pair counters and no duplicate signatures, impact capability rationale/hypothesis/steps, full→cached→incremental impact evaluation, tool/REST/CLI parity, restart-persisted cache hits after 0.5.1 restart.
+- Product version `0.5.1`; schema remains **8**; historical schema/benchmark/audit artifacts untouched.
+
 ## 0.5.0 — Milestone E: first-class OAST collaborator and blind validation receipts
 
 ### OAST collaborator (schema v8)

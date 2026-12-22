@@ -46,6 +46,7 @@ import { PlannerCycleRepo } from './repositories/planner.js';
 import { PlaybookLoadRepo } from './repositories/playbooks.js';
 import { FalsePositiveIntelligenceService } from './services/false-positive.js';
 import { OastService } from './services/oast.js';
+import { AnalysisCacheRepo } from './repositories/analysis-cache.js';
 import { PromptEvaluationService } from './services/prompt-eval.js';
 import { configureArtifactAllowedRoots } from './services/evidence-analysis.js';
 
@@ -97,6 +98,7 @@ export interface Platform {
   planner: PlannerService;
   chainEngine: ChainEngine;
   impactEngine: ImpactEngine;
+  analysisCache: AnalysisCacheRepo;
   policyDiscovery: PolicyDiscoveryService;
   chat: ChatService;
   apiToken: string;
@@ -153,6 +155,7 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const coverage = new CoverageRepo(db);
   const identities = new IdentityRepo(db, secretBox);
   const oast = new OastService(db, masterKeyHex, settings, tasks, bus, () => config.baseUrl);
+  const analysisCache = new AnalysisCacheRepo(db);
   const toolExecutions = new ToolExecutionRepo(db);
   const evidence = new EvidenceService(db, masterKeyHex, tasks, traffic, findings, audit, bus, paths.evidenceDir);
   const prompts = new PromptRepo(db);
@@ -170,13 +173,13 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const planner = new PlannerService({ exploration, coverage, assets, findings, knowledge, collab, plannerCycles });
   const falsePositive = new FalsePositiveIntelligenceService({ findings, lifecycleEvents });
   const promptEval = new PromptEvaluationService({ prompts, findings, runs, tasks });
-  const chainEngine = new ChainEngine({ chains, findings, assets, coverage, knowledge });
-  const impactEngine = new ImpactEngine({ impact, findings, traffic, tasks, coverage, assets, knowledge, chains, oast });
+  const chainEngine = new ChainEngine({ chains, findings, assets, coverage, knowledge, cache: analysisCache });
+  const impactEngine = new ImpactEngine({ impact, findings, traffic, tasks, coverage, assets, knowledge, chains, oast, cache: analysisCache });
   const policyDiscovery = new PolicyDiscoveryService(policies);
   const providers = new ProviderService(db, masterKeyHex, bus, settings, tasks, audit);
   providers.seedDefaults();
   const browser = new BrowserManager(paths.browserProfilesDir, tasks, paths.evidenceDir, () => settings.get().browserEnabled, traffic, governor);
-  const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus, assets, knowledge, plans, governor, coverage, identities, oast, exploration, collab, chains, impact, promotionRetests, lifecycleEvents, policies, lifecycle, planner, chainEngine, impactEngine, promptRepo: prompts, playbookLoads, falsePositive });
+  const gateway = new ToolGateway({ tasks, findings, traffic, approvals, settings, browser, bus, assets, knowledge, plans, governor, coverage, identities, oast, analysisCache, exploration, collab, chains, impact, promotionRetests, lifecycleEvents, policies, lifecycle, planner, chainEngine, impactEngine, promptRepo: prompts, playbookLoads, falsePositive });
   const adapters = new AdapterService({ paths, tasks, traffic, assets, toolExecutions, coverage, governor, bus, scopeFor: (task) => gateway.scopeForTask(task) });
   gateway.setAdapter((task, context, args, signal) => adapters.run(task, context, args, signal));
   const reports = new ReportService({ paths, reports: reportsRepo, projects, tasks, findings, bus, audit, coverage });
@@ -270,6 +273,7 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
     planner,
     chainEngine,
     impactEngine,
+    analysisCache,
     policyDiscovery,
     chat,
     apiToken,

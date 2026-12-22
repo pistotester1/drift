@@ -20,6 +20,7 @@ import { policySummary as policySummaryString } from '../services/policy.js';
 import { AGENT_PROMPT_ROLES } from '../agent/prompting/roles.js';
 import { sortVerificationQueue } from '../services/verification-priority.js';
 import { OastError } from '../services/oast.js';
+import { capabilitySummary } from '../services/capabilities.js';
 
 
 function enrichFinding(f: Finding & Record<string, any>): Finding {
@@ -210,7 +211,7 @@ export async function startServer(platform: Platform, opts: StartServerOptions):
 }
 
 function createRequestHandler(platform: Platform, opts: StartServerOptions): (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> {
-  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, identities, oast, toolExecutions, evidence, adapters, prompts, exploration, collab, chains, impact, conversations, policies, lifecycle, planner, chainEngine, impactEngine, policyDiscovery, chat, promotionRetests, lifecycleEvents, promptEval, plannerCycles, playbookLoads, falsePositive } = platform;
+  const { bus, tasks, findings, projects, traffic, approvals, providers, settings, reports, orchestrator, audit, browser, reportsRepo, gateway, paths, config, assets, knowledge, plans, webhooks, notifications, db, governor, runs, coverage, identities, oast, analysisCache, toolExecutions, evidence, adapters, prompts, exploration, collab, chains, impact, conversations, policies, lifecycle, planner, chainEngine, impactEngine, policyDiscovery, chat, promotionRetests, lifecycleEvents, promptEval, plannerCycles, playbookLoads, falsePositive } = platform;
   const webDist = webDistDir();
   const sessionExpected = sessionCookieValue(platform.apiToken);
 
@@ -1632,23 +1633,38 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
       if (m) {
         const task = orchestrator.resolveTask(decodeURIComponent(m[1]));
         if (m[2] === 'propose' && method === 'POST') {
-          const created = chainEngine.propose(task);
-          audit.add(actor, 'chain.proposed', 'task', task.id, { count: created.length });
-          sendJson(res, 200, { created, chains: chains.list({ taskId: task.id, limit: 100 }) });
+          const body = await readBody(req).then(asObject).catch(() => ({} as Record<string, unknown>));
+          const result = chainEngine.analyze(task, { incremental: body.incremental !== false, force: body.force === true });
+          audit.add(actor, 'chain.proposed', 'task', task.id, { count: result.created.length, mode: result.stats.mode, evaluatedPairs: result.stats.evaluatedPairs, totalPairs: result.stats.totalPairs });
+          sendJson(res, 200, { created: result.created, chains: chains.list({ taskId: task.id, limit: 100 }), stats: result.stats, capabilities: result.capabilities });
           return;
         }
-        if (method === 'GET') { sendJson(res, 200, { chains: chains.list({ taskId: task.id, limit: 200 }), graph: chainEngine.graph(task.id) }); return; }
+        if (method === 'GET') { sendJson(res, 200, { chains: chains.list({ taskId: task.id, limit: 200 }), graph: chainEngine.graph(task.id), stats: chainEngine.lastAnalysis(task.id) }); return; }
       }
       m = pathname.match(/^\/api\/tasks\/([^/]+)\/impacts(?:\/(propose))?$/);
       if (m) {
         const task = orchestrator.resolveTask(decodeURIComponent(m[1]));
         if (m[2] === 'propose' && method === 'POST') {
-          const created = impactEngine.propose(task);
-          audit.add(actor, 'impact.proposed', 'task', task.id, { count: created.length });
-          sendJson(res, 200, { created, assessments: impact.list({ taskId: task.id, limit: 200 }) });
+          const body = await readBody(req).then(asObject).catch(() => ({} as Record<string, unknown>));
+          const result = impactEngine.analyze(task, { incremental: body.incremental !== false, force: body.force === true });
+          audit.add(actor, 'impact.proposed', 'task', task.id, { count: result.created.length, mode: result.stats.mode, evaluatedFindings: result.stats.evaluatedFindings });
+          sendJson(res, 200, { created: result.created, assessments: impact.list({ taskId: task.id, limit: 200 }), stats: result.stats, capabilities: result.capabilities });
           return;
         }
         if (method === 'GET') { sendJson(res, 200, impact.list({ taskId: task.id, limit: toInt(queryOne(url, 'limit'), 200) })); return; }
+      }
+      const capabilityTaskMatch = pathname.match(/^\/api\/tasks\/([^/]+)\/capabilities$/);
+      if (capabilityTaskMatch && method === 'GET') {
+        const task = orchestrator.resolveTask(decodeURIComponent(capabilityTaskMatch[1]));
+        const promoted = findings.list({ taskId: task.id, lifecycle: 'promoted', limit: 200 }).map((f) => findings.get(f.id) ?? f);
+        sendJson(res, 200, {
+          taskId: task.id,
+          capabilities: capabilitySummary(promoted),
+          chains: { lastAnalysis: chainEngine.lastAnalysis(task.id), total: chains.list({ taskId: task.id, limit: 500 }).length },
+          impacts: { lastAnalysis: impactEngine.lastAnalysis(task.id), total: impact.list({ taskId: task.id, limit: 1000 }).length },
+          cacheEntries: analysisCache.list(task.id),
+        });
+        return;
       }
       m = pathname.match(/^\/api\/chains\/([^/]+)$/);
       if (m && method === 'GET') {

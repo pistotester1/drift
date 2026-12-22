@@ -36,6 +36,7 @@ import { coverageGapHandle, normalizeCoverageLocation, type CoverageRepo } from 
 import type { IdentityRepo } from '../repositories/identities.js';
 import type { TaskIdentity } from '../../shared/types.js';
 import type { OastService } from '../services/oast.js';
+import { capabilitySummary } from '../services/capabilities.js';
 import { ResourceLimitError } from '../services/governor.js';
 
 export type AgentRole = 'assessment' | 'verifier' | 'retest' | 'specialist' | 'planner' | 'validator' | 'chain_analyst' | 'impact_escalation' | 'reporter';
@@ -159,6 +160,7 @@ export interface ToolGatewayDeps {
   coverage?: CoverageRepo;
   identities?: IdentityRepo;
   oast?: OastService;
+  analysisCache?: import('../repositories/analysis-cache.js').AnalysisCacheRepo;
   exploration?: ExplorationRepo;
   collab?: CollabRepo;
   chains?: ChainRepo;
@@ -2124,12 +2126,20 @@ export class ToolGateway {
     const action = String(args.action ?? 'list').toLowerCase();
     if (action === 'propose' || action === 'analyze') {
       if (!this.deps.chainEngine || !['assessment', 'planner', 'chain_analyst'].includes(role)) return { ok: false, text: 'ERROR: only assessment/planner/chain analyst can propose chains.' };
-      const created = this.deps.chainEngine.propose(task);
+      const result = this.deps.chainEngine.analyze(task, { incremental: args.incremental !== false, force: args.force === true });
+      const created = result.created;
       for (const c of created) {
         const firstUrl = c.testSteps?.map((st) => st.url).find((u) => typeof u === 'string' && u) ?? task.target;
         this.applyPlannerTrigger(task, 'chain_discovered', { chainId: c.id, target: firstUrl, title: c.title, severity: c.severity }, role);
       }
-      return { ok: true, text: created.length ? `Proposed ${created.length} chain(s) for independent verification.` : 'No new plausible chains from promoted findings; need at least two related verified findings.', data: { chains: created } };
+      const ev = this.deps.tasks.addEvent(task.id, { type: 'chain_analysis', level: 'info', source: role, message: `Chain analysis (${result.stats.mode}): ${created.length} new chain(s), pairs ${result.stats.evaluatedPairs}/${result.stats.totalPairs} evaluated, ${result.stats.capabilityRejectedPairs} capability-rejected`, data: { stats: result.stats, capabilities: result.capabilities.map((c) => ({ findingId: c.findingId, provides: c.provides })), created: created.map((c) => c.id) } });
+      this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+      return { ok: true, text: created.length ? `Chain analysis (${result.stats.mode}, evaluated ${result.stats.evaluatedPairs}/${result.stats.totalPairs} pairs): proposed ${created.length} capability-grounded chain(s) for independent verification.` : `No new capability-grounded chains (mode=${result.stats.mode}, evaluated ${result.stats.evaluatedPairs}/${result.stats.totalPairs} pairs, reused ${result.stats.reusedPairs}); need related verified findings with matching capability transitions and concrete grounding.`, data: { chains: created, stats: result.stats, capabilities: result.capabilities } };
+    }
+    if (action === 'capabilities') {
+      const graph = this.deps.chainEngine?.graph(task.id) ?? { nodes: [], edges: [], chains: this.deps.chains.list({ taskId: task.id }), capabilities: [] };
+      const capResult = { capabilities: (graph as any).capabilities ?? [], lastAnalysis: this.deps.chainEngine?.lastAnalysis(task.id) ?? null };
+      return { ok: true, text: clipJson(capResult, 25000), data: capResult };
     }
     if (action === 'graph') {
       const graph = this.deps.chainEngine?.graph(task.id) ?? { nodes: [], edges: [], chains: this.deps.chains.list({ taskId: task.id }) };
@@ -2210,10 +2220,18 @@ export class ToolGateway {
   private toolImpact(task: Task, role: AgentRole, args: Record<string, unknown>, session: AgentSessionInfo): ToolResponse {
     if (!this.deps.impact) return { ok: false, text: 'ERROR: impact engine unavailable.' };
     const action = String(args.action ?? 'list').toLowerCase();
-    if (action === 'propose') {
+    if (action === 'propose' || action === 'analyze') {
       if (!this.deps.impactEngine || !['assessment', 'planner', 'impact_escalation'].includes(role)) return { ok: false, text: 'ERROR: role cannot propose impact assessments.' };
-      const created = this.deps.impactEngine.propose(task);
-      return { ok: true, text: created.length ? `Proposed ${created.length} impact assessment(s).` : 'No new impact assessment proposals for promoted findings.', data: { assessments: created } };
+      const result = this.deps.impactEngine.analyze(task, { incremental: args.incremental !== false, force: args.force === true });
+      const created = result.created;
+      const ev = this.deps.tasks.addEvent(task.id, { type: 'impact_analysis', level: 'info', source: role, message: `Impact analysis (${result.stats.mode}): ${created.length} new hypothesis(es), ${result.stats.evaluatedFindings}/${result.stats.totalFindings} finding(s) evaluated`, data: { stats: result.stats, capabilities: result.capabilities.map((c) => ({ findingId: c.findingId, provides: c.provides })), created: created.map((x) => x.id) } });
+      this.deps.bus.emit('task.event', { taskId: task.id, event: ev });
+      return { ok: true, text: created.length ? `Impact analysis (${result.stats.mode}, evaluated ${result.stats.evaluatedFindings}/${result.stats.totalFindings} findings): proposed ${created.length} capability-aware impact assessment(s).` : `No new impact assessment proposals (mode=${result.stats.mode}, evaluated ${result.stats.evaluatedFindings}/${result.stats.totalFindings}, reused ${result.stats.reusedFindings}).`, data: { assessments: created, stats: result.stats, capabilities: result.capabilities } };
+    }
+    if (action === 'capabilities') {
+      const promoted = this.deps.findings.list({ taskId: task.id, lifecycle: 'promoted', limit: 200 }).map((f) => this.deps.findings.get(f.id) ?? f);
+      const capResult = { capabilities: capabilitySummary(promoted), lastAnalysis: this.deps.impactEngine?.lastAnalysis(task.id) ?? null, cacheEntries: this.deps.analysisCache?.list(task.id).filter((c) => c.key.startsWith('impact:')) ?? [] };
+      return { ok: true, text: clipJson(capResult, 25000), data: capResult };
     }
     if (action === 'get') {
       const id = String(args.id ?? args.assessment_id ?? '');

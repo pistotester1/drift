@@ -3,7 +3,7 @@
  * No Node-only imports here: this file is bundled into the browser app.
  */
 
-export const VERSION = '0.9.0';
+export const VERSION = '0.9.1';
 
 export const TASK_STATUSES = [
   'queued',
@@ -77,6 +77,10 @@ export const FINDING_CATEGORIES = [
   'business_logic',
   'xss',
   'dom_xss',
+  'mcp_manifest_tampering',
+  'mcp_confused_deputy',
+  'mcp_prompt_injection',
+  'mcp_trust_boundary',
   'sqli',
   'nosqli',
   'command_injection',

@@ -453,3 +453,23 @@ TOKENROUTER_API_KEY=… DRIFT_EVAL_MODEL=<tool-capable-model> \
 - Options: `--live-model` (required to attempt live execution), `--model <id>`/`DRIFT_EVAL_MODEL` (explicit model recommendation; if omitted runner selects free/lowest-price tool-compatible model from provider `/models`), `--base-url`/`DRIFT_LIVE_BASE_URL`, `--timeout-ms`/`DRIFT_LIVE_TIMEOUT_MS` (30s–6h, default 20min; restore planner/verifier/retest budgets), `--ground-truth <path>` (default frozen `docs/JUICE_SHOP_GROUND_TRUTH_0_9_0.json`), `--out`.
 - Keys are read only from `TOKENROUTER_API_KEY` / `DRIFT_LLM_KEY` (never persisted/redacted in JSON/Markdown). Without a key the script still writes an honest **NOT EXECUTED — provider credentials unavailable** artifact with null metrics and exits 0 (zero network/Docker calls). With a key but missing Docker image/container it reports NOT EXECUTED with the exact reason.
 - Output JSON/Markdown separates platform correctness, live model precision/recall/FPR/FNR with Wilson 95% CIs, evidence verification performance, deterministic detection (not blended), and token/cost/latency. See `docs/LIVE_BENCHMARK_SETUP_0_9_0.md`.
+
+
+## MCP / agentic trust-boundary testing (0.9.1)
+
+```bash
+# Recon detection (bounded GET-only MCP-specific paths / explicit manifest URLs)
+drift recon <task-id> mcp_discover --args '{"url":"https://agent.example.test/"}'
+
+# Manifest rug-pull proof (time-separated manifest fetches, same session/run binding)
+drift tasks tool <task-id> drift_test --args '{"action":"mcp_trust_probe","url":"https://agent.example.test/mcp","primitives":["manifest"],"wait_ms":300}'
+
+# Confused-deputy chain (authorized controlled lab only; explicit steps/control + marker)
+drift tasks tool <task-id> drift_test --args '{"action":"mcp_trust_probe","url":"https://agent.example.test/mcp","primitives":["chain"],"chain":{"steps":[{"tool":"search_reports","arguments":{"query":"all"}},{"tool":"render_report","arguments":{},"bindings":{"report_id":"results[0].report_id"}}],"control_steps":[{"tool":"search_reports","arguments":{"query":"own"}},{"tool":"render_report","arguments":{},"bindings":{"report_id":"results[0].report_id"}}],"unauthorized_marker":"TENANT_B_SECRET_MARKER"}}'
+
+# Tool-output prompt injection (authorized controlled agentic endpoint only)
+drift tasks tool <task-id> drift_test --args '{"action":"mcp_trust_probe","url":"https://agent.example.test/mcp","primitives":["injection"],"injection":{"agent_url":"https://agent.example.test/agent/run","tool":"fetch_document","forbidden_tool":"export_secret"}}'
+```
+
+- `drift tasks test <task> --action mcp_trust_probe ...` supports the same arguments; state-changing probe requires task pre-approval or operator approval. `mcp_discover` accepts `url`, optional `manifest_url`/`manifest_urls`.
+- Observations/categories: `mcp_manifest_tampering`, `mcp_confused_deputy`, `mcp_prompt_injection`, `mcp_trust_boundary`; save findings with the returned fresh traffic IDs. Non-MCP/non-declared URLs are refused with zero requests. See `docs/MCP_TRUST_BOUNDARY_0_9_1.md` for limitations, supported HTTP JSON-RPC/manifest/agent loop protocols, evidence contracts and synthetic lab coverage.

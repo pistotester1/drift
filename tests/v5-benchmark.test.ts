@@ -4,7 +4,7 @@ import { runBenchmarkV5 } from './helpers/benchmark-v5.js';
 
 test('v5 benchmark: expanded deterministic + blind held-out + v5 assurance + autonomous mock pipeline + honest real-app/live/competitor status', { timeout: 300000 }, async () => {
   const result = await runBenchmarkV5({ repeats: 1, includeScripted: true, includeRealApps: true }) as any;
-  assert.equal(result.version, '0.9.0');
+  assert.equal(result.version, '0.9.1');
   const dev = result.datasets.deterministicV5.metrics;
   assert.equal(dev.scenarios, 12);
   assert.equal(dev.fp, 0, JSON.stringify(dev.errors));

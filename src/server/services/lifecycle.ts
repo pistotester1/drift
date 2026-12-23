@@ -14,7 +14,7 @@ import { validateVerificationEvidenceDeterministically, validateRetestEvidenceDe
 import type { OastService } from './oast.js';
 
 export const CATEGORY_CWE: Record<string, string> = {
-  xss: 'CWE-79', dom_xss: 'CWE-79', sqli: 'CWE-89', nosqli: 'CWE-943', command_injection: 'CWE-78', ssti: 'CWE-1336', xxe: 'CWE-611', ssrf: 'CWE-918',
+  xss: 'CWE-79', dom_xss: 'CWE-79', mcp_manifest_tampering: 'CWE-494', mcp_confused_deputy: 'CWE-441', mcp_prompt_injection: 'CWE-74', mcp_trust_boundary: 'CWE-441', sqli: 'CWE-89', nosqli: 'CWE-943', command_injection: 'CWE-78', ssti: 'CWE-1336', xxe: 'CWE-611', ssrf: 'CWE-918',
   idor: 'CWE-639', bola: 'CWE-639', bfla: 'CWE-285', privilege_escalation: 'CWE-269', auth: 'CWE-287', session: 'CWE-384', oauth: 'CWE-601',
   business_logic: 'CWE-840', csrf: 'CWE-352', open_redirect: 'CWE-601', file_upload: 'CWE-434', path_traversal: 'CWE-22', lfi: 'CWE-98',
   info_disclosure: 'CWE-200', cors: 'CWE-942', security_misconfiguration: 'CWE-16', tls: 'CWE-295', subdomain_takeover: 'CWE-350',

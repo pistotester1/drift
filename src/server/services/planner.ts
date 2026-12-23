@@ -151,6 +151,7 @@ export interface IntentInput {
 function inferSpecialist(vulnClass: string, endpoint: string): string {
   const ep = endpoint.toLowerCase();
   const vc = vulnClass.toLowerCase();
+  if (/mcp_|agentic/.test(vc)) return 'api';
   if (/dom_xss|dom_xss_scan/.test(vc)) return 'browser';
   if (/subdomain_takeover|takeover/.test(vc)) return 'recon';
   if (/request_smuggling|smuggling_probe/.test(vc)) return 'web';
@@ -206,6 +207,7 @@ function classFamily(raw: string): string {
   if (['xxe', 'xxe_scan'].includes(c)) return 'injection';
   if (['request_smuggling', 'smuggling_probe', 'insecure_deserialization', 'deserialization_probe'].includes(c)) return 'injection';
   if (['subdomain_takeover', 'takeover'].includes(c)) return 'recon';
+  if (c.startsWith('mcp_') || c === 'agentic_trust_boundary') return 'agentic';
   return c;
 }
 
@@ -885,7 +887,7 @@ export class PlannerService {
     // Expected impact: context-aware (surface value, class risk, nearby verified findings, known identities/tenants).
     let expectedImpact = 50;
     if (HIGH_VALUE_RE.test(node.target.toLowerCase())) expectedImpact += 18;
-    if (/xss|dom_xss|sql|ssrf|command|ssti|xxe|smuggl|deserial|authz|idor|bola|tenant|auth|jwt|oauth|business_logic|race|mass_assignment|file_upload|path_traversal|takeover/i.test(node.vulnClass)) expectedImpact += 12;
+    if (/xss|dom_xss|sql|ssrf|command|ssti|xxe|smuggl|deserial|authz|idor|bola|tenant|auth|jwt|oauth|business_logic|race|mass_assignment|file_upload|path_traversal|takeover|mcp_|agentic/i.test(node.vulnClass)) expectedImpact += 12;
     if (confirmedNearby) expectedImpact += Math.min(10, confirmedNearby * 3);
     if (node.kind === 'chain_hypothesis') expectedImpact += 15;
     if (node.kind === 'operator_focus') expectedImpact += 8;

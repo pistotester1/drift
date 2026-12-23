@@ -127,7 +127,13 @@ Implemented in `src/server/security/network.ts` and `src/server/scope.ts`, appli
 - **Limits:** automated policy discovery only covers public sources it can safely fetch; it can miss programs requiring authentication/JS. Operators must review discovered policy before relying on it. Benchmarks are synthetic local labs and do not guarantee real-world model performance.
 
 
-## 0.9.0 current-version security notes
+## 0.9.1 current-version security notes
+
+- **Scope-safe MCP probing:** `mcp_discover` only performs bounded GETs against MCP/agentic-specific paths (`/mcp`, `/.well-known/mcp`, `/.well-known/agentic-service`) or explicit manifest URLs within task scope. `mcp_trust_probe` refuses URLs not matching MCP/agentic paths or explicit operator-declared `agentic-service` with `requestsSent:0` (tested) and is state-changing approval-gated; it never indiscriminately probes unrelated HTTP/API endpoints.
+- **Controlled proof, no overclaim:** dedicated analyzers reject malicious-looking text without observable unexpected follow-up tool execution, accepted calls without actual unauthorized side-effect markers, marker reflection/planting, missing time intervals/control traffic, version/metadata/harmless text changes, cross-session/run/server/endpoint evidence, and operator-authorized follow-up actions. Evidence binds MCP server/endpoint/session/run/tool/marker; stale assessment evidence fails deterministic verifier provenance/vulnerability-specific checks and fresh verifier probing is required.
+- **Controlled lab inputs:** chain/injection primitives require explicit operator-supplied controlled configs/steps/markers; docs warn to use only authorized targets/controlled lab data and never arbitrary third-party agents/destructive tools. Synthetic vulnerable/hardened/harmless local labs validate positive/negative behavior; real third-party systems and non-HTTP transports (SSE/stdio/WebSocket) are not tested and no universal prompt-injection or exploitability claim is made.
+
+## 0.9.0 security notes (historical baseline)
 
 - **Env-only live benchmark credentials:** `scripts/benchmark-0_9.mjs` / `tests/helpers/live-benchmark-0_9_0.ts` read provider keys only from `TOKENROUTER_API_KEY`/`DRIFT_LLM_KEY`; secrets are never written to artifacts and are recursively redacted (`sanitizeLiveArtifact`, tested). Missing key path performs zero provider network calls and zero Docker launches and writes NOT EXECUTED with null metrics.
 - **Frozen pre-registered ground truth:** `docs/JUICE_SHOP_GROUND_TRUTH_0_9_0.json` has explicit frozen protocol/included challenges/excluded groups/negative controls and canonical SHA-256 hash validated before execution; tampering/unfrozen/underspecified manifests are rejected by tests. Live scoring uses promoted-only findings and fixed fairness rules; no post-hoc cherry-picking.

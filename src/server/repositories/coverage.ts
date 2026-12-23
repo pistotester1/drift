@@ -85,6 +85,7 @@ export function coverageClassFamily(raw: string): string {
   if (['xss', 'xss_scan', 'dom_xss', 'dom_xss_scan'].includes(c)) return 'xss';
   if (['cache_poisoning', 'cache_deception', 'host_header'].includes(c)) return 'cache';
   if (['file_upload', 'file_download', 'path_traversal', 'lfi', 'xxe'].includes(c)) return 'file';
+  if (c.startsWith('mcp_') || c === 'agentic_trust_boundary') return 'agentic';
   return c;
 }
 

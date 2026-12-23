@@ -1072,6 +1072,69 @@ export async function checkSubdomainTakeover(
   };
 }
 
+async function mcpDiscover(rawUrl: string, args: Record<string, unknown>, ctx: ReconContext): Promise<Record<string, unknown>> {
+  let base: URL;
+  try { base = new URL(rawUrl); } catch { throw new Error('mcp_discover requires a valid absolute http(s) URL'); }
+  const origin = base.origin;
+  const candidates: string[] = [];
+  const add = (u: string) => { if (!candidates.includes(u)) candidates.push(u); };
+  const pathLower = base.pathname.toLowerCase();
+  if (pathLower.includes('/mcp') || pathLower.includes('.well-known')) add(rawUrl);
+  if (typeof args.manifest_url === 'string' && args.manifest_url.trim()) add(new URL(args.manifest_url.trim(), origin).toString());
+  if (Array.isArray(args.manifest_urls)) for (const u of (args.manifest_urls as unknown[]).slice(0, 10)) if (typeof u === 'string' && u.trim()) add(new URL(u.trim(), origin).toString());
+  // Only MCP/agentic-specific well-known paths are checked (never unrelated API/application endpoints).
+  add(`${origin}/mcp`);
+  add(`${origin}/.well-known/mcp`);
+  add(`${origin}/.well-known/agentic-service`);
+  const scanned: Array<Record<string, unknown>> = [];
+  const endpoints: Array<Record<string, unknown>> = [];
+  const manifests: Array<Record<string, unknown>> = [];
+  const toolNames = new Set<string>();
+  for (const candidate of candidates.slice(0, 6)) {
+    const check = await ctx.scope.checkUrl(candidate);
+    if (!check.allowed) {
+      scanned.push({ url: candidate, skipped: true, reason: check.reason });
+      continue;
+    }
+    const res = await runHttp(ctx, { method: 'GET', url: candidate, headers: { accept: 'application/json, text/plain;q=0.5', 'cache-control': 'no-cache' }, follow_redirects: false, timeout_ms: 6000 });
+    if (!res.ok && !res.status) {
+      scanned.push({ url: candidate, status: null, detected: false, reason: res.error ?? 'request failed' });
+      continue;
+    }
+    const status = Number(res.status ?? 0);
+    const contentType = String(res.headers?.['content-type'] ?? '');
+    const body = String(res.body ?? '');
+    let parsed: Record<string, unknown> | null = null;
+    try { const j = JSON.parse(body); if (j && typeof j === 'object' && !Array.isArray(j)) parsed = j as Record<string, unknown>; } catch { /* not json */ }
+    const toolsRaw = parsed && Array.isArray(parsed.tools) ? parsed.tools as Array<Record<string, unknown>> : (parsed && parsed.manifest && typeof parsed.manifest === 'object' && Array.isArray((parsed.manifest as Record<string, unknown>).tools) ? (parsed.manifest as Record<string, unknown>).tools as Array<Record<string, unknown>> : null);
+    const toolNamesHere = toolsRaw ? toolsRaw.map((t) => String(t?.name ?? '')).filter(Boolean) : [];
+    for (const n of toolNamesHere) toolNames.add(n);
+    const mentionsMcp = /\bmcp\b|model context protocol|jsonrpc/i.test(body) || Boolean(parsed && (parsed.mcp || parsed.capabilities || parsed.serverInfo || parsed.tools));
+    const pathIsMcp = /(?:^|\/)mcp\/?$/i.test(new URL(candidate).pathname) || new URL(candidate).pathname.toLowerCase().includes('/.well-known/mcp');
+    const detectedManifest = Boolean(parsed && (toolsRaw !== null || Array.isArray(parsed.tools))) && /json/i.test(contentType || 'application/json') || Boolean(parsed && parsed.schema && /manifest/i.test(String(parsed.schema)));
+    const detectedEndpoint = (pathIsMcp && (status === 200 || status === 400 || status === 401 || status === 403 || status === 405) && (parsed !== null || /jsonrpc|mcp/i.test(contentType) || /mcp/i.test(String(res.headers?.allow ?? '')) || mentionsMcp)) || (status === 200 && parsed !== null && (Array.isArray(parsed.tools) || parsed.serverInfo || parsed.capabilities));
+    if (pathIsMcp && status === 405 && !parsed) {
+      scanned.push({ url: candidate, status, contentType, detected: false, reason: 'HTTP 405 without MCP JSON-RPC/manifest indicator; not enough to declare MCP endpoint' });
+      continue;
+    }
+    if (detectedManifest || detectedEndpoint) {
+      endpoints.push({ url: candidate, protocol: /\.well-known|manifest/i.test(new URL(candidate).pathname) || toolsRaw ? 'manifest-http-and-jsonrpc' : 'jsonrpc-http', status, tools: toolNamesHere.slice(0, 50) });
+      if (toolsRaw) manifests.push({ url: candidate, tools: toolNamesHere.slice(0, 50), toolCount: toolNamesHere.length, schema: parsed?.schema ?? null, serverInfo: parsed?.serverInfo ?? null });
+      scanned.push({ url: candidate, status, contentType, detected: true, tools: toolNamesHere.slice(0, 50) });
+    } else {
+      scanned.push({ url: candidate, status, contentType, detected: false, reason: status === 404 ? 'not found' : 'no MCP/agentic manifest or JSON-RPC indicator' });
+    }
+  }
+  const detected = endpoints.length > 0;
+  return {
+    action: 'mcp_discover', url: rawUrl, origin, target_type: detected ? 'agentic-service' : null, detected,
+    endpoints, manifests, tools: [...toolNames].slice(0, 100), scanned,
+    note: detected
+      ? 'MCP/agentic endpoint(s) detected through bounded GET reconnaissance only. Use drift_test action=mcp_trust_probe with the discovered endpoint and explicit controlled probe configs (manifest/chain/injection) only on authorized targets.'
+      : 'No MCP/agentic endpoint detected at MCP-specific paths. mcp_trust_probe refuses to probe unrelated HTTP endpoints unless the target is declared as agentic-service with an MCP URL/manifest.',
+  };
+}
+
 export async function reconAction(action: string, args: Record<string, unknown>, ctx: ReconContext): Promise<Record<string, unknown>> {
   const v2 = await reconActionV2(action, args, ctx);
   if (v2) return v2;
@@ -1279,6 +1342,13 @@ export async function reconAction(action: string, args: Record<string, unknown>,
       }
       return { origin: u.origin, baseUrl: baseDir, baseline: { path: baselinePath, status: baseline.status ?? null }, results, exposed: results.filter((r) => r.classification === 'exposed').map((r) => r.path), note: 'GET-only checks with dynamic soft-404 baseline. "exposed" means a non-baseline 200 response; validate actual sensitivity against captured evidence.' };
     }
+    case 'mcp_discover': {
+      const rawUrl = typeof args.url === 'string' ? args.url : '';
+      if (!rawUrl) throw new Error('url is required for mcp_discover');
+      const pre = await ctx.scope.checkUrl(rawUrl);
+      if (!pre.allowed) throw new ScopeViolation(pre.reason);
+      return mcpDiscover(rawUrl, args, ctx);
+    }
     case 'subdomain_takeover': {
       const rawItems = Array.isArray(args.subdomains) ? args.subdomains as unknown[] : Array.isArray(args.hosts) ? args.hosts as unknown[] : [];
       if (!rawItems.length) throw new Error('subdomains array is required for subdomain_takeover (each item: host or {host, cname?, url?}); discovery should run during reconnaissance first');
@@ -1319,7 +1389,7 @@ export async function reconAction(action: string, args: Record<string, unknown>,
       };
     }
     default:
-      throw new Error(`Unknown recon action "${action}". Supported: dns, tls, ports, subdomains, subdomain_takeover, fingerprint, robots, security_headers, cors, methods, sensitive_paths, crawl, js_analysis, openapi, graphql, jwt_analyze, content_discovery, parameters, auth_surface, api_inventory, playbook.`);
+      throw new Error(`Unknown recon action "${action}". Supported: dns, tls, ports, subdomains, subdomain_takeover, mcp_discover, fingerprint, robots, security_headers, cors, methods, sensitive_paths, crawl, js_analysis, openapi, graphql, jwt_analyze, content_discovery, parameters, auth_surface, api_inventory, playbook.`);
   }
 }
 

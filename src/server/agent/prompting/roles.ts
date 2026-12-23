@@ -432,13 +432,44 @@ export const ROLE_PLAYBOOK_SECTIONS_0_7_1: Record<string, { methodology: string[
   },
   api: {
     methodology: [
-      'Deserialization (action=deserialization_probe): detection-first on serialized API/cookie/body formats (Java rO0, PHP O:/a:, .NET AAEAAAD///); benign timing/OAST sentinel probes only. Smuggling (action=smuggling_probe) only when explicitly authorized/approved.',
+      'Deserialization: detection-first indicators + benign timing/OAST proof. Smuggling: authorized only.',
     ],
-    workflow: ['Run deserialization_probe only after an indicator exists and require timing/OAST proof, never stack traces alone.'],
+    workflow: ['Require evidence proof; never stack traces alone.'],
   },
 };
 
 for (const [roleId, section] of Object.entries(ROLE_PLAYBOOK_SECTIONS_0_7_1)) {
+  const role = AGENT_PROMPT_ROLES[roleId];
+  if (!role) continue;
+  const uniq = (arr: string[]) => [...new Set(arr.filter(Boolean))];
+  role.methodology = uniq([...role.methodology, ...section.methodology]);
+  role.workflow = uniq([...role.workflow, ...section.workflow]);
+  if (section.knowledge?.length) role.knowledge = uniq([...role.knowledge, ...section.knowledge]);
+}
+
+export const ROLE_PLAYBOOK_SECTIONS_0_9_1: Record<string, { methodology: string[]; workflow: string[]; knowledge?: string[] }> = {
+  recon: {
+    methodology: [
+      'MCP / agentic discovery (drift_recon action=mcp_discover): only bounded GET reconnaissance against MCP-specific paths (/mcp, /.well-known/mcp, /.well-known/agentic-service) or an explicit manifest URL; never probe unrelated HTTP/API endpoints or treat a bare 404/405 as an MCP server.',
+    ],
+    workflow: ['When reconnaissance detects an MCP/agentic endpoint or the operator declares the target type agentic-service, hand the discovered MCP endpoint/manifest to the API/injection specialist for controlled mcp_trust_probe testing only on authorized targets.'],
+    knowledge: ['MCP JSON-RPC/tool manifests, agentic trust boundaries and why discovery is lead-only until controlled proof tests run.'],
+  },
+  api: {
+    methodology: [
+      'MCP trust: discovered/declared endpoints only; dedicated manifest/chain/injection proof needed.',
+    ],
+    workflow: ['Never rely on malicious text alone.'],
+  },
+  injection: {
+    methodology: [
+      'Agentic prompt injection (mcp_trust_probe injection primitive): plant a controlled marker in tool output via an authorized MCP server and require an observable unexpected follow-up tool call/action despite operator instructions; benign content and malicious text without follow-up are not proof.',
+    ],
+    workflow: ['Run only against authorized synthetic/controlled MCP agentic targets with explicit injection config and clean benign control; require cross-session evidence rejection and fresh verifier reproduction.'],
+    knowledge: ['Indirect prompt injection, tool-output trust boundaries, observable tool-call traces vs hidden reasoning limitations.'],
+  },
+};
+for (const [roleId, section] of Object.entries(ROLE_PLAYBOOK_SECTIONS_0_9_1)) {
   const role = AGENT_PROMPT_ROLES[roleId];
   if (!role) continue;
   const uniq = (arr: string[]) => [...new Set(arr.filter(Boolean))];

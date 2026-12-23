@@ -438,3 +438,18 @@ drift settings show                       # prints orchestrationMode
 - `roles audit --json` mirrors `GET /api/roles/audit` (lean LLM role cap 4, current mode, roles/telemetry).
 - `roles telemetry --json` mirrors `GET /api/roles/telemetry` (`promptRole`, `role`, runs/turns/avg tokens, totals; measured ledger data, not live-model cost).
 - Lean mode never changes default behavior unless explicitly set; deterministic validator triage/evidence validation/verifier/retester/quality gate/OAST proof contracts remain unchanged. See `docs/ROLE_AUDIT_0_8_1.md` and `docs/BENCHMARK_0_8_1.md`.
+
+
+## Live-LLM benchmark runner (0.9.0)
+
+```bash
+npm run build:server
+# Pre-pull local disposable Juice Shop image if absent: docker pull bkimminich/juice-shop:latest
+TOKENROUTER_API_KEY=… DRIFT_EVAL_MODEL=<tool-capable-model> \
+  node scripts/benchmark-0_9.mjs --live-model --out docs/BENCHMARK_0_9_0.json
+# or: npm run benchmark:0_9 -- --live-model --out docs/BENCHMARK_0_9_0.json
+```
+
+- Options: `--live-model` (required to attempt live execution), `--model <id>`/`DRIFT_EVAL_MODEL` (explicit model recommendation; if omitted runner selects free/lowest-price tool-compatible model from provider `/models`), `--base-url`/`DRIFT_LIVE_BASE_URL`, `--timeout-ms`/`DRIFT_LIVE_TIMEOUT_MS` (30s–6h, default 20min; restore planner/verifier/retest budgets), `--ground-truth <path>` (default frozen `docs/JUICE_SHOP_GROUND_TRUTH_0_9_0.json`), `--out`.
+- Keys are read only from `TOKENROUTER_API_KEY` / `DRIFT_LLM_KEY` (never persisted/redacted in JSON/Markdown). Without a key the script still writes an honest **NOT EXECUTED — provider credentials unavailable** artifact with null metrics and exits 0 (zero network/Docker calls). With a key but missing Docker image/container it reports NOT EXECUTED with the exact reason.
+- Output JSON/Markdown separates platform correctness, live model precision/recall/FPR/FNR with Wilson 95% CIs, evidence verification performance, deterministic detection (not blended), and token/cost/latency. See `docs/LIVE_BENCHMARK_SETUP_0_9_0.md`.

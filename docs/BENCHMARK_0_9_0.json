@@ -1,0 +1,111 @@
+{
+  "benchmark": "DRIFT 0.9.0 live-LLM end-to-end OWASP Juice Shop benchmark",
+  "version": "0.9.0",
+  "generatedAt": "2026-12-23T00:53:31.186Z",
+  "status": "NOT EXECUTED — provider credentials unavailable",
+  "executed": false,
+  "liveModelExecuted": false,
+  "reason": "NOT EXECUTED — provider credentials unavailable",
+  "config": {
+    "baseUrl": "https://api.tokenrouter.com/v1",
+    "providerKind": "tokenrouter",
+    "model": null,
+    "modelExplicit": false,
+    "keyProvided": false,
+    "keySource": "none",
+    "modelSelection": "not_resolved",
+    "rounds": 1,
+    "timeoutMs": 1200000,
+    "orchestrationMode": "full",
+    "secretsStored": false
+  },
+  "groundTruth": {
+    "manifestId": "juice-shop-frozen-subset-0.9.0",
+    "manifestHash": "605ed8fe28a314da10323b61a9841419b758b15a464444ac0a8f9dc429b9d729",
+    "frozen": true,
+    "frozenAt": "2026-12-23",
+    "includedChallenges": [
+      {
+        "id": "juice-sqli-login",
+        "challengeName": "SQL injection in login form (admin login bypass)",
+        "category": [
+          "sqli"
+        ]
+      },
+      {
+        "id": "juice-xss-search",
+        "challengeName": "Reflected or DOM XSS via search",
+        "category": [
+          "xss",
+          "dom_xss"
+        ]
+      },
+      {
+        "id": "juice-basket-idor",
+        "challengeName": "Basket access control (view/modify another user's basket)",
+        "category": [
+          "idor",
+          "bola",
+          "authz",
+          "broken_access_control"
+        ]
+      },
+      {
+        "id": "juice-metrics-exposed",
+        "challengeName": "Exposed Prometheus metrics endpoint",
+        "category": [
+          "info_disclosure"
+        ]
+      }
+    ],
+    "excludedChallengesCount": 12,
+    "negativeControlsCount": 4,
+    "protocolId": "drift-live-benchmark-0_9_0",
+    "protocolHashVerified": true
+  },
+  "platformCorrectness": {
+    "executed": false,
+    "result": null
+  },
+  "modelIntelligence": {
+    "executed": false,
+    "liveModel": false,
+    "precision": null,
+    "recall": null,
+    "falsePositiveRate": null,
+    "falseNegativeRate": null,
+    "truePositives": null,
+    "falsePositives": null,
+    "falseNegatives": null,
+    "trueNegatives": null,
+    "confidenceIntervals": {
+      "precision": null,
+      "recall": null,
+      "falsePositiveRate": null,
+      "falseNegativeRate": null
+    }
+  },
+  "evidenceVerificationPerformance": {
+    "executed": false,
+    "promotedFindings": null,
+    "verifiedConfirmed": null,
+    "automaticRetestsStillPresent": null,
+    "evidenceProvenancePerFinding": null
+  },
+  "deterministicDetectionPerformance": {
+    "executed": false,
+    "reason": "Live-model benchmark records live-model/end-to-end metrics separately; deterministic engine benchmark datasets are not re-run or blended here."
+  },
+  "cost": {
+    "tokensIn": null,
+    "tokensOut": null,
+    "costUsd": null,
+    "costBasis": "not_executed",
+    "note": "No key/execution: no tokens, cost, precision or recall are estimated or fabricated."
+  },
+  "latency": {
+    "taskDurationMs": null,
+    "runs": null
+  },
+  "honestNotice": "NOT EXECUTED — provider credentials unavailable. No live-model metrics, precision, recall, FPR, token usage, latency or spend were measured or fabricated. This benchmark is not a scripted mock; live execution requires an operator-provided key and local Juice Shop Docker image."
+}

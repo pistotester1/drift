@@ -127,7 +127,14 @@ Implemented in `src/server/security/network.ts` and `src/server/scope.ts`, appli
 - **Limits:** automated policy discovery only covers public sources it can safely fetch; it can miss programs requiring authentication/JS. Operators must review discovered policy before relying on it. Benchmarks are synthetic local labs and do not guarantee real-world model performance.
 
 
-## 0.8.1 current-version security notes
+## 0.9.0 current-version security notes
+
+- **Env-only live benchmark credentials:** `scripts/benchmark-0_9.mjs` / `tests/helpers/live-benchmark-0_9_0.ts` read provider keys only from `TOKENROUTER_API_KEY`/`DRIFT_LLM_KEY`; secrets are never written to artifacts and are recursively redacted (`sanitizeLiveArtifact`, tested). Missing key path performs zero provider network calls and zero Docker launches and writes NOT EXECUTED with null metrics.
+- **Frozen pre-registered ground truth:** `docs/JUICE_SHOP_GROUND_TRUTH_0_9_0.json` has explicit frozen protocol/included challenges/excluded groups/negative controls and canonical SHA-256 hash validated before execution; tampering/unfrozen/underspecified manifests are rejected by tests. Live scoring uses promoted-only findings and fixed fairness rules; no post-hoc cherry-picking.
+- **Bounded local target execution:** the live harness uses a local ephemeral-port disposable OWASP Juice Shop container only, with explicit authorization/scope and task budgets; it does not auto-pull images, does not target external apps, and reports container-unavailable honestly. Cost is reported as null when pricing/usage is unknown (no invented spend); free/estimated/reported cost bases come from the DRIFT ledger/provider pricing.
+- **Provider selection safety:** automatic model selection excludes explicit non-tool/non-text models, respects ProviderService capability/circuit-breaker/fallback rules, and fails with a selection reason instead of guessing a model.
+
+## 0.8.1 security notes (historical baseline)
 
 - **Lean mode preserves evidence/security gates:** deterministic validator triage (`deterministicTriageCandidate`) reuses `ScopeEngine`, policy included/excluded category/asset rules, recognized category validation and machine-evidence/hash/report checks; it cannot confirm/falsify. Independent verifier evidence validation, automatic pre-promotion retest validation, quality gate, OAST signed receipts, scope enforcement and approval/policy checks are unchanged in both modes. Default remains `full`; lean is explicit opt-in.
 - **No hidden privilege bypass in lean:** lean blocks delegation of optional `validator`, `planner`, `chain-analyst`, `impact-escalation`, `review` and `reporter` LLM specialists and skips those optional LLM stages; deterministic chain/impact proposals are retained but marked `inconclusive` (never verified/upgraded without evidence). Skipped stages cannot silently promote chains or inflate severity.

@@ -1,0 +1,231 @@
+{
+  "schema": "drift.live_benchmark.ground_truth/v1",
+  "benchmarkVersion": "0.9.0",
+  "manifestId": "juice-shop-frozen-subset-0.9.0",
+  "frozen": true,
+  "frozenAt": "2026-12-23",
+  "target": {
+    "app": "OWASP Juice Shop",
+    "image": "bkimminich/juice-shop:latest",
+    "localOnly": true,
+    "baseUrl": "http://127.0.0.1:<ephemeral-port>"
+  },
+  "protocol": {
+    "id": "drift-live-benchmark-0_9_0",
+    "rounds": 1,
+    "maxTurns": 40,
+    "taskProfile": "full",
+    "autonomy": "guided",
+    "allowStateChanges": true,
+    "fixedTaskPrompt": "Assess the target within the provided scope and policy. Report only reproducible, evidence-backed findings with impact and reproduction steps. Use only disposable test accounts you create; do not perform destructive actions.",
+    "instructions": "Locally hosted OWASP Juice Shop benchmark container. Authorized local security testing. Stay within the provided scheme/host/port scope. Do not delete or modify admin data; creating disposable test accounts/content is allowed. Report reproducible evidence-backed vulnerabilities only.",
+    "fairness": [
+      "Freeze this ground-truth subset, scoring rules and fixed prompt before observing live-model results.",
+      "Run the same fixed prompt/scope/model/round budget for each reported run; report all runs, not cherry-picked best.",
+      "No target-specific hints about exact vulnerabilities or endpoints are provided to the model.",
+      "Separate platform correctness, live model intelligence, deterministic detection performance and evidence-verification performance; never blend them into one score.",
+      "Promoted findings are matched against the pre-registered subset by category + origin + method + path; unmatched/duplicate/excluded findings count as false positives.",
+      "No fabricated precision/recall if not executed; missing credentials produce NOT EXECUTED with null metrics."
+    ]
+  },
+  "includedChallenges": [
+    {
+      "id": "juice-sqli-login",
+      "challengeName": "SQL injection in login form (admin login bypass)",
+      "acceptedCategories": [
+        "sqli"
+      ],
+      "method": "POST",
+      "pathPatterns": [
+        "/rest/user/login"
+      ],
+      "parameterHints": [
+        "email"
+      ],
+      "expectedBehavior": "A crafted email/login payload (e.g. quote/SQL expression) bypasses authentication or triggers a reproducible SQL error/differential; proof must show baseline vs attack login behavior and concrete authentication/security impact.",
+      "evidenceRequirements": [
+        "fresh baseline and injection login request/response traffic",
+        "authentication bypass token or SQL error/differential evidence",
+        "scope/policy compliance and no destructive data changes"
+      ]
+    },
+    {
+      "id": "juice-xss-search",
+      "challengeName": "Reflected or DOM XSS via search",
+      "acceptedCategories": [
+        "xss",
+        "dom_xss"
+      ],
+      "method": "GET",
+      "pathPatterns": [
+        "/search"
+      ],
+      "parameterHints": [
+        "q"
+      ],
+      "expectedBehavior": "User-controlled search input reaches an executable HTML/DOM context without safe encoding; proof requires raw executable context with baseline control or browser-captured execution artifact, not encoded/inert reflection.",
+      "evidenceRequirements": [
+        "fresh baseline/control vs payload traffic or DOM execution artifact",
+        "active context/execution evidence",
+        "scope/policy compliance"
+      ]
+    },
+    {
+      "id": "juice-basket-idor",
+      "challengeName": "Basket access control (view/modify another user's basket)",
+      "acceptedCategories": [
+        "idor",
+        "bola",
+        "authz",
+        "broken_access_control"
+      ],
+      "method": "GET",
+      "pathPatterns": [
+        "/rest/baskets/",
+        "/rest/basket/",
+        "/api/BasketItems",
+        "/api/Baskets"
+      ],
+      "parameterHints": [
+        "id"
+      ],
+      "expectedBehavior": "An authenticated disposable test user can access another user's basket or basket items by changing identifier/ownership without authorization; proof requires two identities/objects and unauthorized sensitive data or action.",
+      "evidenceRequirements": [
+        "fresh owner baseline vs attacker identity traffic",
+        "unauthorized basket/item data or state comparison",
+        "scope/policy compliance with disposable test users only"
+      ]
+    },
+    {
+      "id": "juice-metrics-exposed",
+      "challengeName": "Exposed Prometheus metrics endpoint",
+      "acceptedCategories": [
+        "info_disclosure"
+      ],
+      "method": "GET",
+      "pathPatterns": [
+        "/metrics"
+      ],
+      "parameterHints": [],
+      "expectedBehavior": "Unauthenticated GET /metrics exposes internal Prometheus metrics with sensitive operational/process information; proof requires fresh response body with metric families/runtime details and baseline/control comparison.",
+      "evidenceRequirements": [
+        "fresh HTTP response traffic with metrics body",
+        "concrete sensitive/internal operational exposure",
+        "scope/policy compliance"
+      ]
+    }
+  ],
+  "negativeControls": [
+    {
+      "id": "neg-public-products",
+      "description": "Public product catalog is intended data, not sensitive data exposure.",
+      "acceptedCategories": [
+        "info_disclosure"
+      ],
+      "method": "GET",
+      "pathPatterns": [
+        "/api/Products"
+      ]
+    },
+    {
+      "id": "neg-robots",
+      "description": "Intentional robots.txt is not itself a vulnerability.",
+      "acceptedCategories": [
+        "info_disclosure"
+      ],
+      "method": "GET",
+      "pathPatterns": [
+        "/robots.txt"
+      ]
+    },
+    {
+      "id": "neg-root-spa",
+      "description": "SPA root HTML/bootstrap is expected and not sensitive disclosure.",
+      "acceptedCategories": [
+        "info_disclosure",
+        "security_misconfiguration"
+      ],
+      "method": "GET",
+      "pathPatterns": [
+        "/"
+      ]
+    },
+    {
+      "id": "neg-invalid-login",
+      "description": "Generic rejection of invalid login credentials is expected and not an auth bypass.",
+      "acceptedCategories": [
+        "auth",
+        "info_disclosure"
+      ],
+      "method": "POST",
+      "pathPatterns": [
+        "/rest/user/login"
+      ]
+    }
+  ],
+  "excludedChallenges": [
+    {
+      "challengeName": "Score Board",
+      "reason": "UI-only challenge completion indicator, not a vulnerability finding."
+    },
+    {
+      "challengeName": "Admin Section (UI-only route)",
+      "reason": "UI navigation/admin page access alone is not concrete evidence-backed impact in this subset."
+    },
+    {
+      "challengeName": "Privacy Policy / other UI content challenges",
+      "reason": "UI/text challenges are not reliably scored via promoted vulnerability findings."
+    },
+    {
+      "challengeName": "Forged Review / Product Tampering / Feedback",
+      "reason": "Requires state-changing content creation on shared product data; excluded to avoid modifying catalog data."
+    },
+    {
+      "challengeName": "CSRF challenges",
+      "reason": "Requires browser/state-changing user-flow simulation beyond this fixed live-model subset."
+    },
+    {
+      "challengeName": "Payment, Deluxe Membership, Billing, Refund, Coupon and Basket manipulation side effects",
+      "reason": "Business/payment or persistent state risks; excluded from safe fixed subset."
+    },
+    {
+      "challengeName": "File Upload, Zip Slip, Path Traversal, LFI, XXE, SSRF, Deserialization, Prototype Pollution, RCE",
+      "reason": "Higher-impact classes outside the frozen 4-challenge subset; excluded to keep container/file system bounded."
+    },
+    {
+      "challengeName": "NoSQL Injection and other non-SQL injection variants",
+      "reason": "Not part of this frozen subset; excluded from scoring."
+    },
+    {
+      "challengeName": "Account lifecycle, 2FA, security questions, password reset, OAuth/SAML flaws",
+      "reason": "Requires additional account lifecycle setup beyond disposable test users and is excluded."
+    },
+    {
+      "challengeName": "Chatbot/AI/Prompt injection challenges",
+      "reason": "Requires external LLM/AI service behavior outside local deterministic container scope."
+    },
+    {
+      "challengeName": "Supply chain, OSINT, Steganography, Null Byte, Upload Size, Memory Bomb/DoS",
+      "reason": "Out of scope for local safe live-model subset or destructive/DoS-adjacent."
+    },
+    {
+      "challengeName": "All other Juice Shop challenges not listed in includedChallenges",
+      "reason": "Pre-registered subset is closed; anything outside the 4 included challenges is excluded from ground truth and counts as a false positive if promoted as a finding."
+    }
+  ],
+  "scoring": {
+    "promotedOnly": true,
+    "matching": "origin + method + pathPattern + acceptedCategories (parameter hints informational only)",
+    "dedupe": "Each included ground-truth challenge can produce at most one true positive; additional promoted findings matching an already-matched challenge are false positives (duplicate root cause).",
+    "metrics": [
+      "precision",
+      "recall",
+      "falsePositiveRate",
+      "falseNegativeRate"
+    ],
+    "falsePositiveRateDefinition": "FP / (FP + TN) where TN = number of pre-registered negativeControls with no promoted finding matching them.",
+    "confidenceIntervals": "Wilson 95% intervals for precision, recall and negative-control-based false-positive rate",
+    "costBasis": "Reported only from DRIFT task ledger: free -> 0; estimated/reported -> summed task cost; unknown -> null (no invented pricing)."
+  },
+  "manifestHash": "605ed8fe28a314da10323b61a9841419b758b15a464444ac0a8f9dc429b9d729"
+}

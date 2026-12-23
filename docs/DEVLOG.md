@@ -12,7 +12,7 @@
 - [x] Live-model harness with env-only redaction, model discovery/compatibility, explicit multi-model support, retries/timeouts/token/cost/wall budgets, failure classification, real gateway tool execution, independent evidence verification and frozen GT scoring; executed honest live runs for real Juice Shop Docker and controlled DVWA environments using provided key via env only.
 - [x] Version bump to 0.9.2 across package/shared/tests; CI/workflow updated and `docs/ci-example.yml` synced; docs/reports updated; no new dependencies (license/notice audit unchanged).
 - [x] Final verification at 0.9.2: typecheck/build PASS; focused new suites 9/9 PASS; final full Linux suite **168 tests · 166 passed · 0 failed · 2 skipped** (~492s); Wine/win32 **1 passed · 0 failed** (~124s). Live-model artifacts executed with env-only TokenRouter key (no secret in repo/artifacts).
-- [ ] Hosted GitHub Actions execution: workflow prepared/synced; execution not available in this sandbox (push scope limitations recorded in release report).
+- [ ] Hosted GitHub Actions execution: workflow prepared locally at `.github/workflows/ci.yml` and synced with `docs/ci-example.yml`; commit/push of `.github/workflows/ci.yml` was attempted after the 0.9.2 release push and rejected by GitHub (`refusing to allow an OAuth App to create or update workflow .github/workflows/ci.yml without workflow scope`). The workflow commit was rolled back locally; `.github/` remains untracked and hosted CI was not executed. Run `gh auth refresh -h github.com -s workflow` then commit/push `.github/` to enable hosted CI.
 
 Persistent record and delivery checklist for DRIFT v2. Dates/times UTC, 2026-12-20.
 

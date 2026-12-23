@@ -495,7 +495,7 @@ export class ToolGateway {
         const steps = Array.isArray(args.steps) ? (args.steps as Array<Record<string, unknown>>) : [];
         stateChanging = stateChanging || steps.some((st) => isStateChangingHttp(String(st.method ?? 'GET')));
       }
-      if (actionName === 'smuggling_probe' || actionName === 'mcp_trust_probe') stateChanging = true;
+      if (actionName === 'smuggling_probe' || actionName === 'mcp_trust_probe' || actionName === 'csrf_probe') stateChanging = true;
       if (actionName === 'dom_xss_scan') stateChanging = stateChanging || method !== 'GET' || (args.body !== undefined && args.body !== null && String(args.body).length > 0);
       if (actionName === 'xss_scan' || actionName === 'sqli_scan' || actionName === 'nosqli_scan' || actionName === 'ssti_scan' || actionName === 'command_injection' || actionName === 'path_traversal' || actionName === 'open_redirect' || actionName === 'cors' || actionName === 'host_header' || actionName === 'cache_probe' || actionName === 'hpp' || actionName === 'prototype_pollution' || actionName === 'ssrf_probe' || actionName === 'xxe_scan' || actionName === 'deserialization_probe' || actionName === 'diff') {
         stateChanging = stateChanging || method !== 'GET' || (args.body !== undefined && args.body !== null && String(args.body).length > 0);
@@ -1832,7 +1832,7 @@ export class ToolGateway {
   private async toolTest(task: Task, role: AgentRole, session: AgentSessionInfo, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResponse> {
     args = this.applyStoredIdentities(task, args);
     const action = String(args.action ?? '').trim();
-    if (!action) return { ok: false, text: 'ERROR: action is required (diff, xss_scan, sqli_scan, nosqli_scan, ssti_scan, command_injection, path_traversal, open_redirect, cors, host_header, cache_probe, hpp, prototype_pollution, ssrf_probe, xxe_scan, smuggling_probe, deserialization_probe, dom_xss_scan, mcp_trust_probe, authz_matrix, idor_scan, session_compare, tenant_compare, mass_assignment, workflow, race, jwt_trust, oauth_redirect, graphql_authz, file_upload, file_download, websocket_authz, api_methods, session_lifecycle).' };
+    if (!action) return { ok: false, text: 'ERROR: action is required (diff, xss_scan, sqli_scan, nosqli_scan, ssti_scan, command_injection, path_traversal, open_redirect, cors, host_header, cache_probe, hpp, prototype_pollution, ssrf_probe, xxe_scan, smuggling_probe, deserialization_probe, dom_xss_scan, mcp_trust_probe, csrf_probe, authz_matrix, idor_scan, session_compare, tenant_compare, mass_assignment, workflow, race, jwt_trust, oauth_redirect, graphql_authz, file_upload, file_download, websocket_authz, api_methods, session_lifecycle).' };
     const scope = this.scopeFor(task);
     const violations: string[] = [];
     const ctx: HttpToolContext = {

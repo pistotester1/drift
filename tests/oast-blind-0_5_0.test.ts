@@ -70,10 +70,10 @@ test('0.5.0 OAST collaborator: schema v9 (current), token allocation/callback pe
   let receiptTokenId = '';
   let callbackUrlForRestart = '';
   try {
-    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '10');
+    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '11');
     for (const table of ['oast_tokens', 'oast_interactions', 'oast_receipts', 'analysis_cache']) assert.ok(t.platform.db.columnNames(table).length > 0, `${table} should exist`);
     t.platform.db.migrate(); // idempotent
-    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '10');
+    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '11');
 
     // Settings validation/bounds and public callback base configuration.
     const invalidUrl = await t.request('PUT', '/api/settings', { oastPublicUrl: 'ftp://oast.example.test' });

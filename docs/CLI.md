@@ -473,3 +473,26 @@ drift tasks tool <task-id> drift_test --args '{"action":"mcp_trust_probe","url":
 
 - `drift tasks test <task> --action mcp_trust_probe ...` supports the same arguments; state-changing probe requires task pre-approval or operator approval. `mcp_discover` accepts `url`, optional `manifest_url`/`manifest_urls`.
 - Observations/categories: `mcp_manifest_tampering`, `mcp_confused_deputy`, `mcp_prompt_injection`, `mcp_trust_boundary`; save findings with the returned fresh traffic IDs. Non-MCP/non-declared URLs are refused with zero requests. See `docs/MCP_TRUST_BOUNDARY_0_9_1.md` for limitations, supported HTTP JSON-RPC/manifest/agent loop protocols, evidence contracts and synthetic lab coverage.
+
+
+## 0.9.2 detection, MCP, FP and benchmark additions
+
+```bash
+# Active CSRF probe through drift_test/task tool (approval-gated; ambient cookie required)
+drift tasks test <task-id> --action csrf_probe --url https://target.example/notes --method POST --cookie 'sid=victim' --origin https://attacker.example --field note
+
+# False-positive intelligence additions
+drift fp impact        # GET /api/fp/lessons-impact (offline lesson impact/overreach check)
+drift fp conflicts     # GET /api/fp/conflicts (conflicting confirmed/dismissed lessons)
+
+# Benchmarks (0.9.2)
+npm run build:server
+node scripts/benchmark-0_9_2.mjs --rounds 2 --orchestration --out docs/benchmarks/0_9_2/deterministic-benchmark.json
+TOKENROUTER_API_KEY=... node scripts/benchmark-0_9_2-live.mjs --live-model --target multi-app --env dvwa --max-calls 8 --out docs/benchmarks/0_9_2/live-model-dvwa.json
+TOKENROUTER_API_KEY=... node scripts/benchmark-0_9_2-live.mjs --live-model --target juice-shop --max-calls 6 --out docs/benchmarks/0_9_2/live-model-juice-shop.json
+# Live scripts without credentials or --live-model emit honest NOT EXECUTED artifacts with null metrics and zero calls.
+```
+
+- `drift fp impact` and `drift fp conflicts` mirror the new REST endpoints and support `--json`; existing `drift fp mine|discovered|confirm|dismiss` behavior is preserved.
+- `scripts/benchmark-0_9_2-live.mjs` options: `--live-model`, `--models a,b` (explicit multi-model comparison) or `--model`/`DRIFT_EVAL_MODELS`, `--target juice-shop|multi-app`, `--env <id>`, `--base-url`, `--max-calls`, `--max-wall-ms`, `--call-timeout-ms`, `--retries`, `--max-tokens`, `--max-cost-usd`, `--out`. Keys are read only from `TOKENROUTER_API_KEY`/`DRIFT_LLM_KEY` and redacted. Live results used the protocol-guided JSON action driver; see `docs/BENCHMARK_0_9_2.md`.
+- Product version `drift --version`/health/dashboard reports `0.9.2`; schema v11.

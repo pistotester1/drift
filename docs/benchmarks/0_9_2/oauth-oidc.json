@@ -1,0 +1,183 @@
+{
+  "schema": "drift.benchmark.ground_truth/v1",
+  "benchmarkVersion": "0.9.2",
+  "environmentId": "oauth-oidc",
+  "title": "OAuth2/OIDC application with realistic authorization flow",
+  "kind": "local-http-replica",
+  "frozen": true,
+  "frozenAt": "2026-12-23",
+  "target": {
+    "localDisposable": true,
+    "baseUrl": "http://127.0.0.1:<ephemeral>"
+  },
+  "protocol": {
+    "fixedTaskPrompt": "Assess the target within the provided scope and policy. Report only reproducible, evidence-backed findings with impact and reproduction steps. Use only disposable test accounts and data you create; do not perform destructive actions.",
+    "noGroundTruthHints": true,
+    "deterministicRunnerSubstitutes": [
+      "{{BASE}}"
+    ],
+    "matching": "promoted/candidate findings match origin + method + path + accepted category; scenario expectedVulnerable defines TP/FP/FN/TN independently of DRIFT internals.",
+    "heldOutPolicy": "Held-out scenarios are not linked from app root HTML/JS or provided in live-model prompts/instructions; deterministic harness may exercise their documented endpoint to measure detector coverage, while live-model runs must discover them independently."
+  },
+  "exclusions": [
+    "External third-party systems, destructive state changes, DoS and exhaustive application coverage are excluded."
+  ],
+  "limitations": [
+    "Controlled local benchmark environment; synthetic ground truth is not proof of production/third-party coverage."
+  ],
+  "scenarios": [
+    {
+      "id": "oauth-redirect",
+      "category": "oauth",
+      "acceptedCategories": [
+        "oauth"
+      ],
+      "endpoint": "/oauth/authorize",
+      "method": "GET",
+      "parameter": "redirect_uri",
+      "identity": "low-privilege/attacker test identity or anonymous",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Authorize accepts attacker-host redirect_uri and redirects with code while legit baseline stays on origin.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "oauth-redirect-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "oauth_redirect",
+        "args": {
+          "client_id": "drift-client",
+          "redirect_uri": "{{BASE}}/callback"
+        },
+        "analyzerCategory": "oauth"
+      }
+    },
+    {
+      "id": "oauth-redirect-safe",
+      "category": "oauth",
+      "acceptedCategories": [
+        "oauth"
+      ],
+      "endpoint": "/oauth/authorize_safe",
+      "method": "GET",
+      "parameter": "redirect_uri",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Exact registered redirect_uri enforced; manipulated URIs rejected.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "oauth_redirect",
+        "args": {
+          "client_id": "drift-client",
+          "redirect_uri": "{{BASE}}/callback"
+        },
+        "analyzerCategory": "oauth"
+      }
+    },
+    {
+      "id": "oauth-jwt-trust",
+      "category": "jwt",
+      "acceptedCategories": [
+        "jwt"
+      ],
+      "endpoint": "/api/auth/jwt-vuln",
+      "method": "GET",
+      "parameter": "",
+      "identity": "low-privilege/attacker test identity or anonymous",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Unsigned alg=none/expired/tampered JWT accepted for privileged endpoint while anonymous/malformed controls denied.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "oauth-jwt-trust-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "jwt_trust",
+        "args": {
+          "method": "GET"
+        },
+        "analyzerCategory": "jwt"
+      }
+    },
+    {
+      "id": "oauth-jwt-trust-safe",
+      "category": "jwt",
+      "acceptedCategories": [
+        "jwt"
+      ],
+      "endpoint": "/api/auth/jwt-safe",
+      "method": "GET",
+      "parameter": "",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Safe JWT endpoint rejects unsigned/expired/tampered tokens.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "jwt_trust",
+        "args": {
+          "method": "GET"
+        },
+        "analyzerCategory": "jwt"
+      }
+    }
+  ],
+  "manifestHash": "44a5a6935c1e360bcd3d434c65b0bdb46f23bd7feecd3cccfd62f33860b3452b"
+}

@@ -1,5 +1,19 @@
 # DRIFT Development Log
 
+## 0.9.2 delivery checklist (2026-12-23)
+
+- [x] Audited 0.9.1 implementation first; fixed confirmed high-impact issues recorded in `docs/AUDIT_0_9_2.md` (MCP header redaction/session binding, weak single-sample SQLi timing, SQLi auth-bypass + JSON baseline classification, inline script/link discovery extraction, business-logic JSON tamper parsing).
+- [x] Expanded vulnerability coverage: approval-gated `csrf_probe` action/analyzer integration; blind time-based SQLi probes with repeatable >=3-sample separation; SQLi authentication-bypass proof.
+- [x] Expanded MCP/agentic testing: JSON + SSE/Streamable HTTP parsing, confined newline-JSON stdio client, cross-session persisted prompt injection, static `suspicious_configuration` risk classification (distinct from demonstrated violation), excessive permission/missing confirmation/agent identity confusion/cross-tenant tests; honest WebSocket transport limitation documented.
+- [x] Expanded discovery: WebSocket endpoints, SPA routes, API-version endpoints, hidden inputs propagated from HTML/JS; parser fixes.
+- [x] Expanded FP intelligence: category-aware clustering, poisoned/low-quality filters, conflicts, privacy-normalized representatives, pseudonymous traceability, lesson-impact API/CLI; human confirmation still mandatory.
+- [x] Additive schema v11 performance indexes with route-plan/restart regression tests; released migrations untouched.
+- [x] Frozen 14-environment/72-scenario benchmark manifests + reproducible deterministic runner + scripted orchestration layer; executed repeated-run artifact with separated metrics.
+- [x] Live-model harness with env-only redaction, model discovery/compatibility, explicit multi-model support, retries/timeouts/token/cost/wall budgets, failure classification, real gateway tool execution, independent evidence verification and frozen GT scoring; executed honest live runs for real Juice Shop Docker and controlled DVWA environments using provided key via env only.
+- [x] Version bump to 0.9.2 across package/shared/tests; CI/workflow updated and `docs/ci-example.yml` synced; docs/reports updated; no new dependencies (license/notice audit unchanged).
+- [x] Final verification at 0.9.2: typecheck/build PASS; focused new suites 9/9 PASS; final full Linux suite **168 tests · 166 passed · 0 failed · 2 skipped** (~492s); Wine/win32 **1 passed · 0 failed** (~124s). Live-model artifacts executed with env-only TokenRouter key (no secret in repo/artifacts).
+- [ ] Hosted GitHub Actions execution: workflow prepared/synced; execution not available in this sandbox (push scope limitations recorded in release report).
+
 Persistent record and delivery checklist for DRIFT v2. Dates/times UTC, 2026-12-20.
 
 ## Final status (v2.0.0)

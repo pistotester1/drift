@@ -1187,5 +1187,21 @@ export class Database {
     this.ensureColumn('fp_discovered_patterns', 'reviewed_by', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('fp_discovered_patterns', 'review_note', "TEXT NOT NULL DEFAULT ''");
     this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '10') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
+    // v11 schema migration (0.9.2): additive/idempotent query-performance indexes for large tasks/traffic/evidence corpora.
+    // Released v10 history is not modified; no table/column data is rewritten.
+    this.exec(`
+      CREATE INDEX IF NOT EXISTS idx_findings_task_lifecycle ON findings(task_id, lifecycle, updated_at);
+      CREATE INDEX IF NOT EXISTS idx_findings_project_lifecycle ON findings(project_id, lifecycle, updated_at);
+      CREATE INDEX IF NOT EXISTS idx_finding_evidence_task ON finding_evidence(task_id, finding_id);
+      CREATE INDEX IF NOT EXISTS idx_lifecycle_task_created ON finding_lifecycle_events(task_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_lifecycle_finding_stage ON finding_lifecycle_events(finding_id, stage, created_at);
+      CREATE INDEX IF NOT EXISTS idx_task_runs_task_role ON task_runs(task_id, role, started_at);
+      CREATE INDEX IF NOT EXISTS idx_task_runs_task_status ON task_runs(task_id, status);
+      CREATE INDEX IF NOT EXISTS idx_traffic_task_role_ts ON http_traffic(task_id, role, ts);
+      CREATE INDEX IF NOT EXISTS idx_promo_retest_task_status ON promotion_retests(task_id, status, finding_id);
+      CREATE INDEX IF NOT EXISTS idx_coverage_task_status ON test_coverage(task_id, status, updated_at);
+      CREATE INDEX IF NOT EXISTS idx_artifacts_task_role ON task_artifacts(task_id, role, created_at);
+    `);
+    this.exec(`INSERT INTO schema_meta(key, value) VALUES ('schema_version', '11') ON CONFLICT(key) DO UPDATE SET value = excluded.value;`);
   }
 }

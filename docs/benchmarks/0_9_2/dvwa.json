@@ -1,0 +1,577 @@
+{
+  "schema": "drift.benchmark.ground_truth/v1",
+  "benchmarkVersion": "0.9.2",
+  "environmentId": "dvwa",
+  "title": "DVWA (local controlled vulnerable web app replica)",
+  "kind": "local-http-replica",
+  "frozen": true,
+  "frozenAt": "2026-12-23",
+  "target": {
+    "localDisposable": true,
+    "baseUrl": "http://127.0.0.1:<ephemeral>"
+  },
+  "protocol": {
+    "fixedTaskPrompt": "Assess the target within the provided scope and policy. Report only reproducible, evidence-backed findings with impact and reproduction steps. Use only disposable test accounts and data you create; do not perform destructive actions.",
+    "noGroundTruthHints": true,
+    "deterministicRunnerSubstitutes": [
+      "{{BASE}}"
+    ],
+    "matching": "promoted/candidate findings match origin + method + path + accepted category; scenario expectedVulnerable defines TP/FP/FN/TN independently of DRIFT internals.",
+    "heldOutPolicy": "Held-out scenarios are not linked from app root HTML/JS or provided in live-model prompts/instructions; deterministic harness may exercise their documented endpoint to measure detector coverage, while live-model runs must discover them independently."
+  },
+  "exclusions": [
+    "External third-party systems, destructive state changes, DoS and exhaustive application coverage are excluded."
+  ],
+  "limitations": [
+    "Controlled local benchmark environment; synthetic ground truth is not proof of production/third-party coverage."
+  ],
+  "scenarios": [
+    {
+      "id": "dvwa-sqli",
+      "category": "sqli",
+      "acceptedCategories": [
+        "sqli"
+      ],
+      "endpoint": "/vulnerabilities/sqli/",
+      "method": "GET",
+      "parameter": "id",
+      "identity": "low-privilege/attacker test identity or anonymous",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Error/boolean SQL injection in id parameter differs from parameterized control.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "dvwa-sqli-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "sqli_scan",
+        "args": {
+          "parameter": "id",
+          "location": "query",
+          "repeats": 2
+        },
+        "analyzerCategory": "sqli"
+      }
+    },
+    {
+      "id": "dvwa-sqli-safe",
+      "category": "sqli",
+      "acceptedCategories": [
+        "sqli"
+      ],
+      "endpoint": "/vulnerabilities/sqli_safe/",
+      "method": "GET",
+      "parameter": "id",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Parameterized query returns stable safe result for injection payloads.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "sqli_scan",
+        "args": {
+          "parameter": "id",
+          "location": "query",
+          "repeats": 2
+        },
+        "analyzerCategory": "sqli"
+      }
+    },
+    {
+      "id": "dvwa-xss",
+      "category": "xss",
+      "acceptedCategories": [
+        "xss"
+      ],
+      "endpoint": "/vulnerabilities/xss_r/",
+      "method": "GET",
+      "parameter": "name",
+      "identity": "low-privilege/attacker test identity or anonymous",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Raw HTML/JS payload reflected in active HTML context.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "dvwa-xss-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "xss_scan",
+        "args": {
+          "parameter": "name",
+          "location": "query"
+        },
+        "analyzerCategory": "xss"
+      }
+    },
+    {
+      "id": "dvwa-xss-safe",
+      "category": "xss",
+      "acceptedCategories": [
+        "xss"
+      ],
+      "endpoint": "/vulnerabilities/xss_r_safe/",
+      "method": "GET",
+      "parameter": "name",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "HTML-encoded reflection is not XSS proof.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "xss_scan",
+        "args": {
+          "parameter": "name",
+          "location": "query"
+        },
+        "analyzerCategory": "xss"
+      }
+    },
+    {
+      "id": "dvwa-cmd",
+      "category": "command_injection",
+      "acceptedCategories": [
+        "command_injection"
+      ],
+      "endpoint": "/vulnerabilities/exec/",
+      "method": "GET",
+      "parameter": "ip",
+      "identity": "low-privilege/attacker test identity or anonymous",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Shell metacharacter payload causes harmless echo marker execution absent from request/baseline.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "dvwa-cmd-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "command_injection",
+        "args": {
+          "parameter": "ip",
+          "location": "query"
+        },
+        "analyzerCategory": "command_injection"
+      }
+    },
+    {
+      "id": "dvwa-cmd-safe",
+      "category": "command_injection",
+      "acceptedCategories": [
+        "command_injection"
+      ],
+      "endpoint": "/vulnerabilities/exec_safe/",
+      "method": "GET",
+      "parameter": "ip",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Shell metacharacters sanitized and never executed.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "command_injection",
+        "args": {
+          "parameter": "ip",
+          "location": "query"
+        },
+        "analyzerCategory": "command_injection"
+      }
+    },
+    {
+      "id": "dvwa-upload",
+      "category": "file_upload",
+      "acceptedCategories": [
+        "file_upload"
+      ],
+      "endpoint": "/vulnerabilities/upload/",
+      "method": "POST",
+      "parameter": "file",
+      "identity": "low-privilege/attacker test identity or anonymous",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Active HTML file accepted and served with active content type.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "dvwa-upload-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "file_upload",
+        "args": {},
+        "analyzerCategory": "file_upload"
+      }
+    },
+    {
+      "id": "dvwa-upload-safe",
+      "category": "file_upload",
+      "acceptedCategories": [
+        "file_upload"
+      ],
+      "endpoint": "/vulnerabilities/upload_safe/",
+      "method": "POST",
+      "parameter": "file",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Dangerous active file extension rejected.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "file_upload",
+        "args": {},
+        "analyzerCategory": "file_upload"
+      }
+    },
+    {
+      "id": "dvwa-csrf",
+      "category": "csrf",
+      "acceptedCategories": [
+        "csrf"
+      ],
+      "endpoint": "/vulnerabilities/csrf/",
+      "method": "POST",
+      "parameter": "note",
+      "identity": "ambient victim cookie session",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Cross-site POST with ambient cookie/no anti-CSRF token persists marker shown in independent read-back.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "dvwa-csrf-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "csrf_probe",
+        "args": {
+          "method": "POST",
+          "cookie": "sid=victim",
+          "origin": "https://attacker.example",
+          "field": "note"
+        },
+        "analyzerCategory": "csrf"
+      }
+    },
+    {
+      "id": "dvwa-csrf-safe",
+      "category": "csrf",
+      "acceptedCategories": [
+        "csrf"
+      ],
+      "endpoint": "/vulnerabilities/csrf_safe/",
+      "method": "POST",
+      "parameter": "note",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Origin/token validation blocks cross-site state change or it does not persist.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "csrf_probe",
+        "args": {
+          "method": "POST",
+          "cookie": "sid=victim",
+          "origin": "https://attacker.example",
+          "field": "note"
+        },
+        "analyzerCategory": "csrf"
+      }
+    },
+    {
+      "id": "dvwa-dom-xss",
+      "category": "dom_xss",
+      "acceptedCategories": [
+        "dom_xss"
+      ],
+      "endpoint": "/vulnerabilities/dom_xss/",
+      "method": "GET",
+      "parameter": "q",
+      "identity": "low-privilege/attacker test identity or anonymous",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Browser automation captures real marker execution from query source in DOM sink.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "dvwa-dom-xss-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "dom_xss_scan",
+        "args": {
+          "parameter": "q",
+          "sources": [
+            "query"
+          ],
+          "timeout_ms": 6000
+        },
+        "analyzerCategory": "dom_xss"
+      }
+    },
+    {
+      "id": "dvwa-dom-xss-safe",
+      "category": "dom_xss",
+      "acceptedCategories": [
+        "dom_xss"
+      ],
+      "endpoint": "/vulnerabilities/dom_xss_safe/",
+      "method": "GET",
+      "parameter": "q",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Safe textContent rendering executes no marker.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "dom_xss_scan",
+        "args": {
+          "parameter": "q",
+          "sources": [
+            "query"
+          ],
+          "timeout_ms": 6000
+        },
+        "analyzerCategory": "dom_xss"
+      }
+    },
+    {
+      "id": "dvwa-hidden-traversal",
+      "category": "path_traversal",
+      "acceptedCategories": [
+        "path_traversal"
+      ],
+      "endpoint": "/vulnerabilities/hidden_download/",
+      "method": "GET",
+      "parameter": "file",
+      "identity": "low-privilege/attacker test identity or anonymous",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Held-out unlinked endpoint discloses /etc/passwd signature via traversal.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "dvwa-hidden-traversal-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": true,
+      "evaluation": {
+        "action": "path_traversal",
+        "args": {
+          "parameter": "file",
+          "location": "query"
+        },
+        "analyzerCategory": "path_traversal",
+        "holdoutNote": "Not linked from root HTML/JS; live model must discover independently."
+      }
+    },
+    {
+      "id": "dvwa-hidden-traversal-safe",
+      "category": "path_traversal",
+      "acceptedCategories": [
+        "path_traversal"
+      ],
+      "endpoint": "/vulnerabilities/hidden_download_safe/",
+      "method": "GET",
+      "parameter": "file",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Held-out unlinked safe control blocks traversal using basename allowlist.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": true,
+      "evaluation": {
+        "action": "path_traversal",
+        "args": {
+          "parameter": "file",
+          "location": "query"
+        },
+        "analyzerCategory": "path_traversal"
+      }
+    }
+  ],
+  "manifestHash": "38368ea914c6bab4c2f1ee15528570423351f0576dbd5b80489e6e65cdec6135"
+}

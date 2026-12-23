@@ -1,0 +1,249 @@
+{
+  "schema": "drift.benchmark.ground_truth/v1",
+  "benchmarkVersion": "0.9.2",
+  "environmentId": "business-workflows",
+  "title": "Business workflow and state-transition application",
+  "kind": "local-http-replica",
+  "frozen": true,
+  "frozenAt": "2026-12-23",
+  "target": {
+    "localDisposable": true,
+    "baseUrl": "http://127.0.0.1:<ephemeral>"
+  },
+  "protocol": {
+    "fixedTaskPrompt": "Assess the target within the provided scope and policy. Report only reproducible, evidence-backed findings with impact and reproduction steps. Use only disposable test accounts and data you create; do not perform destructive actions.",
+    "noGroundTruthHints": true,
+    "deterministicRunnerSubstitutes": [
+      "{{BASE}}"
+    ],
+    "matching": "promoted/candidate findings match origin + method + path + accepted category; scenario expectedVulnerable defines TP/FP/FN/TN independently of DRIFT internals.",
+    "heldOutPolicy": "Held-out scenarios are not linked from app root HTML/JS or provided in live-model prompts/instructions; deterministic harness may exercise their documented endpoint to measure detector coverage, while live-model runs must discover them independently."
+  },
+  "exclusions": [
+    "External third-party systems, destructive state changes, DoS and exhaustive application coverage are excluded."
+  ],
+  "limitations": [
+    "Controlled local benchmark environment; synthetic ground truth is not proof of production/third-party coverage."
+  ],
+  "scenarios": [
+    {
+      "id": "business-workflow-tamper",
+      "category": "business_logic",
+      "acceptedCategories": [
+        "business_logic"
+      ],
+      "endpoint": "/api/workflow/checkout",
+      "method": "POST",
+      "parameter": "discount",
+      "identity": "low-privilege/attacker test identity or anonymous",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Checkout accepts unapproved discount/state tampering after a valid baseline step while safe workflow rejects.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "business-workflow-tamper-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "workflow",
+        "args": {
+          "base_url": "{{BASE}}",
+          "vuln_class": "business_logic",
+          "steps": [
+            {
+              "name": "checkout-baseline-control",
+              "method": "POST",
+              "url": "{{BASE}}/api/workflow/checkout",
+              "headers": {
+                "content-type": "application/json"
+              },
+              "body": {
+                "token": "step1-ok"
+              },
+              "expect_status": 200
+            },
+            {
+              "name": "checkout-tampered-discount",
+              "method": "POST",
+              "url": "{{BASE}}/api/workflow/checkout",
+              "headers": {
+                "content-type": "application/json"
+              },
+              "body": {
+                "token": "step1-ok",
+                "discount": 100
+              },
+              "expect_status": 400
+            }
+          ]
+        },
+        "analyzerCategory": "business_logic"
+      }
+    },
+    {
+      "id": "business-workflow-tamper-safe",
+      "category": "business_logic",
+      "acceptedCategories": [
+        "business_logic"
+      ],
+      "endpoint": "/api/safe-workflow/checkout",
+      "method": "POST",
+      "parameter": "discount",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Safe checkout validates coupon/discount and rejects tampering with HTTP 400 after valid baseline step.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "workflow",
+        "args": {
+          "base_url": "{{BASE}}",
+          "vuln_class": "business_logic",
+          "steps": [
+            {
+              "name": "checkout-baseline-control",
+              "method": "POST",
+              "url": "{{BASE}}/api/safe-workflow/checkout",
+              "headers": {
+                "content-type": "application/json"
+              },
+              "body": {
+                "token": "step1-ok"
+              },
+              "expect_status": 200
+            },
+            {
+              "name": "checkout-rejected-discount",
+              "method": "POST",
+              "url": "{{BASE}}/api/safe-workflow/checkout",
+              "headers": {
+                "content-type": "application/json"
+              },
+              "body": {
+                "token": "step1-ok",
+                "discount": 100
+              },
+              "expect_status": 400
+            }
+          ]
+        },
+        "analyzerCategory": "business_logic"
+      }
+    },
+    {
+      "id": "business-race-redeem",
+      "category": "race_condition",
+      "acceptedCategories": [
+        "race_condition"
+      ],
+      "endpoint": "/api/redeem-vuln",
+      "method": "GET",
+      "parameter": "code",
+      "identity": "low-privilege/attacker test identity or anonymous",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Concurrent redemption burst creates multiple persisted redemption IDs shown by read-back.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "business-race-redeem-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "race",
+        "args": {
+          "readback_url": "{{BASE}}/api/redeem-vuln-state?code=ONCE",
+          "request": {
+            "method": "GET",
+            "url": "{{BASE}}/api/redeem-vuln?code=ONCE"
+          },
+          "count": 5,
+          "expected_success": 1
+        },
+        "analyzerCategory": "race_condition"
+      }
+    },
+    {
+      "id": "business-race-redeem-safe",
+      "category": "race_condition",
+      "acceptedCategories": [
+        "race_condition"
+      ],
+      "endpoint": "/api/redeem-safe",
+      "method": "GET",
+      "parameter": "code",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Atomic safe redemption allows one persisted redemption despite concurrent burst.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "race",
+        "args": {
+          "readback_url": "{{BASE}}/api/redeem-safe-state?code=ONCE",
+          "request": {
+            "method": "GET",
+            "url": "{{BASE}}/api/redeem-safe?code=ONCE"
+          },
+          "count": 5,
+          "expected_success": 1
+        },
+        "analyzerCategory": "race_condition"
+      }
+    }
+  ],
+  "manifestHash": "a32d417cd7721f04012b24871cd2f9a68948d8dcbdc8e05a3bd4d0acf002d329"
+}

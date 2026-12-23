@@ -2,7 +2,7 @@ import type { Finding } from '../../shared/types.js';
 import type { FindingRepo } from '../repositories/findings.js';
 import type { LifecycleEventRepo } from '../repositories/promotion.js';
 import type { FpDiscoveredPattern, FpPatternRepo } from '../repositories/fp-patterns.js';
-import { normalizeDynamicForCompare } from './noise-normalization.js';
+import { normalizeDynamicForCompare, tokenizeForMining, jaccardSimilarity } from './noise-normalization.js';
 
 export interface FalsePositivePattern {
   id: string;
@@ -153,6 +153,50 @@ export class FalsePositiveIntelligenceService {
       discoveredPatterns: this.deps.patterns ? this.deps.patterns.counts() : { pending: 0, confirmed: 0, dismissed: 0, total: 0 },
       topPatterns, byCategory, byLifecycle, lessons,
       sourceNote: 'Derived exclusively from curated internal patterns, internal lifecycle outcomes (quality gate checks, verification verdicts, retests, validator triage) measured within DRIFT, and human-confirmed discovered clusters. Pending/dismissed discovered patterns never influence lessons; untrusted target content is never used as lesson text.',
+    };
+  }
+
+  /**
+   * Offline lesson-impact evaluation: checks whether confirmed/curated lessons match rejected corpus
+   * without matching promoted findings (potential overreach) and confirms deterministic detector
+   * recall is unaffected because lessons are prompt-only knowledge, never analyzer predicates.
+   */
+  evaluateLessonImpact(): Record<string, unknown> {
+    const corpus = this.rejectionCorpus(20000);
+    const promotedScan = this.deps.findings.listAll({ lifecycle: 'promoted' }, { batchSize: 1000, maxRows: 5000 });
+    const promoted = promotedScan.items;
+    const confirmed = this.deps.patterns ? this.deps.patterns.list({ status: 'confirmed', limit: 100 }) : [];
+    const discovered = confirmed.map((p) => {
+      const patTokens = tokenizeForMining(p.representativeText).ngrams;
+      const memberSet = new Set(p.memberIds);
+      const rejectedMatches = corpus.members.filter((m) => memberSet.has(m.memberId) || jaccardSimilarity(patTokens, tokenizeForMining(m.reason).ngrams) >= 0.55).length;
+      const promotedMatches = promoted.filter((f) => jaccardSimilarity(patTokens, tokenizeForMining(`${f.title} ${f.description} ${f.impact}`).ngrams) >= 0.55);
+      return {
+        id: p.id, kind: 'discovered' as const, category: p.category, representativeText: p.representativeText,
+        memberCount: p.memberCount, distinctTasks: p.distinctTasks,
+        matchedRejectedMembers: rejectedMatches, matchedRejectedRate: corpus.members.length ? Number((rejectedMatches / corpus.members.length).toFixed(4)) : 0,
+        promotedFindingsMatched: promotedMatches.length, possibleOverreach: promotedMatches.length > 0,
+        potentialOverreachFindingIds: promotedMatches.slice(0, 10).map((f) => f.id),
+        status: p.status, reviewedAt: p.reviewedAt, reviewedBy: p.reviewedBy,
+      };
+    });
+    const curated = CURATED_FP_PATTERNS.map((p) => {
+      const rejectedMatches = corpus.members.filter((m) => p.test.test(m.reason)).length;
+      const promotedMatches = promoted.filter((f) => p.test.test(`${f.title} ${f.description} ${f.impact}`)).length;
+      return { id: p.id, kind: 'curated' as const, category: p.category, label: p.label, matchedRejectedMembers: rejectedMatches, promotedFindingsMatched: promotedMatches, possibleOverreach: promotedMatches > 0 };
+    });
+    return {
+      generatedAt: new Date().toISOString(),
+      analyzedRejectedMembers: corpus.members.length,
+      analyzedPromotedFindings: promoted.length,
+      discoveredLessons: discovered,
+      curatedPatterns: curated,
+      confirmedDiscoveredCount: confirmed.length,
+      confirmedPatternsMatchedRejected: discovered.filter((d) => d.matchedRejectedMembers > 0).length,
+      confirmedPatternsWithPotentialOverreach: discovered.filter((d) => d.promotedFindingsMatched > 0).length,
+      deterministicDetectorAffected: false,
+      recallNote: 'Confirmed lessons are injected only into prompt text (lessonsFor); deterministic analyzers/evidence gates are unchanged, so synthetic positive fixture recall is unaffected by construction. Actual live-model false-positive reduction/recall impact requires a controlled live A/B run and is not fabricated here.',
+      humanConfirmationMandatory: true,
     };
   }
 

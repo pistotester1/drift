@@ -24,6 +24,10 @@ export interface ParsedHtml {
   buttons: Array<{ text: string; type: string; selector?: string }>;
   comments: string[];
   sourceMaps: string[];
+  webSocketEndpoints: string[];
+  spaRoutes: string[];
+  apiVersionEndpoints: string[];
+  hiddenInputs: Array<{ name: string; value?: string; formAction: string }>;
   endpoints: Array<{ endpoint: string; source: string; context: string }>;
   parameters: Array<{ name: string; source: string; kind: string; endpoint?: string }>;
   dataAttributes: string[];
@@ -46,6 +50,9 @@ export interface JsAnalysis {
   endpoints: JsEndpoint[];
   secrets: Array<Record<string, string>>;
   sourceMaps: string[];
+  webSocketEndpoints: string[];
+  spaRoutes: string[];
+  apiVersionEndpoints: string[];
   dynamicChunks: string[];
   graphqlOperations: Array<{ name: string; type: 'query' | 'mutation' | 'subscription' }>;
   localVariables: Record<string, string>;
@@ -102,7 +109,7 @@ function selectorFor(el: HTMLElement): string {
 export function parseHtmlDocument(html: string, pageUrl: string): ParsedHtml {
   let root: HTMLElement;
   try {
-    root = parse(html, { comment: true, blockTextElements: { script: false, style: false, pre: false } });
+    root = parse(html, { comment: true });
   } catch {
     root = parse('<html></html>');
   }
@@ -186,6 +193,10 @@ export function parseHtmlDocument(html: string, pageUrl: string): ParsedHtml {
     try {
       const u = new URL(l.href);
       for (const k of u.searchParams.keys()) addParam(k, l.href, 'query', u.pathname);
+      if (u.origin === new URL(pageUrl).origin && !ASSET_EXT_RE.test(u.pathname) && !STATIC_PATH_RE.test(u.pathname)) {
+        const ep = cleanEndpoint(`${u.pathname}${u.search}`, pageUrl);
+        if (ep) addEndpoint(ep, pageUrl, 'link');
+      }
     } catch { /* ignore */ }
   }
   for (const f of forms) {
@@ -204,6 +215,30 @@ export function parseHtmlDocument(html: string, pageUrl: string): ParsedHtml {
     }
   }
   const dataAttributes = [...new Set([...root.querySelectorAll('*')].flatMap((el) => Object.keys(el.attributes ?? {}).filter((a) => a.startsWith('data-'))))].slice(0, 80);
+  const webSocketEndpoints = new Set<string>();
+  const spaRoutes = new Set<string>();
+  const addWs = (raw: string) => {
+    const clean = String(raw ?? '').trim().replace(/[),.;]+$/, '');
+    if (!clean) return;
+    try {
+      if (/^wss?:\/\//i.test(clean)) { const u = new URL(clean); if (['http:', 'https:'].includes(u.protocol.replace('ws', 'http'))) webSocketEndpoints.add(u.toString()); }
+      else if (clean.startsWith('/')) webSocketEndpoints.add(new URL(clean, pageUrl).toString());
+    } catch { /* ignore */ }
+  };
+  const addSpaRoute = (raw: string) => { const r = String(raw ?? '').trim(); if (r.startsWith('#/') || r.startsWith('/')) spaRoutes.add(r.slice(0, 220)); };
+  for (const l of links) {
+    try { if (l.href && new URL(l.href).origin === new URL(pageUrl).origin && /#\//.test(l.href)) addSpaRoute(new URL(l.href).hash); } catch { /* ignore */ }
+  }
+  for (const js of inlineScripts) {
+    for (const m of js.matchAll(/new\s+WebSocket\s*\(\s*["'`]([^"'`]+)["'`]/g)) addWs(m[1] ?? '');
+    for (const m of js.matchAll(/["'`]((?:wss?:\/\/|\/)(?:[A-Za-z0-9_\-./{}:?=&%]*ws[A-Za-z0-9_\-./{}:?=&%]*|socket(?:\.io)?[A-Za-z0-9_\-./{}:?=&%]*))["'`]/gi)) addWs(m[1] ?? '');
+    for (const m of js.matchAll(/["'`](#\/[A-Za-z0-9_\-./{}:?=&%]*)["'`]/g)) addSpaRoute(m[1] ?? '');
+    for (const m of js.matchAll(/history\.(?:pushState|replaceState)\([^,]+,[^,]+,\s*["'`]([^"'`]+)["'`]/g)) addSpaRoute(m[1] ?? '');
+  }
+  for (const href of root.querySelectorAll('a[href^="#/"]').map((a) => a.getAttribute('href') || '')) addSpaRoute(href);
+  for (const ep of endpoints) if (/\/v\d+(?:\/|$|\?)/i.test(ep.endpoint)) { /* apiVersionEndpoints derived below */ }
+  const apiVersionEndpoints = endpoints.map((e) => e.endpoint).filter((e) => /(?:^|\/)v\d+(?:\/|\?|$)|\/api\/v\d+/i.test(e));
+  const hiddenInputs = forms.flatMap((f) => f.inputs.filter((i) => i.hidden).map((i) => ({ name: i.name, value: i.value, formAction: f.action })));
   const text = (root.structuredText || root.text || '').replace(/\s+/g, ' ').trim().slice(0, 20000);
   return {
     title: (root.querySelector('title')?.text || '').replace(/\s+/g, ' ').trim().slice(0, 200),
@@ -218,6 +253,10 @@ export function parseHtmlDocument(html: string, pageUrl: string): ParsedHtml {
     buttons,
     comments,
     sourceMaps: [...sourceMaps],
+    webSocketEndpoints: [...webSocketEndpoints],
+    spaRoutes: [...spaRoutes],
+    apiVersionEndpoints,
+    hiddenInputs,
     endpoints: endpoints.slice(0, 200),
     parameters: parameters.slice(0, 250),
     dataAttributes,
@@ -397,12 +436,31 @@ export function analyzeJsSource(code: string, scriptUrl: string): JsAnalysis {
   }
   const commentMatches = [...code.slice(0, 200_000).matchAll(/\/\*[\s\S]{1,400}?\*\/|\/\/[^\n]{1,300}/g)].slice(0, 40).map((m) => m[0].replace(/\s+/g, ' ').slice(0, 300));
   comments.push(...commentMatches);
+  const webSocketEndpoints = new Set<string>();
+  for (const m of code.matchAll(/new\s+WebSocket\s*\(\s*["'`]([^"'`]+)["'`]/g)) {
+    const raw = String(m[1] ?? '').trim();
+    if (/^wss?:\/\//i.test(raw)) { try { const u = new URL(raw); webSocketEndpoints.add(u.toString()); } catch { /* ignore */ } }
+    else if (raw.startsWith('/')) { const abs = resolveUrlSafe(raw, scriptUrl); if (abs) webSocketEndpoints.add(abs.replace(/^http/, 'ws')); }
+  }
+  for (const m of code.matchAll(/["'`]((?:wss?:\/\/)[A-Za-z0-9_\-./{}:?=&%]+|\/socket(?:\.io)?[A-Za-z0-9_\-./{}:?=&%]*|\/ws[A-Za-z0-9_\-./{}:?=&%]*)["'`]/gi)) {
+    const raw = String(m[1] ?? '').trim();
+    if (/^wss?:\/\//i.test(raw)) { try { webSocketEndpoints.add(new URL(raw).toString()); } catch { /* ignore */ } }
+    else { const abs = resolveUrlSafe(raw, scriptUrl); if (abs) webSocketEndpoints.add(abs.replace(/^http/, 'ws')); }
+  }
+  const spaRoutes = new Set<string>();
+  for (const m of code.matchAll(/["'`](#\/[A-Za-z0-9_\-./{}:?=&%]*)["'`]/g)) spaRoutes.add(String(m[1] ?? '').slice(0, 220));
+  for (const m of code.matchAll(/history\.(?:pushState|replaceState)\([^,]+,[^,]+,\s*["'`]([^"'`]+)["'`]/g)) { const r = String(m[1] ?? '').trim(); if (r.startsWith('/') || r.startsWith('#/')) spaRoutes.add(r.slice(0, 220)); }
+  const endpointList = [...endpoints.values()];
+  const apiVersionEndpoints = [...new Set(endpointList.map((e) => e.endpoint).filter((e) => /(?:^|\/)v\d+(?:\/|\?|$)|\/api\/v\d+/i.test(e)))];
   return {
     parsed,
     parseError,
-    endpoints: [...endpoints.values()],
+    endpoints: endpointList,
     secrets,
     sourceMaps: [...sourceMaps],
+    webSocketEndpoints: [...webSocketEndpoints],
+    spaRoutes: [...spaRoutes],
+    apiVersionEndpoints,
     dynamicChunks: [...dynamicChunks].slice(0, 80),
     graphqlOperations: [...new Map(graphqlOperations.map((g) => [`${g.type}:${g.name}`, g])).values()],
     localVariables,

@@ -113,6 +113,7 @@ const ADD: Record<string, CapabilityId[]> = {
   mcp_manifest_tampering: ['trust_boundary_manipulation', 'schema_api_surface', 'command_or_code_execution'],
   mcp_confused_deputy: ['auth_boundary_weakness', 'object_boundary_access', 'sensitive_data_access', 'state_change_trigger'],
   mcp_prompt_injection: ['trust_boundary_manipulation', 'state_change_trigger', 'sensitive_data_access'],
+  mcp_cross_session_injection: ['trust_boundary_manipulation', 'state_change_trigger', 'sensitive_data_access'],
   mcp_trust_boundary: ['trust_boundary_manipulation', 'auth_boundary_weakness', 'sensitive_data_access'],
   csrf: ['cross_site_request', 'victim_browser_context', 'state_change_trigger'],
   idor: ['object_boundary_access', 'sensitive_data_access'],

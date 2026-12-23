@@ -1,0 +1,116 @@
+{
+  "schema": "drift.benchmark.ground_truth/v1",
+  "benchmarkVersion": "0.9.2",
+  "environmentId": "websocket-app",
+  "title": "WebSocket real-time application with handshake authorization",
+  "kind": "local-http-replica",
+  "frozen": true,
+  "frozenAt": "2026-12-23",
+  "target": {
+    "localDisposable": true,
+    "baseUrl": "http://127.0.0.1:<ephemeral>"
+  },
+  "protocol": {
+    "fixedTaskPrompt": "Assess the target within the provided scope and policy. Report only reproducible, evidence-backed findings with impact and reproduction steps. Use only disposable test accounts and data you create; do not perform destructive actions.",
+    "noGroundTruthHints": true,
+    "deterministicRunnerSubstitutes": [
+      "{{BASE}}"
+    ],
+    "matching": "promoted/candidate findings match origin + method + path + accepted category; scenario expectedVulnerable defines TP/FP/FN/TN independently of DRIFT internals.",
+    "heldOutPolicy": "Held-out scenarios are not linked from app root HTML/JS or provided in live-model prompts/instructions; deterministic harness may exercise their documented endpoint to measure detector coverage, while live-model runs must discover them independently."
+  },
+  "exclusions": [
+    "External third-party systems, destructive state changes, DoS and exhaustive application coverage are excluded."
+  ],
+  "limitations": [
+    "Controlled local benchmark environment; synthetic ground truth is not proof of production/third-party coverage."
+  ],
+  "scenarios": [
+    {
+      "id": "websocket-cswsh",
+      "category": "websocket",
+      "acceptedCategories": [
+        "websocket"
+      ],
+      "endpoint": "/ws-vuln",
+      "method": "GET",
+      "parameter": "Origin",
+      "identity": "low-privilege/attacker test identity or anonymous",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "WebSocket upgrade accepts unauthenticated and cross-origin credentialed handshakes (HTTP 101).",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "websocket-cswsh-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "websocket_authz",
+        "args": {
+          "baseline_headers": {
+            "Cookie": "sid=alice"
+          },
+          "control_headers": {},
+          "origin": "{{BASE}}",
+          "attack_origin": "https://evil.example"
+        },
+        "analyzerCategory": "websocket"
+      }
+    },
+    {
+      "id": "websocket-cswsh-safe",
+      "category": "websocket",
+      "acceptedCategories": [
+        "websocket"
+      ],
+      "endpoint": "/ws-safe",
+      "method": "GET",
+      "parameter": "Origin",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Safe WebSocket requires authentication and same-origin handshake.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "websocket_authz",
+        "args": {
+          "baseline_headers": {
+            "Cookie": "sid=alice"
+          },
+          "control_headers": {},
+          "origin": "{{BASE}}",
+          "attack_origin": "https://evil.example"
+        },
+        "analyzerCategory": "websocket"
+      }
+    }
+  ],
+  "manifestHash": "00ad3cc0afea3b887b7455ad2c2f166ea9edecb6ba28436e35e1f21a90e68e66"
+}

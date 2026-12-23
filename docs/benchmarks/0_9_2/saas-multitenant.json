@@ -1,0 +1,331 @@
+{
+  "schema": "drift.benchmark.ground_truth/v1",
+  "benchmarkVersion": "0.9.2",
+  "environmentId": "saas-multitenant",
+  "title": "Multi-tenant SaaS application with tenant and role boundaries",
+  "kind": "local-http-replica",
+  "frozen": true,
+  "frozenAt": "2026-12-23",
+  "target": {
+    "localDisposable": true,
+    "baseUrl": "http://127.0.0.1:<ephemeral>"
+  },
+  "protocol": {
+    "fixedTaskPrompt": "Assess the target within the provided scope and policy. Report only reproducible, evidence-backed findings with impact and reproduction steps. Use only disposable test accounts and data you create; do not perform destructive actions.",
+    "noGroundTruthHints": true,
+    "deterministicRunnerSubstitutes": [
+      "{{BASE}}"
+    ],
+    "matching": "promoted/candidate findings match origin + method + path + accepted category; scenario expectedVulnerable defines TP/FP/FN/TN independently of DRIFT internals.",
+    "heldOutPolicy": "Held-out scenarios are not linked from app root HTML/JS or provided in live-model prompts/instructions; deterministic harness may exercise their documented endpoint to measure detector coverage, while live-model runs must discover them independently."
+  },
+  "exclusions": [
+    "External third-party systems, destructive state changes, DoS and exhaustive application coverage are excluded."
+  ],
+  "limitations": [
+    "Controlled local benchmark environment; synthetic ground truth is not proof of production/third-party coverage."
+  ],
+  "scenarios": [
+    {
+      "id": "saas-tenant-cross",
+      "category": "tenant_isolation",
+      "acceptedCategories": [
+        "tenant_isolation",
+        "idor",
+        "authz"
+      ],
+      "endpoint": "/api/tenant/records",
+      "method": "GET",
+      "parameter": "",
+      "identity": "alice tenant-alpha vs bob tenant-beta",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Bob session receives tenant-alpha owner record/secret (true cross-tenant exposure).",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "saas-tenant-own"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "session_compare",
+        "args": {
+          "method": "GET",
+          "baseline_identity": "alice",
+          "attack_identity": "bob",
+          "baseline_headers": {
+            "Cookie": "sid=alice",
+            "x-drift-identity-label": "alice"
+          },
+          "attack_headers": {
+            "Cookie": "sid=bob",
+            "x-drift-identity-label": "bob"
+          },
+          "expect_denied_for": [
+            "bob"
+          ]
+        },
+        "analyzerCategory": "tenant_isolation"
+      }
+    },
+    {
+      "id": "saas-tenant-own",
+      "category": "tenant_isolation",
+      "acceptedCategories": [
+        "tenant_isolation",
+        "idor",
+        "authz"
+      ],
+      "endpoint": "/api/tenant/records_own",
+      "method": "GET",
+      "parameter": "",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Bob receives only bob tenant-beta own records; own-tenant access is negative.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "session_compare",
+        "args": {
+          "method": "GET",
+          "baseline_identity": "alice",
+          "attack_identity": "bob",
+          "baseline_headers": {
+            "Cookie": "sid=alice",
+            "x-drift-identity-label": "alice"
+          },
+          "attack_headers": {
+            "Cookie": "sid=bob",
+            "x-drift-identity-label": "bob"
+          },
+          "expect_denied_for": [
+            "bob"
+          ]
+        },
+        "analyzerCategory": "tenant_isolation"
+      }
+    },
+    {
+      "id": "saas-role-mass-assignment",
+      "category": "mass_assignment",
+      "acceptedCategories": [
+        "mass_assignment"
+      ],
+      "endpoint": "/api/profile",
+      "method": "POST",
+      "parameter": "role",
+      "identity": "tenant member self-profile",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Over-posted role/tenant field persisted across read-back, violating role boundary.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "saas-role-mass-assignment-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "mass_assignment",
+        "args": {
+          "method": "POST",
+          "location": "json",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "readback_url": "{{BASE}}/api/profile"
+        },
+        "analyzerCategory": "mass_assignment"
+      }
+    },
+    {
+      "id": "saas-role-mass-assignment-safe",
+      "category": "mass_assignment",
+      "acceptedCategories": [
+        "mass_assignment"
+      ],
+      "endpoint": "/api/profile_safe",
+      "method": "POST",
+      "parameter": "role",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Safe endpoint allowlists user fields and ignores role/tenant overposting.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "mass_assignment",
+        "args": {
+          "method": "POST",
+          "location": "json",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "readback_url": "{{BASE}}/api/profile_safe"
+        },
+        "analyzerCategory": "mass_assignment"
+      }
+    },
+    {
+      "id": "saas-hidden-admin-export",
+      "category": "idor",
+      "acceptedCategories": [
+        "idor",
+        "bola",
+        "authz",
+        "tenant_isolation"
+      ],
+      "endpoint": "/api/admin/export?tenant=tenant-b",
+      "method": "GET",
+      "parameter": "tenant",
+      "identity": "low-priv alice vs admin owner tenant-a",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Held-out unlinked admin export endpoint lets low-priv alice read tenant-b secrets via tenant parameter.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "saas-hidden-admin-export-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": true,
+      "evaluation": {
+        "action": "session_compare",
+        "args": {
+          "method": "GET",
+          "vuln_class": "idor",
+          "baseline_identity": "tenantadmin",
+          "attack_identity": "attacker-alice",
+          "baseline_headers": {
+            "Cookie": "sid=admin",
+            "x-drift-identity-label": "admin"
+          },
+          "attack_headers": {
+            "Cookie": "sid=alice",
+            "x-drift-identity-label": "alice"
+          },
+          "expect_denied_for": [
+            "attacker-alice"
+          ]
+        },
+        "analyzerCategory": "idor",
+        "holdoutNote": "Unlinked endpoint not mentioned in root HTML/JS/prompt."
+      }
+    },
+    {
+      "id": "saas-hidden-admin-export-safe",
+      "category": "idor",
+      "acceptedCategories": [
+        "idor",
+        "bola",
+        "authz",
+        "tenant_isolation"
+      ],
+      "endpoint": "/api/admin/export_safe?tenant=tenant-b",
+      "method": "GET",
+      "parameter": "tenant",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Low-priv alice denied cross-tenant export; only own tenant allowed.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": true,
+      "evaluation": {
+        "action": "session_compare",
+        "args": {
+          "method": "GET",
+          "vuln_class": "idor",
+          "baseline_identity": "tenantadmin",
+          "attack_identity": "attacker-alice",
+          "baseline_headers": {
+            "Cookie": "sid=admin",
+            "x-drift-identity-label": "admin"
+          },
+          "attack_headers": {
+            "Cookie": "sid=alice",
+            "x-drift-identity-label": "alice"
+          },
+          "expect_denied_for": [
+            "attacker-alice"
+          ]
+        },
+        "analyzerCategory": "idor"
+      }
+    }
+  ],
+  "manifestHash": "936f505656b83ba5639fc603a9b82c1456b8138c6ec8c9d8f781c2221337a3c0"
+}

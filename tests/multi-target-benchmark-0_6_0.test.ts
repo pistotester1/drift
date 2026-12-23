@@ -4,7 +4,7 @@ import { runBenchmarkV6, renderBenchmarkV6Markdown } from './helpers/multi-targe
 
 test('0.6.0 end-to-end multi-target agent benchmark: concurrent vulnerable/safe-control/blind-OAST targets, promoted-only precision/recall, blocked false drafts, ledger-verified OAST proof, isolation and honest external status', { timeout: 180000 }, async () => {
   const result = await runBenchmarkV6({ rounds: 1 }) as any;
-  assert.equal(result.version, '0.9.1');
+  assert.equal(result.version, '0.9.2');
   const h = result.headline;
   assert.equal(h.targetsPerRound, 3);
   assert.equal(h.totalTaskRuns, 3);
@@ -89,7 +89,7 @@ test('0.6.0 end-to-end multi-target agent benchmark: concurrent vulnerable/safe-
   assert.ok(result.confidenceIntervals.promotedRecall.ci95.length === 2);
   assert.ok(result.limitations.length >= 6);
   const md = renderBenchmarkV6Markdown(result);
-  assert.match(md, /DRIFT 0\.9\.1 end-to-end multi-target agent benchmark/);
+  assert.match(md, /DRIFT 0\.9\.2 end-to-end multi-target agent benchmark/);
   assert.match(md, /Not model intelligence/i);
   assert.match(md, /alpha —/);
   assert.match(md, /beta —/);

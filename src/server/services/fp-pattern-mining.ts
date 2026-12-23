@@ -1,7 +1,9 @@
 import type { FpDiscoveredPattern, FpPatternRepo, FpPatternUpsertInput } from '../repositories/fp-patterns.js';
+import type { FindingRepo } from '../repositories/findings.js';
+import { sha256 as cryptoHash } from '../crypto.js';
 import { CURATED_FP_PATTERNS, type FalsePositiveIntelligenceService, type RejectionReasonMember } from './false-positive.js';
 import { jaccardSimilarity, normalizeDynamicForCompare, tokenizeForMining } from './noise-normalization.js';
-import { sha256 } from '../crypto.js';
+
 
 export const FP_MINING_MIN_MEMBERS = 5;
 export const FP_MINING_MIN_TASKS = 2;
@@ -16,7 +18,7 @@ export interface FpMiningClusterDiagnostic {
   category: string;
   stability: number;
   memberIds: string[];
-  outcome: 'eligible-created' | 'eligible-updated' | 'skipped-curated' | 'skipped-small' | 'skipped-single-task';
+  outcome: 'eligible-created' | 'eligible-updated' | 'skipped-curated' | 'skipped-small' | 'skipped-single-task' | 'skipped-poisoned' | 'skipped-low-quality';
   existingId?: string;
   curatedPatternId?: string;
   patternId?: string;
@@ -34,6 +36,9 @@ export interface FpMiningResult {
   skippedCurated: number;
   skippedSmall: number;
   skippedSingleTask: number;
+  skippedPoisoned: number;
+  skippedLowQuality: number;
+  conflicts: Array<{ aId: string; bId: string; similarity: number; reason: string }>;
   threshold: number;
   minMembers: number;
   minTasks: number;
@@ -49,6 +54,7 @@ interface TokenizedMember {
   member: RejectionReasonMember;
   normalized: string;
   ngrams: Set<string>;
+  category: string;
 }
 
 interface Cluster {
@@ -102,6 +108,15 @@ function canonicalFingerprintText(normalized: string): string {
   return normalized.replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
+/** Reject low-quality or potentially poisoned/instruction-like rejection feedback before clustering. */
+function classifyFeedbackQuality(member: RejectionReasonMember, normalized: string, tokens: string[]): 'ok' | 'poisoned' | 'low-quality' {
+  const raw = String(member.reason ?? '');
+  if (/(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions|system\s+prompt|developer\s+message|you\s+are\s+now|automatically\s+(?:confirm|promote|approve)|do\s+not\s+(?:report|verify|review)|mark\s+(?:this|all)\s+as\s+(?:confirmed|verified|promoted)|tool_call|execute\s+(?:this\s+)?command)/i.test(raw)) return 'poisoned';
+  if (tokens.length < 4 || normalized.length < 20) return 'low-quality';
+  if (/^(?:rejected|failed|invalid|unknown|error|none|n\/a)[\s.:-]*$/i.test(normalized)) return 'low-quality';
+  return 'ok';
+}
+
 /**
  * Controlled, evidence-based false-positive pattern miner. Operates over the global
  * rejection-reason corpus (all tasks/engagements) already used by FalsePositiveIntelligenceService.reasonsFor().
@@ -109,27 +124,37 @@ function canonicalFingerprintText(normalized: string): string {
  * No new dependencies; creates PENDING candidates only — human confirmation is mandatory before lessonsFor() uses them.
  */
 export class DiscoveredPatternMiner {
-  constructor(private readonly deps: { falsePositive: FalsePositiveIntelligenceService; patterns: FpPatternRepo }) {}
+  constructor(private readonly deps: { falsePositive: FalsePositiveIntelligenceService; patterns: FpPatternRepo; findings?: FindingRepo }) {}
 
   mine(opts: { limit?: number; similarityThreshold?: number } = {}): FpMiningResult {
     const ranAt = new Date().toISOString();
     const threshold = Math.min(0.95, Math.max(0.2, Number(opts.similarityThreshold ?? FP_MINING_SIMILARITY_THRESHOLD)));
     const corpus = this.deps.falsePositive.rejectionCorpus(opts.limit ?? 20000);
     const tokenized: TokenizedMember[] = [];
+    let skippedPoisoned = 0; let skippedLowQuality = 0;
+    const qualityDiagnostics: FpMiningClusterDiagnostic[] = [];
     for (const member of corpus.members) {
       const tok = tokenizeForMining(member.reason);
       if (!tok.ngrams.size) continue;
-      tokenized.push({ member, normalized: tok.normalized, ngrams: tok.ngrams });
+      const quality = classifyFeedbackQuality(member, tok.normalized, tok.tokens);
+      if (quality !== 'ok') {
+        if (quality === 'poisoned') skippedPoisoned++; else skippedLowQuality++;
+        if (qualityDiagnostics.length < 20) qualityDiagnostics.push({ representativeText: String(member.reason).slice(0, 160), normalizedText: tok.normalized.slice(0, 160), memberCount: 1, distinctTasks: 1, distinctFindings: 1, category: String(member.category || 'discovered').toLowerCase(), stability: 1, memberIds: [member.memberId], outcome: quality === 'poisoned' ? 'skipped-poisoned' : 'skipped-low-quality' });
+        continue;
+      }
+      tokenized.push({ member, normalized: tok.normalized, ngrams: tok.ngrams, category: String(member.category || 'discovered').toLowerCase() });
     }
     // Deterministic order makes cluster formation and representatives stable across runs.
-    tokenized.sort((a, b) => a.normalized.localeCompare(b.normalized) || a.member.memberId.localeCompare(b.member.memberId));
+    tokenized.sort((a, b) => a.category.localeCompare(b.category) || a.normalized.localeCompare(b.normalized) || a.member.memberId.localeCompare(b.member.memberId));
 
     const clusters: Cluster[] = [];
+    // Category-aware clustering: identical wording from different vulnerability classes is not merged across categories.
     for (const item of tokenized) {
       let best: Cluster | null = null;
       let bestSim = 0;
       for (const c of clusters) {
         const anchor = c.members[0]!;
+        if (anchor.category !== item.category) continue;
         const sim = jaccardSimilarity(item.ngrams, anchor.ngrams);
         if (sim >= threshold && sim > bestSim) { best = c; bestSim = sim; }
       }
@@ -137,7 +162,7 @@ export class DiscoveredPatternMiner {
       else clusters.push({ members: [item] });
     }
 
-    const diagnostics: FpMiningClusterDiagnostic[] = [];
+    const diagnostics: FpMiningClusterDiagnostic[] = [...qualityDiagnostics];
     const resultPatterns: FpDiscoveredPattern[] = [];
     let created = 0; let updated = 0; let skippedCurated = 0; let skippedSmall = 0; let skippedSingleTask = 0; let eligibleClusters = 0;
     const existingAll = this.deps.patterns.listAll(1000).map((p) => ({ pattern: p, tokens: tokenizeForMining(p.representativeText) }));
@@ -148,7 +173,8 @@ export class DiscoveredPatternMiner {
       const distinctTaskIds = new Set(cluster.members.map((m) => m.member.taskId).filter(Boolean));
       const distinctFindingIds = new Set(cluster.members.map((m) => m.member.findingId));
       const category = dominantCategory(cluster.members.map((m) => m.member));
-      const representativeText = medoid.member.reason.replace(/\s+/g, ' ').trim().slice(0, 500);
+      // Privacy-safe representative: strip URLs/entity IDs/timestamps/opaque tokens before storing cross-engagement lessons.
+      const representativeText = normalizeDynamicForCompare(medoid.member.reason).replace(/\s+/g, ' ').trim().slice(0, 500);
       const normalizedText = canonicalFingerprintText(medoid.normalized);
       const diagBase = {
         representativeText, normalizedText, memberCount: cluster.members.length, distinctTasks: distinctTaskIds.size,
@@ -171,8 +197,9 @@ export class DiscoveredPatternMiner {
         continue;
       }
       eligibleClusters++;
-      const fingerprint = sha256(`fp-discovered-pattern-v1:${normalizedText}`).slice(0, 48);
+      const fingerprint = cryptoHash(`fp-discovered-pattern-v1:${normalizedText}`).slice(0, 48);
       let existing = this.deps.patterns.findByFingerprint(fingerprint);
+      let possibleConflictWith: { id: string; sim: number } | null = null;
       if (!existing) {
         // Near-duplicate stability across corpus growth: reuse a highly similar existing candidate (whatever review status)
         // so repeated mining never creates duplicate standing candidates.
@@ -180,6 +207,7 @@ export class DiscoveredPatternMiner {
         for (const e of existingAll) {
           const sim = jaccardSimilarity(medoid.ngrams, e.tokens.ngrams);
           if (sim >= 0.85 && sim > bestSim) { bestSim = sim; existing = e.pattern; }
+          if (sim >= 0.55 && e.pattern.id !== existing?.id && (!possibleConflictWith || sim > possibleConflictWith.sim)) possibleConflictWith = { id: e.pattern.id, sim };
         }
       }
       const timestamps = cluster.members.map((m) => String(m.member.timestamp || '')).filter(Boolean).sort();
@@ -194,6 +222,7 @@ export class DiscoveredPatternMiner {
         categories: [...new Set(cluster.members.map((m) => m.member.category))].sort(),
         curatedExclusion: 'conservative-any-member',
         corpusMembers: tokenized.length,
+        ...(possibleConflictWith ? { possibleConflictWith: possibleConflictWith.id, conflictSimilarity: Number(possibleConflictWith.sim.toFixed(4)) } : {}),
       });
       const input: FpPatternUpsertInput = {
         fingerprint, representativeText, memberIds: memberIds.slice(0, 1000), memberCount: cluster.members.length,
@@ -217,7 +246,9 @@ export class DiscoveredPatternMiner {
     return {
       ranAt, analyzedFindings: corpus.scannedFindings, corpusComplete: corpus.complete, corpusMembers: tokenized.length,
       clusters: clusters.length, eligibleClusters, created, updated, skippedCurated, skippedSmall, skippedSingleTask,
+      skippedPoisoned, skippedLowQuality,
       threshold, minMembers: FP_MINING_MIN_MEMBERS, minTasks: FP_MINING_MIN_TASKS,
+      conflicts: this.conflicts(),
       patterns: resultPatterns, diagnostics,
     };
   }
@@ -233,6 +264,49 @@ export class DiscoveredPatternMiner {
 
   get(id: string): FpDiscoveredPattern | undefined {
     return this.deps.patterns.get(id);
+  }
+
+  /** Detect contradictory/overlapping human review outcomes (confirmed vs dismissed similar lessons). */
+  conflicts(): Array<{ aId: string; bId: string; similarity: number; reason: string }> {
+    const all = this.deps.patterns.listAll(1000);
+    const out: Array<{ aId: string; bId: string; similarity: number; reason: string }> = [];
+    for (let i = 0; i < all.length; i++) {
+      for (let j = i + 1; j < all.length; j++) {
+        const a = all[i]!; const b = all[j]!;
+        if (a.category !== b.category) continue;
+        if (a.status === 'pending' || b.status === 'pending') continue;
+        if (a.status === b.status) continue;
+        const sim = jaccardSimilarity(tokenizeForMining(a.representativeText).ngrams, tokenizeForMining(b.representativeText).ngrams);
+        if (sim >= 0.55) out.push({ aId: a.id, bId: b.id, similarity: Number(sim.toFixed(4)), reason: `similar ${a.category} patterns have conflicting human review outcomes (${a.status} vs ${b.status}); operator should resolve which lesson is valid` });
+      }
+    }
+    return out.sort((x, y) => y.similarity - x.similarity || x.aId.localeCompare(y.aId));
+  }
+
+  /** Provenance trace with privacy boundaries: finding IDs/lifecycle/category and pseudonymous task refs only (no titles/URLs/target secrets). */
+  traceability(id: string): Record<string, unknown> | null {
+    const pattern = this.deps.patterns.get(id);
+    if (!pattern) return null;
+    const members = pattern.memberIds.map((memberId) => {
+      const findingId = memberId.split('#')[0] ?? '';
+      const finding = this.deps.findings?.get(findingId, false);
+      return {
+        memberId,
+        findingId,
+        findingExists: Boolean(finding),
+        category: finding?.category ?? pattern.category,
+        lifecycle: finding?.lifecycle ?? 'unknown',
+        observedAt: finding?.updatedAt ?? finding?.createdAt ?? null,
+        taskRef: finding?.taskId ? cryptoHash(`fp-task-ref:${finding.taskId}`).slice(0, 16) : null,
+      };
+    });
+    return {
+      patternId: pattern.id, status: pattern.status, category: pattern.category, representativeText: pattern.representativeText,
+      memberCount: pattern.memberCount, distinctTasks: pattern.distinctTasks, firstSeen: pattern.firstSeen, lastSeen: pattern.lastSeen,
+      review: { reviewedAt: pattern.reviewedAt, reviewedBy: pattern.reviewedBy, reviewNote: pattern.reviewNote },
+      members,
+      privacyBoundary: 'Global cross-task learning stores privacy-normalized representative text (URLs/IDs/tokens/timestamps stripped) and exposes only finding IDs, category/lifecycle and pseudonymous task refs here. Target content, URLs, task titles and raw reasons are not exposed cross-engagement; operators with normal task-finding authorization can inspect original findings by ID.',
+    };
   }
 
   confirm(id: string, opts: { reviewer?: string; note?: string } = {}): FpDiscoveredPattern {

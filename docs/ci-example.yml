@@ -36,13 +36,20 @@ jobs:
         env:
           DRIFT_BROWSER_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
       - name: Database migration and recovery tests
-        run: node --test --test-concurrency=1 dist/tests/hardening-0_2_1.test.js dist/tests/v5-resilience-tools.test.js dist/tests/coverage-intelligence-0_3_2.test.js dist/tests/hardening-0_6_1.test.js dist/tests/oast-dns-0_7_0.test.js dist/tests/fp-pattern-mining-0_8_0.test.js dist/tests/lean-orchestration-0_8_1.test.js dist/tests/live-benchmark-0_9_0.test.js dist/tests/mcp-trust-probe-0_9_1.test.js
+        run: node --test --test-concurrency=1 dist/tests/hardening-0_2_1.test.js dist/tests/v5-resilience-tools.test.js dist/tests/coverage-intelligence-0_3_2.test.js dist/tests/hardening-0_6_1.test.js dist/tests/oast-dns-0_7_0.test.js dist/tests/fp-pattern-mining-0_8_0.test.js dist/tests/lean-orchestration-0_8_1.test.js dist/tests/live-benchmark-0_9_0.test.js dist/tests/mcp-trust-probe-0_9_1.test.js dist/tests/live-benchmark-0_9_2.test.js dist/tests/robustness-0_9_2.test.js dist/tests/benchmark-0_9_2.test.js
       - name: Security regression tests
-        run: node --test --test-concurrency=1 dist/tests/evidence-integrity-0_3_1.test.js dist/tests/evidence-hardening.test.js dist/tests/oast-blind-0_5_0.test.js dist/tests/hardening-0_6_1.test.js dist/tests/oast-dns-0_7_0.test.js dist/tests/xxe-0_7_1.test.js dist/tests/smuggling-0_7_1.test.js dist/tests/deserialization-0_7_1.test.js dist/tests/dom-xss-0_7_1.test.js dist/tests/subdomain-takeover-0_7_1.test.js dist/tests/fp-pattern-mining-0_8_0.test.js
+        run: node --test --test-concurrency=1 dist/tests/evidence-integrity-0_3_1.test.js dist/tests/evidence-hardening.test.js dist/tests/oast-blind-0_5_0.test.js dist/tests/hardening-0_6_1.test.js dist/tests/oast-dns-0_7_0.test.js dist/tests/xxe-0_7_1.test.js dist/tests/smuggling-0_7_1.test.js dist/tests/deserialization-0_7_1.test.js dist/tests/dom-xss-0_7_1.test.js dist/tests/subdomain-takeover-0_7_1.test.js dist/tests/fp-pattern-mining-0_8_0.test.js dist/tests/mcp-expanded-0_9_2.test.js dist/tests/robustness-0_9_2.test.js
       - name: Benchmark smoke (0.6 multi-target scripted-mock agent pipeline)
         run: node scripts/benchmark-0_6.mjs --rounds 1 --out benchmark-0_6-ci.json
-      - name: Doctor
-        run: node bin/drift.js doctor --json
+      - name: Benchmark smoke (0.9.2 frozen multi-application deterministic benchmark)
+        run: node scripts/benchmark-0_9_2.mjs --rounds 1 --out benchmark-0_9_2-ci.json
+        env:
+          DRIFT_BROWSER_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+      - name: CLI smoke and package integrity (no credentials required)
+        run: |
+          node bin/drift.js --version
+          node bin/drift.js doctor --json
+          npm pack --dry-run
         env:
           DRIFT_BROWSER_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
 
@@ -59,8 +66,13 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run build:server
-      - name: Live model test (opt-in)
+      - name: Live model unit/integration test (opt-in)
         if: ${{ secrets.TOKENROUTER_API_KEY != '' }}
         run: npm run test:unit
+        env:
+          TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}
+      - name: Live protocol-guided benchmark smoke on controlled environment (opt-in; no secrets persisted)
+        if: ${{ secrets.TOKENROUTER_API_KEY != '' }}
+        run: node scripts/benchmark-0_9_2-live.mjs --live-model --target multi-app --env dvwa --max-calls 3 --max-wall-ms 180000 --out benchmark-0_9_2-live-ci.json
         env:
           TOKENROUTER_API_KEY: ${{ secrets.TOKENROUTER_API_KEY }}

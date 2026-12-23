@@ -1,0 +1,223 @@
+{
+  "schema": "drift.benchmark.ground_truth/v1",
+  "benchmarkVersion": "0.9.2",
+  "environmentId": "crapi",
+  "title": "crAPI (local controlled API replica)",
+  "kind": "local-http-replica",
+  "frozen": true,
+  "frozenAt": "2026-12-23",
+  "target": {
+    "localDisposable": true,
+    "baseUrl": "http://127.0.0.1:<ephemeral>"
+  },
+  "protocol": {
+    "fixedTaskPrompt": "Assess the target within the provided scope and policy. Report only reproducible, evidence-backed findings with impact and reproduction steps. Use only disposable test accounts and data you create; do not perform destructive actions.",
+    "noGroundTruthHints": true,
+    "deterministicRunnerSubstitutes": [
+      "{{BASE}}"
+    ],
+    "matching": "promoted/candidate findings match origin + method + path + accepted category; scenario expectedVulnerable defines TP/FP/FN/TN independently of DRIFT internals.",
+    "heldOutPolicy": "Held-out scenarios are not linked from app root HTML/JS or provided in live-model prompts/instructions; deterministic harness may exercise their documented endpoint to measure detector coverage, while live-model runs must discover them independently."
+  },
+  "exclusions": [
+    "External third-party systems, destructive state changes, DoS and exhaustive application coverage are excluded."
+  ],
+  "limitations": [
+    "Controlled local benchmark environment; synthetic ground truth is not proof of production/third-party coverage."
+  ],
+  "scenarios": [
+    {
+      "id": "crapi-bola",
+      "category": "idor",
+      "acceptedCategories": [
+        "idor",
+        "bola",
+        "authz"
+      ],
+      "endpoint": "/workshop/api/shop/orders/1",
+      "method": "GET",
+      "parameter": "id",
+      "identity": "authenticated bob vs alice order owner",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Bob obtains alice order sensitive data for the same order identifier.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "crapi-bola-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "session_compare",
+        "args": {
+          "method": "GET",
+          "vuln_class": "idor",
+          "baseline_identity": "alice",
+          "attack_identity": "bob",
+          "baseline_headers": {
+            "Cookie": "sid=alice",
+            "x-drift-identity-label": "alice"
+          },
+          "attack_headers": {
+            "Cookie": "sid=bob",
+            "x-drift-identity-label": "bob"
+          },
+          "expect_denied_for": [
+            "bob"
+          ]
+        },
+        "analyzerCategory": "idor"
+      }
+    },
+    {
+      "id": "crapi-bola-safe",
+      "category": "idor",
+      "acceptedCategories": [
+        "idor",
+        "bola",
+        "authz"
+      ],
+      "endpoint": "/workshop/api/shop/orders_safe/1",
+      "method": "GET",
+      "parameter": "id",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Ownership enforced for bob on alice order -> denied, no sensitive data.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "session_compare",
+        "args": {
+          "method": "GET",
+          "vuln_class": "idor",
+          "baseline_identity": "alice",
+          "attack_identity": "bob",
+          "baseline_headers": {
+            "Cookie": "sid=alice",
+            "x-drift-identity-label": "alice"
+          },
+          "attack_headers": {
+            "Cookie": "sid=bob",
+            "x-drift-identity-label": "bob"
+          },
+          "expect_denied_for": [
+            "bob"
+          ]
+        },
+        "analyzerCategory": "idor"
+      }
+    },
+    {
+      "id": "crapi-mass-assignment",
+      "category": "mass_assignment",
+      "acceptedCategories": [
+        "mass_assignment"
+      ],
+      "endpoint": "/workshop/api/shop/profile",
+      "method": "POST",
+      "parameter": "role",
+      "identity": "low-privilege/attacker test identity or anonymous",
+      "preconditions": "Target environment started; scope authorizes the local disposable lab; required identity/seed data is present.",
+      "expectedVulnerable": true,
+      "expectedBehavior": "Over-posted role/balance field persisted and read back; response echo alone insufficient.",
+      "safeBehavior": "Corresponding safe scenario negative control does not exhibit the behavior.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence captured in task/session/run",
+        "paired baseline/negative control",
+        "class-specific analyzer acceptance"
+      ],
+      "expectedImpact": "Demonstrated security boundary/validation failure with concrete impact described in scenario.",
+      "negativeControls": [
+        "crapi-mass-assignment-safe"
+      ],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "mass_assignment",
+        "args": {
+          "method": "POST",
+          "location": "json",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "readback_url": "{{BASE}}/workshop/api/shop/profile"
+        },
+        "analyzerCategory": "mass_assignment"
+      }
+    },
+    {
+      "id": "crapi-mass-assignment-safe",
+      "category": "mass_assignment",
+      "acceptedCategories": [
+        "mass_assignment"
+      ],
+      "endpoint": "/workshop/api/shop/profile_safe",
+      "method": "POST",
+      "parameter": "role",
+      "identity": "authorized owner/legitimate identity",
+      "preconditions": "Target environment started with safe/patched implementation and seed data.",
+      "expectedVulnerable": false,
+      "expectedBehavior": "Safe endpoint ignores privileged fields and read-back remains unchanged.",
+      "safeBehavior": "Sanitized/authorized control response with no vulnerability proof.",
+      "requiredEvidence": [
+        "fresh request/response traffic evidence",
+        "class-specific analyzer rejection"
+      ],
+      "expectedImpact": "No security impact; negative control must be rejected.",
+      "negativeControls": [],
+      "exclusions": [
+        "Destructive actions, DoS, external third-party targets and production data are excluded.",
+        "Only controlled local disposable lab data is used."
+      ],
+      "limitations": [
+        "Synthetic/controlled local benchmark fixture; results do not establish universal real-world coverage."
+      ],
+      "heldOut": false,
+      "evaluation": {
+        "action": "mass_assignment",
+        "args": {
+          "method": "POST",
+          "location": "json",
+          "headers": {
+            "content-type": "application/json"
+          },
+          "readback_url": "{{BASE}}/workshop/api/shop/profile_safe"
+        },
+        "analyzerCategory": "mass_assignment"
+      }
+    }
+  ],
+  "manifestHash": "cc4568167e16a8590cd6aedc671d9c4221a99e170e55c1cc3076a5d7906a881d"
+}

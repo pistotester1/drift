@@ -66,8 +66,8 @@ test('0.8.0 false-positive pattern mining: shared noise normalization, cross-tas
     for (let i = 0; i < 3; i++) seed(taskA, projectA.id, reasonD, 30 + i);
     for (let i = 0; i < 3; i++) seed(taskB, projectB.id, reasonD, 33 + i);
 
-    // Schema v10 additive migration activates fp_discovered_patterns without rewriting released v9 history.
-    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '10');
+    // Schema v11 (additive on v10) keeps fp_discovered_patterns active without rewriting released history.
+    assert.equal(t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`)?.value, '11');
     const fpCols = t.platform.db.columnNames('fp_discovered_patterns');
     for (const col of ['id', 'representative_text', 'member_count', 'first_seen', 'last_seen', 'category', 'status', 'reviewed_at', 'reviewed_by', 'review_note']) assert.ok(fpCols.includes(col), `fp_discovered_patterns.${col} exists`);
 

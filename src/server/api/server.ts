@@ -1705,12 +1705,28 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
           sendJson(res, 200, {
             patterns, counts: fpMining.counts(), total: patterns.length,
             filters: { status: status || null, category: category || null },
+            conflicts: fpMining.conflicts(),
             note: 'Discovered patterns are candidates only. Pending and dismissed patterns never influence lessonsFor() until an operator explicitly confirms them; decisions are auditable and final.',
           });
         } catch (err) {
           if (err instanceof FpPatternReviewError) throw new HttpError(err.status, err.message);
           throw err;
         }
+        return;
+      }
+      if (pathname === '/api/fp/lessons-impact' && method === 'GET') {
+        sendJson(res, 200, falsePositive.evaluateLessonImpact());
+        return;
+      }
+      if (pathname === '/api/fp/conflicts' && method === 'GET') {
+        sendJson(res, 200, { conflicts: fpMining.conflicts(), note: 'Conflicting confirmed/dismissed similar patterns require operator resolution; human confirmation remains mandatory.' });
+        return;
+      }
+      const fpTraceMatch = pathname.match(/^\/api\/fp\/discovered\/([^/]+)\/trace$/);
+      if (fpTraceMatch && method === 'GET') {
+        const trace = fpMining.traceability(decodeURIComponent(fpTraceMatch[1]));
+        if (!trace) throw new HttpError(404, 'Discovered false-positive pattern not found');
+        sendJson(res, 200, trace);
         return;
       }
       if (pathname === '/api/fp/mine' && method === 'POST') {

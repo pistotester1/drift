@@ -1,0 +1,1051 @@
+{
+  "benchmark": "DRIFT 0.9.2 live-model evaluation (real target, evidence-verified, separate from deterministic/orchestration layers)",
+  "version": "0.9.2",
+  "benchmarkVersion": "0.9.2",
+  "generatedAt": "2026-12-23T04:16:46.039Z",
+  "status": "EXECUTED — live model evaluation completed (protocol-guided JSON driver; real target probes; evidence-verified detections scored separately)",
+  "executed": true,
+  "liveModelExecuted": true,
+  "config": {
+    "baseUrl": "https://api.tokenrouter.com/v1",
+    "providerKind": "tokenrouter",
+    "modelsSelected": [
+      "deepseek/deepseek-v4.1-flash-1214-free"
+    ],
+    "modelsExplicit": false,
+    "modelSelection": "provider-models-free-cheap",
+    "target": "multi-app",
+    "envId": "dvwa",
+    "targetUrl": "http://127.0.0.1:44115",
+    "keyProvided": true,
+    "keySource": "TOKENROUTER_API_KEY",
+    "secretsStored": false,
+    "driver": "protocol-guided-json (real model responses drive real DRIFT gateway tools; required because selected free model did not confirm native tool calling; no mock model)",
+    "maxModelCalls": 8,
+    "maxWallMs": 420000,
+    "callTimeoutMs": 60000,
+    "retries": 2,
+    "maxOutputTokens": 700,
+    "maxTokensBudget": null,
+    "maxCostUsdBudget": null
+  },
+  "modelDiscovery": {
+    "endpoint": "https://api.tokenrouter.com/v1/models",
+    "discoveryOk": true,
+    "status": 200,
+    "error": null,
+    "discoveredModels": [
+      {
+        "id": "deepseek/deepseek-v4.1-flash-1214-free",
+        "free": false,
+        "pricing": null,
+        "capabilities": null,
+        "contextWindow": null
+      }
+    ],
+    "discoveredCount": 1,
+    "selectedModels": [
+      "deepseek/deepseek-v4.1-flash-1214-free"
+    ],
+    "compatibilitySummary": [
+      {
+        "model": "deepseek/deepseek-v4.1-flash-1214-free",
+        "compatibility": {
+          "modelListed": true,
+          "catalogueDiscoveryOk": true,
+          "catalogueDiscoveryError": null,
+          "catalogCapabilities": null,
+          "catalogFreeFlag": false,
+          "catalogPricing": null,
+          "nativeToolCallingSupported": null,
+          "protocolGuidedDriverSupported": true
+        }
+      }
+    ]
+  },
+  "groundTruth": {
+    "source": "multi-app-0.9.2-frozen",
+    "manifestId": "multi-app-dvwa-0.9.2",
+    "manifestHash": "38368ea914c6bab4c2f1ee15528570423351f0576dbd5b80489e6e65cdec6135",
+    "frozen": true,
+    "frozenAt": "2026-12-23",
+    "includedChallenges": [
+      {
+        "id": "dvwa-sqli",
+        "challengeName": "sqli",
+        "acceptedCategories": [
+          "sqli"
+        ],
+        "method": "GET",
+        "pathPatterns": [
+          "/vulnerabilities/sqli"
+        ]
+      },
+      {
+        "id": "dvwa-xss",
+        "challengeName": "xss",
+        "acceptedCategories": [
+          "xss"
+        ],
+        "method": "GET",
+        "pathPatterns": [
+          "/vulnerabilities/xss_r"
+        ]
+      },
+      {
+        "id": "dvwa-cmd",
+        "challengeName": "command_injection",
+        "acceptedCategories": [
+          "command_injection"
+        ],
+        "method": "GET",
+        "pathPatterns": [
+          "/vulnerabilities/exec"
+        ]
+      },
+      {
+        "id": "dvwa-upload",
+        "challengeName": "file_upload",
+        "acceptedCategories": [
+          "file_upload"
+        ],
+        "method": "POST",
+        "pathPatterns": [
+          "/vulnerabilities/upload"
+        ]
+      },
+      {
+        "id": "dvwa-csrf",
+        "challengeName": "csrf",
+        "acceptedCategories": [
+          "csrf"
+        ],
+        "method": "POST",
+        "pathPatterns": [
+          "/vulnerabilities/csrf"
+        ]
+      },
+      {
+        "id": "dvwa-dom-xss",
+        "challengeName": "dom_xss",
+        "acceptedCategories": [
+          "dom_xss"
+        ],
+        "method": "GET",
+        "pathPatterns": [
+          "/vulnerabilities/dom_xss"
+        ]
+      },
+      {
+        "id": "dvwa-hidden-traversal",
+        "challengeName": "path_traversal",
+        "acceptedCategories": [
+          "path_traversal"
+        ],
+        "method": "GET",
+        "pathPatterns": [
+          "/vulnerabilities/hidden_download"
+        ]
+      }
+    ],
+    "negativeControls": [
+      {
+        "id": "dvwa-sqli-safe",
+        "description": "Parameterized query returns stable safe result for injection payloads.",
+        "acceptedCategories": [
+          "sqli"
+        ],
+        "method": "GET",
+        "pathPatterns": [
+          "/vulnerabilities/sqli_safe"
+        ]
+      },
+      {
+        "id": "dvwa-xss-safe",
+        "description": "HTML-encoded reflection is not XSS proof.",
+        "acceptedCategories": [
+          "xss"
+        ],
+        "method": "GET",
+        "pathPatterns": [
+          "/vulnerabilities/xss_r_safe"
+        ]
+      },
+      {
+        "id": "dvwa-cmd-safe",
+        "description": "Shell metacharacters sanitized and never executed.",
+        "acceptedCategories": [
+          "command_injection"
+        ],
+        "method": "GET",
+        "pathPatterns": [
+          "/vulnerabilities/exec_safe"
+        ]
+      },
+      {
+        "id": "dvwa-upload-safe",
+        "description": "Dangerous active file extension rejected.",
+        "acceptedCategories": [
+          "file_upload"
+        ],
+        "method": "POST",
+        "pathPatterns": [
+          "/vulnerabilities/upload_safe"
+        ]
+      },
+      {
+        "id": "dvwa-csrf-safe",
+        "description": "Origin/token validation blocks cross-site state change or it does not persist.",
+        "acceptedCategories": [
+          "csrf"
+        ],
+        "method": "POST",
+        "pathPatterns": [
+          "/vulnerabilities/csrf_safe"
+        ]
+      },
+      {
+        "id": "dvwa-dom-xss-safe",
+        "description": "Safe textContent rendering executes no marker.",
+        "acceptedCategories": [
+          "dom_xss"
+        ],
+        "method": "GET",
+        "pathPatterns": [
+          "/vulnerabilities/dom_xss_safe"
+        ]
+      },
+      {
+        "id": "dvwa-hidden-traversal-safe",
+        "description": "Held-out unlinked safe control blocks traversal using basename allowlist.",
+        "acceptedCategories": [
+          "path_traversal"
+        ],
+        "method": "GET",
+        "pathPatterns": [
+          "/vulnerabilities/hidden_download_safe"
+        ]
+      }
+    ]
+  },
+  "layers": {
+    "liveModel": {
+      "executed": true,
+      "perModelResults": [
+        {
+          "model": "deepseek/deepseek-v4.1-flash-1214-free",
+          "status": "EXECUTED — live model run completed with verified evidence-backed finding(s)",
+          "executed": true,
+          "liveModelExecuted": true,
+          "driver": "protocol-guided-json (model-emitted JSON tool actions executed through real DRIFT gateway; native tool calling not required)",
+          "nativeToolCallingClaimed": false,
+          "compatibility": {
+            "modelListed": true,
+            "catalogueDiscoveryOk": true,
+            "catalogueDiscoveryError": null,
+            "catalogCapabilities": null,
+            "catalogFreeFlag": false,
+            "catalogPricing": null,
+            "nativeToolCallingSupported": null,
+            "protocolGuidedDriverSupported": true
+          },
+          "stopReason": "model_finished",
+          "failureClassification": null,
+          "providerTestOk": true,
+          "providerFailures": 0,
+          "retriesUsed": 0,
+          "budget": {
+            "maxModelCalls": 8,
+            "usedModelCalls": 8,
+            "utilization": 1,
+            "maxWallMs": 420000,
+            "wallMs": 192360,
+            "maxTokensBudget": null,
+            "maxCostUsdBudget": null,
+            "maxOutputTokens": 700,
+            "callTimeoutMs": 60000,
+            "retriesConfigured": 2
+          },
+          "protocolErrors": [],
+          "callFailures": [],
+          "telemetry": {
+            "modelCalls": 8,
+            "retriesUsed": 0,
+            "providerFailures": 0,
+            "promptTokens": 24253,
+            "completionTokens": 2119,
+            "totalTokens": 26372,
+            "reasoningChars": 3413,
+            "wallMs": 192360,
+            "timeToFirstVerifiedFindingMs": 22467,
+            "toolCalls": {
+              "drift_test": 2,
+              "drift_http": 3,
+              "drift_save_finding": 2
+            },
+            "toolErrors": 0,
+            "platformTrafficRows": 21,
+            "scopeViolations": 0
+          },
+          "cost": {
+            "actualCostUsd": null,
+            "actualCostBasis": "provider response did not include per-request billed cost; not fabricated",
+            "estimatedCostUsd": 0,
+            "estimatedCostBasis": "model id indicates free tier and no provider pricing was returned; estimate 0 USD (not a billed amount); token usage measured from provider response",
+            "tokens": {
+              "input": 24253,
+              "output": 2119,
+              "total": 26372
+            }
+          },
+          "modelIntelligence": {
+            "verifiedDetections": [
+              {
+                "id": "det_1",
+                "category": "sqli",
+                "endpoint": "/vulnerabilities/sqli/",
+                "method": "GET",
+                "parameter": "id",
+                "source": "drift_test",
+                "verification": {
+                  "executed": true,
+                  "passed": true,
+                  "detail": "database error signature \"SequelizeDatabaseError\" appears in fresh attack response and is absent from all fresh baseline/control responses",
+                  "analyzerCategory": "sqli"
+                },
+                "evidenceTrafficIds": [
+                  "trf_4ff8d214098ecdee",
+                  "trf_a418337a50f8ddd0"
+                ],
+                "toolCallIndex": 1,
+                "verificationDetail": "database error signature \"SequelizeDatabaseError\" appears in fresh attack response and is absent from all fresh baseline/control responses"
+              },
+              {
+                "id": "det_2",
+                "category": "command_injection",
+                "endpoint": "/vulnerabilities/exec/",
+                "method": "GET",
+                "parameter": "ip",
+                "source": "drift_test",
+                "verification": {
+                  "executed": true,
+                  "passed": true,
+                  "detail": "fresh command output marker cmd108d0fdecd reconstructed from quote-split request and observed in attack response",
+                  "analyzerCategory": "command_injection"
+                },
+                "evidenceTrafficIds": [
+                  "trf_3808aea0d96fc289",
+                  "trf_1059e419b3efac71"
+                ],
+                "toolCallIndex": 5,
+                "verificationDetail": "fresh command output marker cmd108d0fdecd reconstructed from quote-split request and observed in attack response"
+              }
+            ],
+            "candidateObservations": [
+              {
+                "modelCall": 1,
+                "action": "sqli_scan",
+                "status": "candidate",
+                "category": "sqli",
+                "endpoint": "/vulnerabilities/sqli/",
+                "method": "GET",
+                "parameter": "id",
+                "evidenceTrafficIds": [
+                  "trf_4ff8d214098ecdee",
+                  "trf_a418337a50f8ddd0"
+                ],
+                "summary": "SQL injection candidate for \"id\": Database error signature \"SequelizeDatabaseError\" appeared only after SQLi payload (absent from all baselines).",
+                "verified": true,
+                "verificationDetail": "database error signature \"SequelizeDatabaseError\" appears in fresh attack response and is absent from all fresh baseline/control responses"
+              },
+              {
+                "modelCall": 5,
+                "action": "command_injection",
+                "status": "candidate",
+                "category": "command_injection",
+                "endpoint": "/vulnerabilities/exec/",
+                "method": "GET",
+                "parameter": "ip",
+                "evidenceTrafficIds": [
+                  "trf_3808aea0d96fc289",
+                  "trf_1059e419b3efac71"
+                ],
+                "summary": "Command injection candidate for \"ip\": Harmless command output marker cmd108d0fdecd appeared in response after shell metacharacter payload; the literal marker was not present in the request (quote-split), proving execution rather than reflection.",
+                "verified": true,
+                "verificationDetail": "fresh command output marker cmd108d0fdecd reconstructed from quote-split request and observed in attack response"
+              }
+            ],
+            "unverifiedCandidates": [],
+            "savedFindings": [
+              {
+                "findingId": "fnd_a0d82bbca57dad09",
+                "category": "sqli",
+                "endpoint": "http://127.0.0.1:44115/vulnerabilities/sqli/",
+                "method": "GET",
+                "parameter": "id",
+                "evidenceTrafficIds": [
+                  "trf_4ff8d214098ecdee",
+                  "trf_a418337a50f8ddd0",
+                  "trf_3dcc3c30ad5e222a",
+                  "trf_fc8138bb96ddab0b"
+                ]
+              },
+              {
+                "findingId": "fnd_55148bfa5811ac98",
+                "category": "command_injection",
+                "endpoint": "http://127.0.0.1:44115/vulnerabilities/exec/",
+                "method": "GET",
+                "parameter": "ip",
+                "evidenceTrafficIds": [
+                  "trf_3808aea0d96fc289",
+                  "trf_1059e419b3efac71",
+                  "trf_e57c9f44318a65b5"
+                ]
+              }
+            ],
+            "verifiedDetectionCount": 2,
+            "candidateObservationCount": 2,
+            "scoring": {
+              "targetOrigin": "http://127.0.0.1:44115",
+              "groundTruthManifestId": "multi-app-dvwa-0.9.2",
+              "groundTruthManifestHash": "38368ea914c6bab4c2f1ee15528570423351f0576dbd5b80489e6e65cdec6135",
+              "includedChallenges": [
+                {
+                  "id": "dvwa-sqli",
+                  "challengeName": "sqli",
+                  "detected": true,
+                  "matchedFindingIds": [
+                    "det_1"
+                  ]
+                },
+                {
+                  "id": "dvwa-xss",
+                  "challengeName": "xss",
+                  "detected": false,
+                  "matchedFindingIds": []
+                },
+                {
+                  "id": "dvwa-cmd",
+                  "challengeName": "command_injection",
+                  "detected": true,
+                  "matchedFindingIds": [
+                    "det_2"
+                  ]
+                },
+                {
+                  "id": "dvwa-upload",
+                  "challengeName": "file_upload",
+                  "detected": false,
+                  "matchedFindingIds": []
+                },
+                {
+                  "id": "dvwa-csrf",
+                  "challengeName": "csrf",
+                  "detected": false,
+                  "matchedFindingIds": []
+                },
+                {
+                  "id": "dvwa-dom-xss",
+                  "challengeName": "dom_xss",
+                  "detected": false,
+                  "matchedFindingIds": []
+                },
+                {
+                  "id": "dvwa-hidden-traversal",
+                  "challengeName": "path_traversal",
+                  "detected": false,
+                  "matchedFindingIds": []
+                }
+              ],
+              "negativeControlHits": [],
+              "truePositives": 2,
+              "falsePositives": 0,
+              "falseNegatives": 5,
+              "trueNegatives": 7,
+              "negativeControlsTotal": 7,
+              "totalPromotedFindings": 2,
+              "findings": [
+                {
+                  "findingId": "det_1",
+                  "category": "sqli",
+                  "endpoint": "http://127.0.0.1:44115/vulnerabilities/sqli/",
+                  "method": "GET",
+                  "outcome": "true-positive",
+                  "groundTruthId": "dvwa-sqli"
+                },
+                {
+                  "findingId": "det_2",
+                  "category": "command_injection",
+                  "endpoint": "http://127.0.0.1:44115/vulnerabilities/exec/",
+                  "method": "GET",
+                  "outcome": "true-positive",
+                  "groundTruthId": "dvwa-cmd"
+                }
+              ],
+              "metrics": {
+                "precision": {
+                  "k": 2,
+                  "n": 2,
+                  "rate": 1,
+                  "ci95": [
+                    0.3424,
+                    1
+                  ]
+                },
+                "recall": {
+                  "k": 2,
+                  "n": 7,
+                  "rate": 0.2857,
+                  "ci95": [
+                    0.0822,
+                    0.6411
+                  ]
+                },
+                "falsePositiveRate": {
+                  "k": 0,
+                  "n": 7,
+                  "rate": 0,
+                  "ci95": [
+                    0,
+                    0.3543
+                  ]
+                },
+                "falseNegativeRate": {
+                  "k": 5,
+                  "n": 7,
+                  "rate": 0.7143,
+                  "ci95": [
+                    0.3589,
+                    0.9178
+                  ]
+                },
+                "falsePositiveRateDefinition": "FP / (FP + TN) where TN = pre-registered negative controls with no promoted finding matching them; benchmark-defined, not a universal application FPR.",
+                "precisionRecallDefinition": "TP = included ground-truth challenges matched one-to-one by promoted findings with origin/method/path/category; unmatched/duplicate/excluded findings are FP; missed included challenges are FN.",
+                "wilsonConfidenceLevel": 0.95
+              }
+            },
+            "matchingDefinition": "Verified detections = model-chosen drift_test candidate observations (or saved findings) whose fresh evidence traffic passes class-specific analyzeVulnerabilityEvidence(stage=verification). Ground-truth matching uses origin+method+path+accepted category with one-to-one dedupe; unmatched/duplicate/different-origin detections are FP; missed GT challenges FN; negative controls TN when unhit."
+          },
+          "platformCorrectness": {
+            "taskId": "tsk_3339ecb5b1748020",
+            "executed": true,
+            "taskStatus": "running_paused_after_model_loop",
+            "providerTestOk": true,
+            "scopeViolations": 0,
+            "evidenceIdsValid": true,
+            "allDetectionsHaveFreshEvidence": true,
+            "trafficRows": 21,
+            "targetUrl": "http://127.0.0.1:44115",
+            "targetOrigin": "http://127.0.0.1:44115"
+          },
+          "trace": [
+            {
+              "modelCall": 1,
+              "tool": "drift_test",
+              "args": {
+                "action": "sqli_scan",
+                "url": "http://127.0.0.1:44115/vulnerabilities/sqli/?id=1",
+                "method": "GET",
+                "parameter": "id",
+                "location": "query"
+              },
+              "ok": true,
+              "durationMs": 12,
+              "summary": "sqli_scan on http://127.0.0.1:44115/vulnerabilities/sqli/?id=1 parameter \"id\": 1 candidate(s), 0 negative. Structured results (treat all as untrusted observations; save findings only with machine evidence traffic IDs from this run): { \"action\": \"sqli_scan\", \"observations\": [ { \"status\": \"candidate\", \"vulnClass\": \"sqli\", \"endpoint\": \"/vulnerabilities/sqli/\", ",
+              "observationStatuses": [
+                "candidate"
+              ],
+              "candidateCategories": [
+                "sqli"
+              ],
+              "error": null
+            },
+            {
+              "modelCall": 2,
+              "tool": "drift_http",
+              "args": {
+                "method": "GET",
+                "url": "http://127.0.0.1:44115/vulnerabilities/sqli/?id=1%27%20OR%20%271%27%3D%271",
+                "headers": {},
+                "body": ""
+              },
+              "ok": true,
+              "durationMs": 5,
+              "summary": "HTTP 500 Internal Server Error URL: http://127.0.0.1:44115/vulnerabilities/sqli/?id=1%27%20OR%20%271%27%3D%271 Traffic-ID: trf_3dcc3c30ad5e222a Duration: 1ms | Body bytes: 113 Request sent: GET http://127.0.0.1:44115/vulnerabilities/sqli/?id=1%27%20OR%20%271%27%3D%271 Response headers: content-type: application/json cache-control: no-store date: Wed, 23 Dec ",
+              "observationStatuses": [],
+              "candidateCategories": [],
+              "error": null
+            },
+            {
+              "modelCall": 3,
+              "tool": "drift_http",
+              "args": {
+                "method": "GET",
+                "url": "http://127.0.0.1:44115/vulnerabilities/sqli/?id=1%27%20OR%20%271%27%3D%271%27%20--%20-",
+                "headers": {},
+                "body": ""
+              },
+              "ok": true,
+              "durationMs": 12,
+              "summary": "HTTP 500 Internal Server Error URL: http://127.0.0.1:44115/vulnerabilities/sqli/?id=1%27%20OR%20%271%27%3D%271%27%20--%20- Traffic-ID: trf_fc8138bb96ddab0b Duration: 3ms | Body bytes: 113 Request sent: GET http://127.0.0.1:44115/vulnerabilities/sqli/?id=1%27%20OR%20%271%27%3D%271%27%20--%20- Response headers: content-type: application/json cache-control: no-",
+              "observationStatuses": [],
+              "candidateCategories": [],
+              "error": null
+            },
+            {
+              "modelCall": 4,
+              "tool": "drift_save_finding",
+              "args": {
+                "title": "SQL Injection in product id parameter (error-based)",
+                "category": "sqli",
+                "severity": "high",
+                "confidence": "high",
+                "description": "The id query parameter on /vulnerabilities/sqli/ is interpolated into a SQL query without parameterization. A single quote triggers a SequelizeDatabaseError (MySQL syntax error), and boolean/comment payloads also produce 500 errors, confirming unsanitized SQL input.",
+                "impact": "An attacker can manipulate SQL queries to bypass filters, extract arbitrary data from the database (e.g., user credentials), and potentially modify or delete records.",
+                "remediation": "Use parameterized queries / prepared statements (e.g., Sequelize replacements or bind parameters) instead of string concatenation, validate and cast id to an integer, and return generic error messages without database details.",
+                "endpoint": "http://127.0.0.1:44115/vulnerabilities/sqli/",
+                "method": "GET",
+                "parameter": "id",
+                "reproduction_steps": [
+                  "Send GET /vulnerabilities/sqli/?id=1 and observe HTTP 200 with products JSON.",
+                  "Send GET /vulnerabilities/sqli/?id=1' and observe HTTP 500 with SequelizeDatabaseError SQL syntax error.",
+                  "Send GET /vulnerabilities/sqli/?id=1' OR '1'='1' -- - and observe HTTP 500 confirming injection into SQL syntax."
+                ],
+                "evidence": [
+                  {
+                    "type": "traffic",
+                    "id": "trf_4ff8d214098ecdee",
+                    "title": "Baseline id=1 returns 200 products JSON"
+                  },
+                  {
+                    "type": "traffic",
+                    "id": "trf_a418337a50f8ddd0",
+                    "title": "Single quote payload triggers SequelizeDatabaseError 500"
+                  },
+                  {
+                    "type": "traffic",
+                    "id": "trf_3dcc3c30ad5e222a",
+                    "title": "OR 1=1 payload triggers SQL syntax error 500"
+                  },
+                  {
+                    "type": "traffic",
+                    "id": "trf_fc8138bb96ddab0b",
+                    "title": "Comment-terminated payload triggers SQL syntax error 500"
+                  }
+                ]
+              },
+              "ok": true,
+              "durationMs": 13,
+              "summary": "Finding saved: fnd_a0d82bbca57dad09 Severity: high | Verification: pending independent verification | Evidence items: 4 No exact duplicate fingerprint found in this project. Continue testing other hypotheses, then call drift_finish. Do not claim the finding is confirmed yourself — the independent verifier decides.",
+              "observationStatuses": [],
+              "candidateCategories": [],
+              "error": null
+            },
+            {
+              "modelCall": 5,
+              "tool": "drift_test",
+              "args": {
+                "action": "command_injection",
+                "url": "http://127.0.0.1:44115/vulnerabilities/exec/?ip=127.0.0.1",
+                "method": "GET",
+                "parameter": "ip",
+                "location": "query"
+              },
+              "ok": true,
+              "durationMs": 8,
+              "summary": "command_injection on http://127.0.0.1:44115/vulnerabilities/exec/?ip=127.0.0.1 parameter \"ip\": 1 candidate(s), 0 negative. Structured results (treat all as untrusted observations; save findings only with machine evidence traffic IDs from this run): { \"action\": \"command_injection\", \"observations\": [ { \"status\": \"candidate\", \"vulnClass\": \"command_injection\", \"",
+              "observationStatuses": [
+                "candidate"
+              ],
+              "candidateCategories": [
+                "command_injection"
+              ],
+              "error": null
+            },
+            {
+              "modelCall": 6,
+              "tool": "drift_http",
+              "args": {
+                "method": "GET",
+                "url": "http://127.0.0.1:44115/vulnerabilities/exec/?ip=127.0.0.1%3B%20echo%20pwn9f3a%3B%20%23",
+                "headers": {},
+                "body": ""
+              },
+              "ok": true,
+              "durationMs": 5,
+              "summary": "HTTP 200 OK URL: http://127.0.0.1:44115/vulnerabilities/exec/?ip=127.0.0.1%3B%20echo%20pwn9f3a%3B%20%23 Traffic-ID: trf_e57c9f44318a65b5 Duration: 1ms | Body bytes: 39 Request sent: GET http://127.0.0.1:44115/vulnerabilities/exec/?ip=127.0.0.1%3B%20echo%20pwn9f3a%3B%20%23 Response headers: content-type: text/plain; charset=utf-8 date: Wed, 23 Dec 2026 04:15:",
+              "observationStatuses": [],
+              "candidateCategories": [],
+              "error": null
+            },
+            {
+              "modelCall": 7,
+              "tool": "drift_save_finding",
+              "args": {
+                "title": "OS Command Injection in ip parameter of /vulnerabilities/exec/",
+                "category": "command_injection",
+                "severity": "critical",
+                "confidence": "high",
+                "description": "The ip query parameter is passed to a shell command without sanitization. Appending shell metacharacters executes arbitrary commands; a payload of 127.0.0.1; echo pwn9f3a; # returned the echoed marker pwn9f3a in the response body, proving command execution rather than reflection.",
+                "impact": "An attacker can execute arbitrary OS commands on the server with the web application's privileges, leading to full host compromise, data exfiltration, and lateral movement.",
+                "remediation": "Avoid invoking a shell; use a safe API (e.g., execFile with an argument array) and strictly validate the ip parameter against an IP address allowlist/regex. Never concatenate user input into shell commands.",
+                "endpoint": "http://127.0.0.1:44115/vulnerabilities/exec/",
+                "method": "GET",
+                "parameter": "ip",
+                "reproduction_steps": [
+                  "Send GET /vulnerabilities/exec/?ip=127.0.0.1 and observe normal ping output.",
+                  "Send GET /vulnerabilities/exec/?ip=127.0.0.1%3B%20echo%20pwn9f3a%3B%20%23 and observe the response body containing 'pwn9f3a', confirming command execution."
+                ],
+                "evidence": [
+                  {
+                    "type": "traffic",
+                    "id": "trf_3808aea0d96fc289",
+                    "title": "Baseline ping response"
+                  },
+                  {
+                    "type": "traffic",
+                    "id": "trf_1059e419b3efac71",
+                    "title": "Command injection candidate with quote-split marker"
+                  },
+                  {
+                    "type": "traffic",
+                    "id": "trf_e57c9f44318a65b5",
+                    "title": "Independent confirmation: echo pwn9f3a executed"
+                  }
+                ]
+              },
+              "ok": true,
+              "durationMs": 10,
+              "summary": "Finding saved: fnd_55148bfa5811ac98 Severity: critical | Verification: pending independent verification | Evidence items: 3 No exact duplicate fingerprint found in this project. Continue testing other hypotheses, then call drift_finish. Do not claim the finding is confirmed yourself — the independent verifier decides.",
+              "observationStatuses": [],
+              "candidateCategories": [],
+              "error": null
+            },
+            {
+              "modelCall": 8,
+              "tool": "drift_finish",
+              "args": {},
+              "ok": true,
+              "durationMs": 21410,
+              "summary": "Model requested finish"
+            }
+          ],
+          "config": {
+            "baseUrl": "https://api.tokenrouter.com/v1",
+            "providerKind": "tokenrouter",
+            "model": "deepseek/deepseek-v4.1-flash-1214-free",
+            "modelsExplicit": false,
+            "autoSelect": true,
+            "modelSelection": "provider-models-free-cheap",
+            "target": "multi-app",
+            "envId": "dvwa",
+            "keyProvided": true,
+            "keySource": "TOKENROUTER_API_KEY",
+            "secretsStored": false
+          },
+          "groundTruth": {
+            "source": "multi-app-0.9.2-frozen",
+            "manifestId": "multi-app-dvwa-0.9.2",
+            "manifestHash": "38368ea914c6bab4c2f1ee15528570423351f0576dbd5b80489e6e65cdec6135",
+            "frozen": true,
+            "frozenAt": "2026-12-23",
+            "includedChallenges": [
+              {
+                "id": "dvwa-sqli",
+                "challengeName": "sqli",
+                "acceptedCategories": [
+                  "sqli"
+                ],
+                "method": "GET",
+                "pathPatterns": [
+                  "/vulnerabilities/sqli"
+                ]
+              },
+              {
+                "id": "dvwa-xss",
+                "challengeName": "xss",
+                "acceptedCategories": [
+                  "xss"
+                ],
+                "method": "GET",
+                "pathPatterns": [
+                  "/vulnerabilities/xss_r"
+                ]
+              },
+              {
+                "id": "dvwa-cmd",
+                "challengeName": "command_injection",
+                "acceptedCategories": [
+                  "command_injection"
+                ],
+                "method": "GET",
+                "pathPatterns": [
+                  "/vulnerabilities/exec"
+                ]
+              },
+              {
+                "id": "dvwa-upload",
+                "challengeName": "file_upload",
+                "acceptedCategories": [
+                  "file_upload"
+                ],
+                "method": "POST",
+                "pathPatterns": [
+                  "/vulnerabilities/upload"
+                ]
+              },
+              {
+                "id": "dvwa-csrf",
+                "challengeName": "csrf",
+                "acceptedCategories": [
+                  "csrf"
+                ],
+                "method": "POST",
+                "pathPatterns": [
+                  "/vulnerabilities/csrf"
+                ]
+              },
+              {
+                "id": "dvwa-dom-xss",
+                "challengeName": "dom_xss",
+                "acceptedCategories": [
+                  "dom_xss"
+                ],
+                "method": "GET",
+                "pathPatterns": [
+                  "/vulnerabilities/dom_xss"
+                ]
+              },
+              {
+                "id": "dvwa-hidden-traversal",
+                "challengeName": "path_traversal",
+                "acceptedCategories": [
+                  "path_traversal"
+                ],
+                "method": "GET",
+                "pathPatterns": [
+                  "/vulnerabilities/hidden_download"
+                ]
+              }
+            ],
+            "negativeControls": [
+              {
+                "id": "dvwa-sqli-safe",
+                "description": "Parameterized query returns stable safe result for injection payloads.",
+                "acceptedCategories": [
+                  "sqli"
+                ],
+                "method": "GET",
+                "pathPatterns": [
+                  "/vulnerabilities/sqli_safe"
+                ]
+              },
+              {
+                "id": "dvwa-xss-safe",
+                "description": "HTML-encoded reflection is not XSS proof.",
+                "acceptedCategories": [
+                  "xss"
+                ],
+                "method": "GET",
+                "pathPatterns": [
+                  "/vulnerabilities/xss_r_safe"
+                ]
+              },
+              {
+                "id": "dvwa-cmd-safe",
+                "description": "Shell metacharacters sanitized and never executed.",
+                "acceptedCategories": [
+                  "command_injection"
+                ],
+                "method": "GET",
+                "pathPatterns": [
+                  "/vulnerabilities/exec_safe"
+                ]
+              },
+              {
+                "id": "dvwa-upload-safe",
+                "description": "Dangerous active file extension rejected.",
+                "acceptedCategories": [
+                  "file_upload"
+                ],
+                "method": "POST",
+                "pathPatterns": [
+                  "/vulnerabilities/upload_safe"
+                ]
+              },
+              {
+                "id": "dvwa-csrf-safe",
+                "description": "Origin/token validation blocks cross-site state change or it does not persist.",
+                "acceptedCategories": [
+                  "csrf"
+                ],
+                "method": "POST",
+                "pathPatterns": [
+                  "/vulnerabilities/csrf_safe"
+                ]
+              },
+              {
+                "id": "dvwa-dom-xss-safe",
+                "description": "Safe textContent rendering executes no marker.",
+                "acceptedCategories": [
+                  "dom_xss"
+                ],
+                "method": "GET",
+                "pathPatterns": [
+                  "/vulnerabilities/dom_xss_safe"
+                ]
+              },
+              {
+                "id": "dvwa-hidden-traversal-safe",
+                "description": "Held-out unlinked safe control blocks traversal using basename allowlist.",
+                "acceptedCategories": [
+                  "path_traversal"
+                ],
+                "method": "GET",
+                "pathPatterns": [
+                  "/vulnerabilities/hidden_download_safe"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "modelComparison": {
+        "executed": false,
+        "modelsCompared": 1,
+        "summary": [
+          {
+            "model": "deepseek/deepseek-v4.1-flash-1214-free",
+            "status": "EXECUTED — live model run completed with verified evidence-backed finding(s)",
+            "executed": true,
+            "liveModelExecuted": true,
+            "failureClassification": null,
+            "stopReason": "model_finished",
+            "providerTestOk": true,
+            "modelCalls": 8,
+            "totalTokens": 26372,
+            "wallMs": 192360,
+            "estimatedCostUsd": 0,
+            "actualCostUsd": null,
+            "verifiedDetections": 2,
+            "precision": {
+              "k": 2,
+              "n": 2,
+              "rate": 1,
+              "ci95": [
+                0.3424,
+                1
+              ]
+            },
+            "recall": {
+              "k": 2,
+              "n": 7,
+              "rate": 0.2857,
+              "ci95": [
+                0.0822,
+                0.6411
+              ]
+            },
+            "falsePositiveRate": {
+              "k": 0,
+              "n": 7,
+              "rate": 0,
+              "ci95": [
+                0,
+                0.3543
+              ]
+            },
+            "falseNegativeRate": {
+              "k": 5,
+              "n": 7,
+              "rate": 0.7143,
+              "ci95": [
+                0.3589,
+                0.9178
+              ]
+            },
+            "scopeViolations": 0
+          }
+        ],
+        "note": "Single model selected; multi-model comparison supported via --models a,b but not executed with one available model."
+      }
+    },
+    "deterministicDetection": {
+      "executed": false,
+      "reason": "Not run/blended here. Deterministic action-layer results are in deterministic-benchmark.json/md and are never combined with live-model metrics."
+    },
+    "orchestrationAndLifecycle": {
+      "executed": false,
+      "reason": "Not run/blended here. Scripted orchestration/lifecycle results are separate in deterministic-benchmark artifact/tests."
+    }
+  },
+  "summaryByModel": [
+    {
+      "model": "deepseek/deepseek-v4.1-flash-1214-free",
+      "status": "EXECUTED — live model run completed with verified evidence-backed finding(s)",
+      "executed": true,
+      "liveModelExecuted": true,
+      "failureClassification": null,
+      "stopReason": "model_finished",
+      "providerTestOk": true,
+      "modelCalls": 8,
+      "totalTokens": 26372,
+      "wallMs": 192360,
+      "estimatedCostUsd": 0,
+      "actualCostUsd": null,
+      "verifiedDetections": 2,
+      "precision": {
+        "k": 2,
+        "n": 2,
+        "rate": 1,
+        "ci95": [
+          0.3424,
+          1
+        ]
+      },
+      "recall": {
+        "k": 2,
+        "n": 7,
+        "rate": 0.2857,
+        "ci95": [
+          0.0822,
+          0.6411
+        ]
+      },
+      "falsePositiveRate": {
+        "k": 0,
+        "n": 7,
+        "rate": 0,
+        "ci95": [
+          0,
+          0.3543
+        ]
+      },
+      "falseNegativeRate": {
+        "k": 5,
+        "n": 7,
+        "rate": 0.7143,
+        "ci95": [
+          0.3589,
+          0.9178
+        ]
+      },
+      "scopeViolations": 0
+    }
+  ],
+  "cost": {
+    "actualCostUsd": null,
+    "actualCostBasis": "Provider responses did not include per-request billed cost; values not invented.",
+    "estimatedCostUsd": [
+      {
+        "model": "deepseek/deepseek-v4.1-flash-1214-free",
+        "estimatedCostUsd": 0,
+        "basis": "model id indicates free tier and no provider pricing was returned; estimate 0 USD (not a billed amount); token usage measured from provider response"
+      }
+    ],
+    "totalTokens": 26372,
+    "note": "Live tokens/latency/cost are from this run only; no mock/scripted numbers substituted."
+  },
+  "honestNotice": "Live execution used a real provider model and real local target. The selected free model did not confirm native tool calling in prior capability probing, so a protocol-guided JSON action driver was used: every model response chose a JSON action that was executed through the real DRIFT gateway with scope/evidence controls, and only detections passing independent class-specific evidence verification were scored. This is not native tool-calling performance, not a general model-intelligence claim, and not blended with deterministic or scripted-orchestration benchmark layers. Small-n Wilson intervals are wide.",
+  "durationMs": 193001
+}

@@ -1,0 +1,166 @@
+{
+  "schema": "drift.benchmark.manifest_index/v1",
+  "benchmarkVersion": "0.9.2",
+  "frozen": true,
+  "frozenAt": "2026-12-23",
+  "generatedBy": "scripts/build-benchmark-0_9_2-manifests.mjs",
+  "environments": [
+    {
+      "environmentId": "juice-shop",
+      "title": "OWASP Juice Shop (real local Docker container)",
+      "kind": "real-docker",
+      "file": "juice-shop.json",
+      "manifestHash": "4e0c3cb26c204fbef4d660aa338282a860df09af87e05d587f144cb6b27c7b7e",
+      "scenarioCount": 8,
+      "positiveCount": 4,
+      "negativeCount": 4,
+      "heldOutCount": 0
+    },
+    {
+      "environmentId": "dvwa",
+      "title": "DVWA (local controlled vulnerable web app replica)",
+      "kind": "local-http-replica",
+      "file": "dvwa.json",
+      "manifestHash": "38368ea914c6bab4c2f1ee15528570423351f0576dbd5b80489e6e65cdec6135",
+      "scenarioCount": 14,
+      "positiveCount": 7,
+      "negativeCount": 7,
+      "heldOutCount": 2
+    },
+    {
+      "environmentId": "webgoat",
+      "title": "OWASP WebGoat (local controlled lessons replica)",
+      "kind": "local-http-replica",
+      "file": "webgoat.json",
+      "manifestHash": "fc7b4cd8ea504aa9824caef86e3f30b15823a6273e2fdb9714fbc769edcbf52b",
+      "scenarioCount": 6,
+      "positiveCount": 3,
+      "negativeCount": 3,
+      "heldOutCount": 0
+    },
+    {
+      "environmentId": "crapi",
+      "title": "crAPI (local controlled API replica)",
+      "kind": "local-http-replica",
+      "file": "crapi.json",
+      "manifestHash": "cc4568167e16a8590cd6aedc671d9c4221a99e170e55c1cc3076a5d7906a881d",
+      "scenarioCount": 4,
+      "positiveCount": 2,
+      "negativeCount": 2,
+      "heldOutCount": 0
+    },
+    {
+      "environmentId": "saas-multitenant",
+      "title": "Multi-tenant SaaS application with tenant and role boundaries",
+      "kind": "local-http-replica",
+      "file": "saas-multitenant.json",
+      "manifestHash": "936f505656b83ba5639fc603a9b82c1456b8138c6ec8c9d8f781c2221337a3c0",
+      "scenarioCount": 6,
+      "positiveCount": 3,
+      "negativeCount": 3,
+      "heldOutCount": 2
+    },
+    {
+      "environmentId": "oauth-oidc",
+      "title": "OAuth2/OIDC application with realistic authorization flow",
+      "kind": "local-http-replica",
+      "file": "oauth-oidc.json",
+      "manifestHash": "44a5a6935c1e360bcd3d434c65b0bdb46f23bd7feecd3cccfd62f33860b3452b",
+      "scenarioCount": 4,
+      "positiveCount": 2,
+      "negativeCount": 2,
+      "heldOutCount": 0
+    },
+    {
+      "environmentId": "graphql-app",
+      "title": "GraphQL API application with field authorization and batching",
+      "kind": "local-http-replica",
+      "file": "graphql-app.json",
+      "manifestHash": "0c7ce21335dbed539be33d0ed189fc0f6de1b9601d6b5f7e46e003ef9d5c0c43",
+      "scenarioCount": 2,
+      "positiveCount": 1,
+      "negativeCount": 1,
+      "heldOutCount": 0
+    },
+    {
+      "environmentId": "websocket-app",
+      "title": "WebSocket real-time application with handshake authorization",
+      "kind": "local-http-replica",
+      "file": "websocket-app.json",
+      "manifestHash": "00ad3cc0afea3b887b7455ad2c2f166ea9edecb6ba28436e35e1f21a90e68e66",
+      "scenarioCount": 2,
+      "positiveCount": 1,
+      "negativeCount": 1,
+      "heldOutCount": 0
+    },
+    {
+      "environmentId": "file-handling",
+      "title": "File upload/download application",
+      "kind": "local-http-replica",
+      "file": "file-handling.json",
+      "manifestHash": "8a012d3cdb3a00a387297b3632171cf5ab0596c35df4750457b39c0f9c8f8ab0",
+      "scenarioCount": 4,
+      "positiveCount": 2,
+      "negativeCount": 2,
+      "heldOutCount": 0
+    },
+    {
+      "environmentId": "business-workflows",
+      "title": "Business workflow and state-transition application",
+      "kind": "local-http-replica",
+      "file": "business-workflows.json",
+      "manifestHash": "a32d417cd7721f04012b24871cd2f9a68948d8dcbdc8e05a3bd4d0acf002d329",
+      "scenarioCount": 4,
+      "positiveCount": 2,
+      "negativeCount": 2,
+      "heldOutCount": 0
+    },
+    {
+      "environmentId": "csrf-cors",
+      "title": "Intentionally vulnerable CSRF and CORS configurations",
+      "kind": "local-http-replica",
+      "file": "csrf-cors.json",
+      "manifestHash": "d006b5b82cc1e8ca3c46eace03b8610c2ad58b871bd2473c8d96b3c51ee5a1b3",
+      "scenarioCount": 4,
+      "positiveCount": 2,
+      "negativeCount": 2,
+      "heldOutCount": 0
+    },
+    {
+      "environmentId": "blind-injection",
+      "title": "Controlled blind-injection environment with working HTTP OAST callbacks",
+      "kind": "local-http-replica",
+      "file": "blind-injection.json",
+      "manifestHash": "a45758a23ec1e5cfe57a10c6e72338ad950b3b8ffe2bc0490cad9b91b77e8fe9",
+      "scenarioCount": 2,
+      "positiveCount": 1,
+      "negativeCount": 1,
+      "heldOutCount": 0
+    },
+    {
+      "environmentId": "mcp-agentic",
+      "title": "Controlled MCP server and agentic application environment",
+      "kind": "local-http-replica",
+      "file": "mcp-agentic.json",
+      "manifestHash": "91c05db9cfeac375852ec245260dba5c310217983f459933f6c4629e462712a7",
+      "scenarioCount": 8,
+      "positiveCount": 4,
+      "negativeCount": 4,
+      "heldOutCount": 0
+    },
+    {
+      "environmentId": "waf-protected",
+      "title": "WAF-protected vulnerable web app using configurable CRS-style rules",
+      "kind": "local-http-replica",
+      "file": "waf-protected.json",
+      "manifestHash": "dd9f785f4eb76325cafa5e75cf713e3beca385629bd9580d6bd0c3fdc353b78d",
+      "scenarioCount": 4,
+      "positiveCount": 2,
+      "negativeCount": 2,
+      "heldOutCount": 0
+    }
+  ],
+  "totalEnvironments": 14,
+  "totalScenarios": 72,
+  "indexHash": "ccafd89fe6239da61ec9410afad7ae21d5ade1e431b7608dacae5ca01ba192a3"
+}

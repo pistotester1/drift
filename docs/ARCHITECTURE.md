@@ -295,3 +295,13 @@ REST API v4 + CLI v4 + Dashboard v4 (Chat, Candidates, Chains, Impacts, Policies
 - New services: `lifecycle` (QualityGateService + LifecycleService/candidate queue), `planner`, `chains` (ChainEngine), `impact` (ImpactEngine), `policy` (parser/discovery/enforcement), `chat`.
 - Existing repositories extended: findings lifecycle/CWE/qualityGate/policy/chainIds/promotedAt, tasks autonomy/policyId/conversationId/candidatesCount, agent_sessions purpose/promptVersion, runs promptVersion/agentRole, coverage multi-dimensional fields.
 - DB schema version 4 migration includes lifecycle backfill for existing findings.
+
+
+## 0.9.2 architecture additions (schema v11 additive)
+
+- **Hunting/evidence:** approval-gated `csrf_probe` action with 3-request baseline/cross-site/read-back flow; `sqli_scan` blind time probes (>=3 attack/control samples with median separation) and authentication-bypass proof; JSON-value-aware SQL payload classification; JSON-aware business-logic evidence regex.
+- **MCP/agentic:** JSON/SSE transport payload parser; `analyzeMcpManifestRisk` static configuration-risk classification (`suspicious_configuration`, never demonstrated impact); `analyzeMcpCrossSessionInjection` requiring same-agent-session plant/trigger plus isolated control session; confined `StdioMcpClient` for bounded newline-JSON stdio processes (scrubbed env, no shell, not agent-exposed); evidence headers renamed `x-drift-mcp-sess` / `x-drift-mcp-agent-sess` to survive redaction.
+- **Discovery:** HTML parser restores inline script text (`blockTextElements` fix) and same-origin link endpoints; crawl/JS results propagate WebSocket endpoints, SPA routes, API-version endpoints and hidden inputs.
+- **False-positive intelligence:** category-aware clustering with poisoned/low-quality feedback rejection; conflict ledger; privacy-normalized representatives; pseudonymous traceability; lesson-impact evaluation; unchanged human-confirmation gate.
+- **Persistence:** additive schema v11 creates 11 composite indexes for findings, finding evidence, lifecycle events, task runs, traffic, promotion retests, coverage and artifacts; released v9/v10 migration history untouched.
+- **Benchmark harness:** `tests/helpers/benchmark-0_9_2.ts` + `scripts/benchmark-0_9_2.mjs` execute frozen local environment replicas through the real gateway/actions and emit separated layers; `tests/helpers/live-benchmark-0_9_2.ts` + `scripts/benchmark-0_9_2-live.mjs` run real provider models through protocol-guided JSON actions against real local targets with independent evidence verification and frozen-GT scoring; `tests/helpers/multi-app-envs-0_9_2.ts` provides isolated ephemeral application replicas.

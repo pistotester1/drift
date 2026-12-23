@@ -112,3 +112,16 @@ When executed, the artifact reports separately:
 ## 7. Tests without live credentials
 
 `tests/live-benchmark-0_9_0.test.ts` runs in normal CI and does not require a key or Docker. It verifies: frozen ground-truth manifest schema/hash/tamper rejection/included-excluded-negative controls/protocol; env-only config resolution/clamps/key source; deterministic cost-conscious model selection and provider `/models` fallback; scoring matching origin/method/path/category, one-to-one dedupe, excluded/duplicate/negative-control FPs, Wilson CIs, zero-denominator null precision; missing-credential NOT EXECUTED with zero network/Docker calls and all metrics/tokens/cost/latency null; `--live-model` not requested; container-unavailable key path; and API-key redaction from artifacts. The current environment remains **NOT EXECUTED — provider credentials unavailable**.
+
+
+---
+
+## 0.9.2 addendum — live-model evaluation executed & new harness
+
+The 0.9.0 artifact above remains historical (**NOT EXECUTED — provider credentials unavailable** at 0.9.0 time). In 0.9.2, provider credentials supplied via the environment were used for actual live-model evaluations; keys were never persisted and artifacts are redacted.
+
+- New harness/scripts: `tests/helpers/live-benchmark-0_9_2.ts`, `scripts/benchmark-0_9_2-live.mjs`, CLI options `--live-model`, `--models a,b`/`--model`, `--target juice-shop|multi-app`, `--env <id>`, `--max-calls`, `--max-wall-ms`, `--call-timeout-ms`, `--retries`, `--max-tokens`, `--max-cost-usd`, `--out`.
+- Capabilities: `/models` discovery and compatibility metadata, explicit model selection and multi-model comparison support, retries/timeouts/token-cost-wall budgets, classified failures/timeouts, redaction, real DRIFT gateway tool execution against real local targets, independent class-specific evidence verification, frozen ground-truth scoring with Wilson CIs, and strict separation from deterministic/orchestration layers.
+- Driver: the only model available from TokenRouter during execution (`deepseek/deepseek-v4.1-flash-1214-free`) did not confirm native tool calling in capability probing, so real model responses chose JSON tool actions executed through the real scoped DRIFT gateway (protocol-guided JSON driver); no mock model was substituted and no native-tool-calling claim is made.
+- Executed artifacts: `docs/benchmarks/0_9_2/live-model-dvwa.{json,md}` (controlled DVWA replica; 8 calls; 2 verified detections: SQLi + command injection; precision 1.0, recall 0.2857; 26,372 tokens; 0 provider failures; estimate $0, actual billed null) and `docs/benchmarks/0_9_2/live-model-juice-shop.{json,md}` (real local Juice Shop Docker; 6 calls; 1 verified detection: login SQLi auth bypass; precision 1.0, recall 0.25; 19,159 tokens; estimate $0, actual billed null). Full config/metrics/limitations: `docs/BENCHMARK_0_9_2.md`.
+- Missing credentials, `--live-model` not requested, or unavailable target still produce honest NOT EXECUTED artifacts with null metrics and zero network/Docker calls (tested).

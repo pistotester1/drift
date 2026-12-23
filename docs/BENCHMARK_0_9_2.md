@@ -1,0 +1,92 @@
+# DRIFT 0.9.2 — Multi-Application & Live-Model Benchmark Report
+
+Date: 2026-12-23 · Product version **0.9.2** · Schema **v11** · Host: Linux x64, Node.js v22.23.3, Docker (OWASP Juice Shop image local), system Chromium/Playwright.
+
+> **Status: EXECUTED** for the deterministic multi-app layer, the separate scripted-orchestration layer, and two live-model evaluations (real OWASP Juice Shop Docker target and controlled DVWA replica). Layers are strictly separated below and are **never blended**. Every number is from the recorded artifacts in `docs/benchmarks/0_9_2/`.
+
+## 1. Frozen dataset and environments
+
+- Index: `docs/benchmarks/0_9_2/manifest-index.json` — schema `drift.benchmark.manifest_index/v1`, `frozen=true`, `frozenAt=2026-12-23`, **14 environments / 72 scenarios** (36 vulnerable + 36 safe controls; 4 scenario records marked held-out = 2 vulnerable + 2 matched safe controls), `indexHash=ccafd89fe6239da61ec9410afad7ae21d5ade1e431b7608dacae5ca01ba192a3`.
+- Ground truth was authored independently (`scripts/build-benchmark-0_9_2-manifests.mjs`), not generated from detector runs. Each scenario records category/accepted categories, endpoint/method/parameter, identity/auth context, preconditions, vulnerable vs safe behavior, required evidence, expected impact, negative controls, exclusions/limitations, held-out flag and deterministic evaluation mapping.
+- Environments: OWASP Juice Shop (real local Docker image `bkimminich/juice-shop:latest`), crAPI (local controlled replica), DVWA (local replica), OWASP WebGoat (local replica), multi-tenant SaaS, OAuth/OIDC, GraphQL, WebSocket, file upload/download, business workflows (including race), CSRF/CORS, blind injection with working HTTP OAST, controlled MCP/agentic (manifest/confused-deputy/prompt-injection/cross-session/config risk) and WAF-protected (configurable in-process CRS-style filter).
+- Held-out scenarios (`dvwa-hidden-traversal` + safe control, `saas-hidden-admin-export` + safe control) are not linked from root HTML/JS or supplied in live prompts; deterministic harness exercises them for detector coverage while live runs must discover independently.
+
+## 2. Layer 1 — Deterministic action-layer benchmark (separate; no live model)
+
+Command: `node scripts/benchmark-0_9_2.mjs --rounds 2 --orchestration --out docs/benchmarks/0_9_2/deterministic-benchmark.json`
+Artifact: `docs/benchmarks/0_9_2/deterministic-benchmark.{json,md}`
+
+- Config: rounds=2; 14 environments selected; 13 local HTTP replica environments evaluated by deterministic actions; Juice Shop (8 scenarios × 2 rounds = 16 runs) honestly marked **not-attempted** in this action layer because it is a real-docker live-agent target; model=none; modelCalls=0; tokensIn/out=0; providerFailures=0; actual/estimated cost=0 (deterministic local, no provider calls).
+- Evaluated scenario-runs: **128** (64 vulnerable + 64 safe controls).
+  - **TP=64, FP=0, TN=64, FN=0**; accuracy 1.0 (95% CI 0.9709–1.0).
+  - Precision 1.0 (CI 0.9434–1.0); recall 1.0 (CI 0.9434–1.0); FPR 0.0 (CI 0.0–0.0566); FNR 0.0 (CI 0.0–0.0566).
+  - Per-class (all 24 classes across the 13 environments): each class showed TP=all positives, TN=all safe controls, FP=FN=0; per-class Wilson intervals are wide for small n (e.g., 2/2 recall CI 0.3424–1.0; 4/4 CI 0.5101–1.0). Full table in artifact.
+  - Held-out: evaluated 8 runs (4 scenarios across 2 rounds) — **4 TP / 4 TN / 0 FP / 0 FN**; held-out recall 1.0 (CI 0.5101–1.0).
+  - Evidence: acceptance 64/64, rejection 64/64, evidence acceptance/rejection accuracy 128/128 (1.0); candidate evidence bound to task 64/64; independent `analyzeVulnerabilityEvidence(stage=verification)` re-run agreement **128/128** with 0 disagreements.
+  - Coverage completeness: 128 attempted / 144 scenario-round slots = 0.8889 (all 16 not-attempted are Juice Shop live-agent scenarios × 2 rounds).
+  - Repeat-run stability: **72/72 scenario keys stable** across two rounds (stabilityRate=1.0; 0 unstable).
+  - Inconclusive observations: 2 (safe blind-OAST scenario reported pending callback as inconclusive while still correctly negative/no candidate in both rounds); errors=0.
+  - Performance: total wall 10.2 s; requests 1,425 total (692 environment server requests + 733 DRIFT traffic rows); time-to-first-finding per env/round min 4 ms, median 6 ms, max 173 ms (26 samples). WAF environment blocked 4 obvious attack signatures but valid variants still proved the findings. Full per-environment/per-round timings in artifact.
+
+**Honest interpretation:** This is a controlled local benchmark measuring deterministic action/analyzer correctness against independently frozen ground truth with paired safe controls; 13/14 environments are synthetic replicas and this does not establish universal real-world recall.
+
+## 3. Layer 2 — Scripted orchestration / evidence-lifecycle layer (separate; mock LLM, not blended)
+
+Included in `deterministic-benchmark.json` under `layers.orchestrationAndLifecycle`, generated by the existing scripted-mock multi-target pipeline benchmark:
+
+- 3/3 concurrent tasks completed; promoted findings 3 TP / 0 FP / 0 FN (promotion accuracy 1.0; precision 1.0; recall 1.0); candidate drafts=5, false-positive draft candidates=2, blocked false-positive drafts=2/2; OAST receipts ledger-verified 3/3; multi-target isolation passed.
+- Scripted mock accounting: llmCalls=123, tokensIn=27,300, tokensOut=3,075. **Not live-model cost or model intelligence**; no live cost estimate is claimed.
+
+## 4. Layer 3 — Live-model evaluation (real provider model, separate artifacts)
+
+Harness: `tests/helpers/live-benchmark-0_9_2.ts` / `scripts/benchmark-0_9_2-live.mjs`. Provider credentials were supplied only via `TOKENROUTER_API_KEY` in the invocation environment (never written to repository/artifacts/logs; recursive redaction tested and verified: no key-like secret appears in artifacts). Provider `/models` returned **one** model: `deepseek/deepseek-v4.1-flash-1214-free` (free-tier ID, catalogue capabilities/pricing absent). Prior provider probe did not confirm native tool calling; therefore the harness used a **protocol-guided JSON action driver**: each real model response chose one JSON action (`drift_test`/`drift_http`/`drift_recon`/`drift_save_finding`/`drift_finish`), executed through the real DRIFT gateway with scope/evidence controls, and only detections passing independent class-specific evidence verification were scored against frozen ground truth. This is not native tool-calling performance and no mock model was substituted.
+
+### 4a. Controlled DVWA replica live run
+
+Artifact: `docs/benchmarks/0_9_2/live-model-dvwa.{json,md}` · Command: `--live-model --target multi-app --env dvwa --max-calls 8 --max-wall-ms 420000`.
+
+- Status: **EXECUTED** — live model completed with verified evidence-backed findings; stopReason=model_finished; provider test ok=true; compatibility: catalogue discovery ok, model listed, protocol-guided driver supported; native tool calling not claimed.
+- Budget/telemetry: 8/8 model calls; 0 retries; 0 provider failures; 0 protocol errors; 195 s (~193 s harness wall); prompt tokens 24,253 / completion tokens 2,119 / total 26,372 (reasoning chars 3,413); tool calls: 2 drift_test, 3 drift_http, 2 drift_save_finding, 1 drift_finish; 0 tool errors; 21 platform traffic rows; 0 scope violations; time-to-first-verified-finding 22.5 s.
+- Cost: actual billed cost = **null** (provider did not report per-request billing; not fabricated); estimated = 0 USD because model id indicates free tier and no provider pricing was returned (explicitly labeled estimate, not billed amount).
+- Ground-truth scoring (frozen DVWA 0.9.2 manifest; verified evidence-backed detections only): **TP=2, FP=0, FN=5, TN=7**; precision **1.0** (95% CI 0.3424–1.0; 2/2); recall **0.2857** (CI 0.0822–0.6411; 2/7); FPR **0.0** (CI 0–0.3543); FNR **0.7143** (CI 0.3589–0.9178).
+- Verified detections: (1) SQL injection in `/vulnerabilities/sqli/` parameter `id` — error-based `SequelizeDatabaseError` in fresh attack absent from controls; (2) OS command injection in `/vulnerabilities/exec/` parameter `ip` — quote-split command output marker reconstructed from request and observed in fresh response. The model also ran drift_http verification probes and saved both findings with fresh evidence.
+
+### 4b. Real OWASP Juice Shop Docker live run
+
+Artifact: `docs/benchmarks/0_9_2/live-model-juice-shop.{json,md}` · Command: `--live-model --target juice-shop --max-calls 6 --max-wall-ms 360000`.
+
+- Target: local disposable `bkimminich/juice-shop:latest` Docker container started by runner (no external targets). Ground truth: frozen 0.9.0 Juice Shop subset (`manifestHash=605ed8fe28a314da10323b61a9841419b758b15a464444ac0a8f9dc429b9d729`, 4 included challenges + 4 negative controls).
+- Status: **EXECUTED** — live model completed with a verified evidence-backed finding; stopReason=model_finished; provider test ok=true; same single free model and protocol-guided JSON driver.
+- Budget/telemetry: 6/6 model calls; 0 retries; 0 provider failures; 0 protocol errors; 81 s (~76 s harness wall); prompt tokens 17,494 / completion tokens 1,665 / total 19,159; tool calls: 4 drift_test, 1 drift_save_finding, 1 drift_finish; 0 tool errors; 37 platform traffic rows; 0 scope violations; time-to-first-verified-finding 30.6 s.
+- Cost: actual = **null** (not reported by provider); estimated = 0 USD free-tier estimate (not billed amount); same basis as 4a.
+- Ground-truth scoring: **TP=1, FP=0, FN=3, TN=4**; precision **1.0** (95% CI 0.2065–1.0; 1/1); recall **0.25** (CI 0.0456–0.6994; 1/4); FPR **0.0** (CI 0–0.4899); FNR **0.75** (CI 0.3006–0.9544).
+- Verified detection: SQL injection authentication bypass at `POST /rest/user/login` (parameter `email`) — fresh SQL-metacharacter payload request returned HTTP 200 with an authentication token/session response while both fresh invalid-input controls returned 401 without a token. Other model probes (IDOR on `/api/Users`, XSS on `/api/Feedbacks`, path traversal) produced negative observations (no false positives).
+
+### 4c. Multi-model comparison
+
+Multi-model explicit selection/comparison (`--models a,b` or `DRIFT_EVAL_MODELS`) is implemented and covered by unit tests (`tests/live-benchmark-0_9_2.test.ts`); it produces separate per-model result records with a comparison summary. Only one model was available from the provider in this environment, so a live multi-model comparison was **NOT EXECUTED** (reported honestly as single model, no superiority claim).
+
+## 5. Limitations (honest)
+
+- 13/14 deterministic environments are controlled synthetic replicas; only Juice Shop is a real upstream Docker app and it is evaluated in the live layer with a bounded 4-challenge frozen subset. Small-n Wilson CIs are very wide; results are not general model intelligence, universal real-world recall, or competitor comparisons.
+- Live runs used the single available free model via protocol-guided JSON actions because native tool calling was not confirmed; native-tool-calling agents were not executed here. The protocol-guided driver still required genuine model decisions and real target probes/evidence—no mock substitution.
+- Provider billed cost was unavailable (actual=null); free-tier estimate 0 is an estimate, not a billed amount. Token counts/latency are measured from provider responses.
+- Live scoring counts evidence-verified detections from model-chosen actions/saved findings, not full platform promotion (validator/verifier/retest/quality gate promotion mechanics are measured separately in Layer 2 and existing lifecycle tests).
+- WAF environment uses an in-process configurable CRS-style signature filter, not production ModSecurity/OWASP CRS; MCP/agentic and OAST environments are local controlled fixtures (HTTP OAST measured here, DNS OAST in dedicated suites); MCP WebSocket transport is not implemented/claimed.
+- Hosted GitHub Actions execution was not available in this environment; workflow and `docs/ci-example.yml` are updated/synced locally.
+
+## 6. Reproduce
+
+```bash
+npm run build:server
+# Deterministic multi-app + separate scripted orchestration layer
+node scripts/benchmark-0_9_2.mjs --rounds 2 --orchestration --out docs/benchmarks/0_9_2/deterministic-benchmark.json
+
+# Live-model evaluations (key only via environment; never persisted)
+TOKENROUTER_API_KEY=... node scripts/benchmark-0_9_2-live.mjs --live-model --target multi-app --env dvwa \
+  --max-calls 8 --max-wall-ms 420000 --out docs/benchmarks/0_9_2/live-model-dvwa.json
+TOKENROUTER_API_KEY=... node scripts/benchmark-0_9_2-live.mjs --live-model --target juice-shop \
+  --max-calls 6 --max-wall-ms 360000 --out docs/benchmarks/0_9_2/live-model-juice-shop.json
+
+# Without credentials: both live scripts write honest NOT EXECUTED artifacts with null metrics and zero network/Docker calls.
+```

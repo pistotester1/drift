@@ -183,7 +183,7 @@ export function createPlatform(opts: CreatePlatformOptions): Platform {
   const planner = new PlannerService({ exploration, coverage, assets, findings, knowledge, collab, plannerCycles });
   const fpPatterns = new FpPatternRepo(db);
   const falsePositive = new FalsePositiveIntelligenceService({ findings, lifecycleEvents, patterns: fpPatterns });
-  const fpMining = new DiscoveredPatternMiner({ falsePositive, patterns: fpPatterns });
+  const fpMining = new DiscoveredPatternMiner({ falsePositive, patterns: fpPatterns, findings });
   const promptEval = new PromptEvaluationService({ prompts, findings, runs, tasks });
   const chainEngine = new ChainEngine({ chains, findings, assets, coverage, knowledge, cache: analysisCache });
   const impactEngine = new ImpactEngine({ impact, findings, traffic, tasks, coverage, assets, knowledge, chains, oast, cache: analysisCache });

@@ -45,3 +45,19 @@ export async function fpDismiss(client: ApiClient, id: string, opts: CliOptions 
   if (opts.json) { printJson(res); return; }
   process.stdout.write(`${pc.green('Discovered pattern dismissed')}: ${res.pattern.id} — kept for audit; it will not influence lessonsFor().\n`);
 }
+
+export async function fpImpact(client: ApiClient, opts: CliOptions): Promise<void> {
+  const data = await client.get<any>('/api/fp/lessons-impact');
+  if (opts.json) { printJson(data); return; }
+  process.stdout.write(`\n${pc.bold('False-positive lesson impact evaluation')} — rejectedMembers=${data.analyzedRejectedMembers} promoted=${data.analyzedPromotedFindings} confirmedDiscovered=${data.confirmedDiscoveredCount}\n`);
+  process.stdout.write(`  confirmed patterns matching rejected corpus=${data.confirmedPatternsMatchedRejected}; potential overreach=${data.confirmedPatternsWithPotentialOverreach}; deterministic detector affected=${data.deterministicDetectorAffected}\n`);
+  if ((data.discoveredLessons ?? []).length) {
+    process.stdout.write(table(['ID', 'Status', 'Category', 'Members', 'Rejected matches', 'Promoted matches', 'Overreach?'], data.discoveredLessons.map((p: any) => [p.id, p.status, p.category, p.memberCount, p.matchedRejectedMembers, p.promotedFindingsMatched, p.possibleOverreach ? 'YES' : 'no'])) + '\n');
+  }
+}
+export async function fpConflicts(client: ApiClient, opts: CliOptions): Promise<void> {
+  const data = await client.get<any>('/api/fp/conflicts');
+  if (opts.json) { printJson(data); return; }
+  if (!(data.conflicts ?? []).length) { process.stdout.write('No contradictory confirmed/dismissed discovered lessons detected.\n'); return; }
+  process.stdout.write(table(['A', 'B', 'Similarity', 'Reason'], data.conflicts.map((c: any) => [c.aId, c.bId, c.similarity, truncate(c.reason, 80)])) + '\n');
+}

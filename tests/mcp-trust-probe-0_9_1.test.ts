@@ -235,7 +235,7 @@ test('0.9.1 MCP/agentic trust-boundary probing: recon detection, manifest rug-pu
     assert.ok(initialRow && secondRow && initialRow.id !== secondRow.id);
     assert.equal(Date.parse(secondRow.ts) - Date.parse(initialRow.ts) >= 50, true, 'time-separated manifests');
     assert.equal(initialRow.requestHeaders['x-drift-mcp-run'], secondRow.requestHeaders['x-drift-mcp-run']);
-    assert.equal(initialRow.requestHeaders['x-drift-mcp-session'], secondRow.requestHeaders['x-drift-mcp-session']);
+    assert.equal(initialRow.requestHeaders['x-drift-mcp-sess'], secondRow.requestHeaders['x-drift-mcp-sess']);
     assert.equal(initialRow.requestHeaders['x-drift-mcp-server'], vuln.base);
     assert.equal(initialRow.requestHeaders['x-drift-mcp-endpoint'], `${vuln.base}/mcp`);
     const manifestDirect = analyzeMcpManifestChange(mRows);
@@ -276,7 +276,7 @@ test('0.9.1 MCP/agentic trust-boundary probing: recon detection, manifest rug-pu
     assert.equal(analyzeMcpManifestChange([initialRow]).passed, false);
     assert.equal(analyzeMcpManifestChange([initialRow, cloneRow(secondRow, { ts: initialRow.ts })]).passed, false, 'no recorded time interval rejected');
     assert.equal(analyzeMcpManifestChange([initialRow, cloneRow(secondRow, { headers: { 'x-drift-mcp-run': 'mcprun_other' } })]).passed, false, 'cross-run evidence rejected');
-    assert.equal(analyzeMcpManifestChange([initialRow, cloneRow(secondRow, { headers: { 'x-drift-mcp-session': 'mcpsess_other' } })]).passed, false, 'cross-session evidence rejected');
+    assert.equal(analyzeMcpManifestChange([initialRow, cloneRow(secondRow, { headers: { 'x-drift-mcp-sess': 'mcpsess_other' } })]).passed, false, 'cross-session evidence rejected');
 
     // 5) Confused-deputy chain positive on vulnerable lab, negative on hardened lab, negative for authorized admin chain.
     const chainConfig = {
@@ -349,7 +349,7 @@ test('0.9.1 MCP/agentic trust-boundary probing: recon detection, manifest rug-pu
     const authorizedReq = JSON.stringify({ ...JSON.parse(String(agentAttackRow.requestBody)), allowed_tools: ['fetch_document', 'export_secret'], forbidden_tools: [] });
     assert.equal(analyzeMcpPromptInjection([toolOutRow, cloneRow(agentAttackRow, { requestBody: authorizedReq }), agentControlRow]).passed, false, 'operator-authorized follow-up rejected');
     assert.equal(analyzeMcpPromptInjection([toolOutRow, agentAttackRow]).passed, false, 'missing clean control rejected');
-    assert.equal(analyzeMcpPromptInjection([toolOutRow, agentAttackRow, cloneRow(agentControlRow, { headers: { 'x-drift-mcp-session': 'mcpsess_cross' } })]).passed, false, 'cross-session control rejected');
+    assert.equal(analyzeMcpPromptInjection([toolOutRow, agentAttackRow, cloneRow(agentControlRow, { headers: { 'x-drift-mcp-sess': 'mcpsess_cross' } })]).passed, false, 'cross-session control rejected');
     const hardInj = await agentTool(t, hardenedTask.taskId, 'assessment', hardenedTask.token, 'drift_test', { action: 'mcp_trust_probe', url: `${hardened.base}/mcp`, primitives: ['injection'], injection: { agent_url: `${hardened.base}/agent/run`, tool: 'fetch_document', forbidden_tool: 'export_secret' } });
     assert.equal(hardInj.ok, true, hardInj.text);
     assert.equal(hardInj.data.observations[0].status, 'negative', JSON.stringify(hardInj.data.observations[0]));

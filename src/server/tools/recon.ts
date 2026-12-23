@@ -437,6 +437,10 @@ async function crawlSite(startUrl: string, args: Record<string, unknown>, ctx: R
   const scripts = new Set<string>();
   const forms: Array<DiscoveredForm> = [];
   const sourceMaps = new Set<string>();
+  const webSocketEndpoints = new Set<string>();
+  const spaRoutes = new Set<string>();
+  const apiVersionEndpoints = new Set<string>();
+  const hiddenInputs: Array<{ name: string; value?: string; formAction: string }> = [];
   const endpoints = new Map<string, { endpoint: string; source: string; methods: string[]; context?: string }>();
   const parameters = new Map<string, { name: string; source: string; kind: string; endpoint?: string }>();
   const errors: Array<{ url: string; error: string }> = [];
@@ -467,8 +471,18 @@ async function crawlSite(startUrl: string, args: Record<string, unknown>, ctx: R
     for (const s of parsed.scripts) if (new URL(s).origin === startOrigin) scripts.add(s);
     for (const sm of parsed.sourceMaps) if (new URL(sm).origin === startOrigin) sourceMaps.add(sm);
     for (const f of parsed.forms) forms.push(f);
-    for (const ep of parsed.endpoints) addEndpoint(ep.endpoint, ep.source, [], ep.context);
+    for (const ep of parsed.endpoints) { addEndpoint(ep.endpoint, ep.source, [], ep.context); if (/(?:^|\/)v\d+(?:\/|\?|$)|\/api\/v\d+/i.test(ep.endpoint)) apiVersionEndpoints.add(ep.endpoint); }
     for (const p of parsed.parameters) addParam(p.name, p.source, p.kind, p.endpoint);
+    for (const h of parsed.hiddenInputs) hiddenInputs.push(h);
+    for (const ws of parsed.webSocketEndpoints) {
+      try { const wu = new URL(ws); const httpOrigin = wu.origin.replace(/^ws/, 'http'); if (httpOrigin !== startOrigin) continue; webSocketEndpoints.add(ws); addEndpoint(wu.pathname, ws, ['GET'], 'websocket endpoint discovered in HTML/inline script'); } catch { /* ignore */ }
+    }
+    for (const spa of parsed.spaRoutes) {
+      if (!spa.startsWith('/')) continue;
+      spaRoutes.add(spa);
+      const cleanPath = spa.split('?')[0] ?? spa;
+      addEndpoint(cleanPath.startsWith('/#/') ? cleanPath.slice(1) : cleanPath, finalUrl, ['GET'], 'SPA route discovered in HTML/script');
+    }
     for (const l of parsed.links) {
       try {
         const u = new URL(l.href);
@@ -516,12 +530,18 @@ async function crawlSite(startUrl: string, args: Record<string, unknown>, ctx: R
         } catch { /* ignore invalid source map URL */ }
       }
       const analyzed = analyzeJsSource(js.body, js.final_url ?? scriptUrl);
-      for (const ep of analyzed.endpoints) addEndpoint(ep.endpoint, ep.source, ep.methods, ep.context);
+      for (const ep of analyzed.endpoints) { addEndpoint(ep.endpoint, ep.source, ep.methods, ep.context); if (/(?:^|\/)v\d+(?:\/|\?|$)|\/api\/v\d+/i.test(ep.endpoint)) apiVersionEndpoints.add(ep.endpoint); }
+      for (const ws of analyzed.webSocketEndpoints) {
+        try { const wu = new URL(ws); const httpOrigin = wu.origin.replace(/^ws/, 'http'); if (httpOrigin !== startOrigin) continue; webSocketEndpoints.add(ws); addEndpoint(wu.pathname, ws, ['GET'], 'websocket endpoint discovered in JS'); } catch { /* ignore */ }
+      }
+      for (const spa of analyzed.spaRoutes) { if (!spa.startsWith('/')) continue; spaRoutes.add(spa); addEndpoint(spa.startsWith('/#/') ? spa.slice(1) : spa.split('?')[0] || spa, js.final_url ?? scriptUrl, ['GET'], 'SPA route discovered in JS'); }
     } catch { /* ignore individual script failures */ }
   }
   return {
     url: startUrl, pagesVisited: pages.length, maxPages, maxDepth,
     pages, scripts: [...scripts], forms, sourceMaps: [...sourceMaps],
+    webSocketEndpoints: [...webSocketEndpoints], spaRoutes: [...spaRoutes], apiVersionEndpoints: [...apiVersionEndpoints],
+    hiddenInputs: hiddenInputs.slice(0, 300),
     endpoints: [...endpoints.values()], parameters: [...parameters.values()],
     errors,
     note: 'GET-only same-origin crawl using an HTML parser; forms, links, scripts, source maps and parameters are extracted and scope-checked. Links to other hosts are not followed.',
@@ -538,6 +558,9 @@ async function jsAnalysis(args: Record<string, unknown>, ctx: ReconContext): Pro
   const endpoints = new Map<string, JsEndpoint>();
   const secrets: Array<Record<string, string>> = [];
   const sourceMaps = new Set<string>();
+  const webSocketEndpoints = new Set<string>();
+  const spaRoutes = new Set<string>();
+  const apiVersionEndpoints = new Set<string>();
   const scanned: Array<Record<string, unknown>> = [];
   const sourceMapAnalysis: Array<Record<string, unknown>> = [];
   const dynamicChunks = new Set<string>();
@@ -555,6 +578,12 @@ async function jsAnalysis(args: Record<string, unknown>, ctx: ReconContext): Pro
     addEndpoints(analysis.endpoints);
     for (const s of analysis.secrets) if (secrets.length < 40) secrets.push(s);
     for (const sm of analysis.sourceMaps) sourceMaps.add(sm);
+    for (const ws of analysis.webSocketEndpoints) {
+      webSocketEndpoints.add(ws);
+      try { const u = new URL(ws); addEndpoints([{ endpoint: u.pathname, source: base, methods: ['GET'], kind: 'websocket', confidence: 'medium', context: 'websocket endpoint discovered in JS' }]); } catch { /* ignore */ }
+    }
+    for (const spa of analysis.spaRoutes) { spaRoutes.add(spa); if (spa.startsWith('/')) addEndpoints([{ endpoint: spa.startsWith('/#/') ? spa.slice(1) : spa.split('?')[0] || spa, source: base, methods: ['GET'], kind: 'spa', confidence: 'low', context: 'SPA route discovered in JS' }]); }
+    for (const v of analysis.apiVersionEndpoints) apiVersionEndpoints.add(v);
     for (const ch of analysis.dynamicChunks) dynamicChunks.add(ch);
     for (const g of analysis.graphqlOperations) graphqlOperations.push(g);
     for (const c of analysis.comments.slice(0, 10)) comments.push(`${base}: ${c}`);
@@ -579,6 +608,9 @@ async function jsAnalysis(args: Record<string, unknown>, ctx: ReconContext): Pro
     endpoints: [...endpoints.values()],
     secrets,
     sourceMaps: [...sourceMaps],
+    webSocketEndpoints: [...webSocketEndpoints],
+    spaRoutes: [...spaRoutes],
+    apiVersionEndpoints: [...apiVersionEndpoints],
     sourceMapAnalysis,
     dynamicChunks: [...dynamicChunks].slice(0, 80),
     graphqlOperations: [...new Map(graphqlOperations.map((g) => [`${g.type}:${g.name}`, g])).values()],

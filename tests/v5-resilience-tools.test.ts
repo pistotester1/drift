@@ -110,7 +110,7 @@ test('v5 DB migration: v4 and v3 fixture databases upgrade idempotently to schem
   t = await startTestServer({ dataDir: dataDir4 });
   try {
     const version = t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`);
-    assert.equal(version?.value, '10');
+    assert.equal(version?.value, '11');
     assert.equal(t.platform.projects.get(ids.proj)?.name, 'Migration v4 project');
     assert.equal(t.platform.tasks.get(ids.task)?.title, 'Migration v4 task');
     const migratedFinding = t.platform.findings.get(ids.finding)!;
@@ -143,6 +143,8 @@ test('v5 DB migration: v4 and v3 fixture databases upgrade idempotently to schem
   {
     const db = new Database(path.join(dataDir3, 'drift.db'));
     db.exec('PRAGMA foreign_keys = OFF;');
+    // Simulate a genuine v3 database: newer additive indexes that reference v4+ columns must not exist in v3.
+    db.exec('DROP INDEX IF EXISTS idx_findings_task_lifecycle; DROP INDEX IF EXISTS idx_findings_project_lifecycle;');
     for (const table of ['planner_cycles', 'playbook_loads', 'exploration_edges', 'exploration_nodes', 'collab_messages', 'chain_components', 'chains', 'impact_assessments', 'policies', 'prompt_versions', 'conversation_messages', 'conversations']) {
       db.exec(`DROP TABLE IF EXISTS ${table};`);
     }
@@ -159,7 +161,7 @@ test('v5 DB migration: v4 and v3 fixture databases upgrade idempotently to schem
   t = await startTestServer({ dataDir: dataDir3 });
   try {
     const version = t.platform.db.get<{ value: string }>(`SELECT value FROM schema_meta WHERE key = 'schema_version'`);
-    assert.equal(version?.value, '10');
+    assert.equal(version?.value, '11');
     assert.equal(t.platform.projects.get(proj3.id)?.name, 'Migration v3 project');
     const ft = t.platform.findings.get(f3.id)!;
     assert.equal(ft.title, 'Preserved v3 finding');

@@ -85,6 +85,17 @@ Environment hints:
 
 v5 test suites are deterministic and local; optional live TokenRouter test remains skip-gated without `TOKENROUTER_API_KEY`. Real external binary tests use operator-installed binaries; adapter mock tests remain in `tests/v3-adapters.test.ts`.
 
+## 0.9.2 test suites
+
+| File | Type | Coverage |
+| --- | --- | --- |
+| `tests/benchmark-0_9_2.test.ts` | Unit/Benchmark | Frozen 14-environment/72-scenario manifests/hashes/tamper rejection, held-out controls, repeated deterministic runner subset metrics, separated layers, Wilson CIs/evidence/verification/stability |
+| `tests/robustness-0_9_2.test.ts` | Integration/Unit | Blind SQLi timing repeatability (single anomaly rejected), SQLi auth-bypass + JSON baseline handling, CSRF probe positive/negative + analyzer, discovery extraction, FP poisoning/conflicts/privacy/traceability/lesson-impact, schema v11 indexes/query plan/idempotent restart |
+| `tests/live-benchmark-0_9_2.test.ts` | Unit | Env-only config/multi-model selection, action JSON parsing, retry/timeout/failure classification, budgets, missing-credential/not-requested/target-unavailable NOT EXECUTED honesty, secret redaction |
+| `tests/mcp-expanded-0_9_2.test.ts` | Integration | Streamable HTTP/SSE parsing, single-turn + cross-session persisted injection, confined stdio client scrub/timeout/cleanup, suspicious configuration/excessive permissions/missing confirmation classification, agent identity confusion/cross-tenant permission bypass hardened control |
+
+Benchmark/live scripts: `scripts/benchmark-0_9_2.mjs` (deterministic + optional scripted orchestration layer) and `scripts/benchmark-0_9_2-live.mjs` (env-key opt-in live evaluation, multi-model support). See `docs/BENCHMARK_0_9_2.md` and `docs/benchmarks/0_9_2/`.
+
 ## Recent test evidence
 
 See [TEST_REPORT.md](TEST_REPORT.md) for the final counts and logs from the completed run, and [WINDOWS_TESTING.md](WINDOWS_TESTING.md) for Windows/Wine details.

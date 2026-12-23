@@ -15,7 +15,7 @@ import { adaptersList, adaptersRun, evidenceCreate, evidenceList, evidenceShow, 
 import { identitiesAdd, identitiesList, identitiesRefresh, identitiesRemove } from './commands/identities.js';
 import { oastAllocate, oastAllocateDns, oastInteractions, oastInteractionsDns, oastList, oastPoll, oastPollDns, oastReceipt, oastReceiptDns, oastRevoke, oastRevokeDns } from './commands/oast.js';
 import { benchmarkView, candidatesList, candidatesShow, chainsGraph, chainsList, chainsPropose, chainsShow, conversationsCreate, conversationsDelete, conversationsList, conversationsSend, conversationsShow, explorationView, impactsList, impactsPropose, impactsShow, playbooksList, policiesAdd, policiesDelete, policiesDiscover, policiesList, policiesShow, policiesUpdate, promptsAb, promptsEval, promptsHistory, promptsList, promptsOutcomes, promptsShow } from './commands/v4.js';
-import { fpConfirm, fpDiscovered, fpDismiss, fpMine } from './commands/fp.js';
+import { fpConfirm, fpConflicts, fpDiscovered, fpDismiss, fpImpact, fpMine } from './commands/fp.js';
 import { rolesAudit, rolesTelemetry } from './commands/roles.js';
 
 function collect(value: string, previous: string[]): string[] {
@@ -959,6 +959,14 @@ export function buildProgram(): Command {
       const g = globals(cmd);
       await fpDiscovered(await getClient(g), { ...g, status: opts.status, category: opts.category, limit: intOpt(opts.limit) });
     }));
+  fpCmd
+    .command('impact')
+    .description('Evaluate confirmed/curated lesson coverage of rejected corpus, potential overreach on promoted findings and recall safety')
+    .action(action(async (_opts, cmd) => fpImpact(await getClient(globals(cmd)), globals(cmd))));
+  fpCmd
+    .command('conflicts')
+    .description('List contradictory confirmed/dismissed similar discovered patterns requiring operator resolution')
+    .action(action(async (_opts, cmd) => fpConflicts(await getClient(globals(cmd)), globals(cmd))));
   fpCmd
     .command('confirm <id>')
     .description('Human-confirm a pending discovered pattern so lessonsFor() includes it tagged [discovered]')

@@ -90,6 +90,34 @@ export class RunRepo {
     return this.update(id, { status, error, endedAt: nowIso() });
   }
 
+  /** Per-role token/run telemetry from the persisted task_runs ledger (actual measured tokens where present). */
+  roleTelemetry(filter: { taskId?: string } = {}): Array<{ promptRole: string; role: string; specialistType: string; runs: number; turns: number; tokensIn: number; tokensOut: number; totalTokens: number; avgTokensIn: number; avgTokensOut: number; avgTurns: number; tokensCacheRead: number; tokensCacheWrite: number; costUsd: number; costBasis: string; measured: true }> {
+    const where = filter.taskId ? 'WHERE task_id = ?' : '';
+    const params = filter.taskId ? [filter.taskId] : [];
+    const rows = this.db.all<{ prompt_role: string; role: string; specialist_type: string; runs: number; turns: number; tokens_in: number; tokens_out: number; tokens_cache_read: number; tokens_cache_write: number; cost: number; cost_bases: string }>(
+      `SELECT COALESCE(NULLIF(agent_role, ''), role) AS prompt_role, role, specialist_type, COUNT(*) AS runs,
+        SUM(turns) AS turns, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out,
+        SUM(tokens_cache_read) AS tokens_cache_read, SUM(tokens_cache_write) AS tokens_cache_write, SUM(cost) AS cost,
+        GROUP_CONCAT(DISTINCT cost_basis) AS cost_bases
+       FROM task_runs ${where} GROUP BY prompt_role, role, specialist_type
+       ORDER BY (SUM(tokens_in) + SUM(tokens_out)) DESC, runs DESC, prompt_role ASC`,
+      ...params,
+    );
+    return rows.map((r) => {
+      const runs = Number(r.runs ?? 0);
+      const tokensIn = Number(r.tokens_in ?? 0);
+      const tokensOut = Number(r.tokens_out ?? 0);
+      return {
+        promptRole: String(r.prompt_role || r.role), role: String(r.role), specialistType: String(r.specialist_type ?? ''),
+        runs, turns: Number(r.turns ?? 0), tokensIn, tokensOut, totalTokens: tokensIn + tokensOut,
+        avgTokensIn: runs ? Math.round(tokensIn / runs) : 0, avgTokensOut: runs ? Math.round(tokensOut / runs) : 0,
+        avgTurns: runs ? Number((Number(r.turns ?? 0) / runs).toFixed(2)) : 0,
+        tokensCacheRead: Number(r.tokens_cache_read ?? 0), tokensCacheWrite: Number(r.tokens_cache_write ?? 0),
+        costUsd: Number(Number(r.cost ?? 0).toFixed(6)), costBasis: String(r.cost_bases ?? 'unknown'), measured: true as const,
+      };
+    });
+  }
+
   markInterrupted(taskId?: string): number {
     const ts = nowIso();
     const r = taskId

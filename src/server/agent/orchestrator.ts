@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Chain, CreateTaskInput, Finding, ImpactAssessment, Project, PromotionRetest, Retest, RunKind, RunStatus, ScopeEntry, Task, TaskEvent, TaskPhase, TaskProfile, ThinkingLevel } from '../../shared/types.js';
+import type { Chain, CreateTaskInput, Finding, ImpactAssessment, OrchestrationMode, Project, PromotionRetest, Retest, RunKind, RunStatus, ScopeEntry, Task, TaskEvent, TaskPhase, TaskProfile, ThinkingLevel } from '../../shared/types.js';
 import { TASK_PROFILES, TASK_STATUSES, TERMINAL_TASK_STATUSES, THINKING_LEVELS } from '../../shared/types.js';
 import { RuntimePaths } from '../config.js';
 import { EventBus } from '../events.js';
@@ -42,6 +42,7 @@ import type { ImpactEngine } from '../services/impact.js';
 import type { PlaybookLoadRepo } from '../repositories/playbooks.js';
 import type { FalsePositiveIntelligenceService } from '../services/false-positive.js';
 import type { TunnelProvisioner } from '../services/tunnel.js';
+import { deterministicTriageCandidate, LEAN_DELEGATION_BLOCKED_SPECIALISTS, normalizeOrchestrationMode } from '../services/lean-orchestration.js';
 
 export interface OrchestratorDeps {
   paths: RuntimePaths;
@@ -1145,6 +1146,10 @@ export class Orchestrator {
   // -------------------------------------------------------------------------
 
   /** Task-wide deterministic budget check: token, USD cost and wall-clock time budgets. */
+  private orchestrationMode(): OrchestrationMode {
+    try { return normalizeOrchestrationMode(this.deps.settings.get().orchestrationMode); } catch { return 'full'; }
+  }
+
   private taskBudgetExceeded(task: Task): { exceeded: boolean; kind?: 'tokens' | 'cost' | 'time'; reason?: string } {
     const settings = this.deps.settings.get();
     const tokensUsed = Number(task.tokensIn ?? 0) + Number(task.tokensOut ?? 0);
@@ -1929,8 +1934,9 @@ export class Orchestrator {
       }
 
       const cycleNumber = cyclesExecuted + 1;
+      const cycleMode = this.orchestrationMode();
       let plannerMetrics: Awaited<ReturnType<Orchestrator['runPlannerLlmReasoning']>> | null = null;
-      if (settings.plannerUseLlm !== false) {
+      if (settings.plannerUseLlm !== false && cycleMode !== 'lean') {
         try {
           plannerMetrics = await this.runPlannerLlmReasoning(taskId, cycleNumber);
         } catch (err) {
@@ -1938,6 +1944,8 @@ export class Orchestrator {
         }
         task = this.deps.tasks.get(taskId);
         if (!task || task.status !== 'running' || task.stopRequested) { stopReason = 'task_stopped'; break; }
+      } else if (settings.plannerUseLlm !== false && cycleMode === 'lean' && cycleNumber === 1) {
+        this.addEvent(taskId, { type: 'lean_planner_llm_disabled', level: 'info', source: 'planner', message: 'Lean orchestration mode: separate planner-model LLM cycles disabled; deterministic planner and Lead/planner context remain active.', data: { orchestrationMode: 'lean', plannerUseLlmSetting: true } });
       }
 
       const drained = this.drainPendingPlannerTriggers(taskId, 12);
@@ -1959,8 +1967,10 @@ export class Orchestrator {
         modelProposalErrors: plannerMetrics ? [...plannerMetrics.proposalErrors, ...(plannerMetrics.proposalsFound && !plannerMetrics.proposals.length ? ['planner model returned no valid structured proposals'] : !plannerMetrics.proposalsFound ? ['planner model returned narrative without structured proposals block'] : [])] : [],
       });
       cyclesExecuted++;
+      const leanPlan = cycleMode === 'lean';
       const plan = cycle.selected.filter((x) => {
         if (!x.node.specialist || !SPECIALISTS.some((sp) => sp.id === x.node.specialist)) return false;
+        if (leanPlan && LEAN_DELEGATION_BLOCKED_SPECIALISTS.has(x.node.specialist)) return false;
         const cur = this.deps.exploration.get(x.node.id);
         if (!cur || !['open', 'failed', 'claimed', 'in_progress'].includes(cur.status)) return false;
         return Number(cur.attempts ?? 0) < Math.max(1, Number(cur.maxAttempts ?? 2));
@@ -2044,7 +2054,51 @@ export class Orchestrator {
     }
   }
 
+  private async runDeterministicValidatorTriageStage(taskId: string, finding: Finding): Promise<void> {
+    const startedMs = Date.now();
+    let task = this.deps.tasks.get(taskId);
+    if (!task || task.status !== 'running') return;
+    this.deps.tasks.update(taskId, {
+      phase: 'verification', progress: Math.max(task.progress, 86), progressNote: `Deterministic lean triage: ${finding.id} (${trunc(finding.title, 80)})`,
+      currentAgent: 'deterministic-validator', runState: { ...task.runState, stage: 'validation_triage', orchestrationMode: 'lean' },
+    });
+    this.emitTask(taskId);
+    const policy = task.policyId ? this.deps.policies.get(task.policyId) : undefined;
+    const hydratedFinding = this.deps.findings.get(finding.id) ?? finding;
+    const triage = await deterministicTriageCandidate({ task, finding: hydratedFinding, policy });
+    const durationMs = Math.max(0, Date.now() - startedMs);
+    task = this.deps.tasks.get(taskId);
+    if (!task || task.status !== 'running') return;
+    const currentFinding = this.deps.findings.get(finding.id);
+    if (!currentFinding) return;
+    if (triage.decision === 'proceed') {
+      this.deps.findings.update(finding.id, { triageDecision: 'proceed', triagePlan: triage.validationPlan, triage: { ...triage, durationMs } as unknown as Record<string, unknown> });
+      this.deps.lifecycleEvents?.add({ findingId: finding.id, taskId, stage: 'validator_triage', decision: 'proceed', details: { mode: 'deterministic-lean', reasoning: triage.reasoning, validationPlan: triage.validationPlan, checks: triage.checks, durationMs }, actor: 'deterministic-validator' });
+      this.addEvent(taskId, { type: 'lean_triage_deterministic', level: 'info', source: 'deterministic-validator', message: `Lean deterministic triage PROCEED for ${finding.id} (${durationMs}ms, no LLM invocation)`, data: { findingId: finding.id, decision: 'proceed', durationMs, checks: triage.checks, mode: 'lean' } });
+      this.addEvent(taskId, { type: 'validator_triage_proceeded', level: 'info', source: 'validator', message: `Validator triage PROCEED for ${finding.id}; independent verification queue continues`, data: { findingId: finding.id, validationPlan: triage.validationPlan, mode: 'deterministic-lean', durationMs } });
+      this.emitTask(taskId);
+      return;
+    }
+    const decision = triage.decision;
+    const ts = nowIso();
+    const lc: Finding['lifecycle'] = decision === 'reject' ? 'rejected' : 'inconclusive';
+    const vs: Finding['verificationStatus'] = decision === 'reject' ? 'falsified' : 'inconclusive';
+    const reason = `Deterministic lean validator triage ${decision === 'reject' ? 'rejected' : 'needs more evidence for'} candidate before independent verification: ${triage.reasoning}`;
+    const gate = { decision: 'reject', eligible: false, score: 0, checks: [{ id: 'validator_triage', label: 'Validator triage proceeds with validation plan', passed: false, detail: reason, blocking: true }], reasons: [reason], cwe: currentFinding.cwe ?? '', suggestedCvss: null, suggestedVector: '', evaluatedAt: ts, evaluator: 'lean-deterministic-triage' };
+    this.deps.findings.update(finding.id, { verificationStatus: vs, lifecycle: lc, confidence: 'low', qualityGate: gate, triageDecision: decision, triage: { ...triage, durationMs } as unknown as Record<string, unknown> });
+    this.deps.lifecycleEvents?.add({ findingId: finding.id, taskId, stage: 'validator_triage', decision, details: { mode: 'deterministic-lean', reasoning: triage.reasoning, checks: triage.checks, durationMs }, actor: 'deterministic-validator' });
+    this.addEvent(taskId, { type: 'lean_triage_deterministic', level: 'info', source: 'deterministic-validator', message: `Lean deterministic triage ${decision.toUpperCase()} for ${finding.id} (${durationMs}ms, no LLM invocation)`, data: { findingId: finding.id, decision, durationMs, checks: triage.checks, mode: 'lean' } });
+    this.addEvent(taskId, { type: 'validator_triage_excluded', level: 'warn', source: 'validator', message: `Candidate ${finding.id} ${decision === 'reject' ? 'REJECTED' : 'NEEDS EVIDENCE'} at deterministic lean triage; not sent to verifier`, data: { findingId: finding.id, decision, reason, mode: 'deterministic-lean', durationMs } });
+    this.deps.bus.emit('candidate.updated', { findingId: finding.id, taskId, lifecycle: lc });
+    this.deps.bus.emit('finding.updated', { findingId: finding.id, taskId, projectId: currentFinding.projectId, lifecycle: lc });
+    this.emitTask(taskId);
+  }
+
   private async runValidatorTriageStage(taskId: string, finding: Finding): Promise<void> {
+    if (this.orchestrationMode() === 'lean') {
+      await this.runDeterministicValidatorTriageStage(taskId, finding);
+      return;
+    }
     const holder: { run: ActiveRun | null } = { run: null };
     await this.withControl(taskId, async () => {
       const t = this.deps.tasks.get(taskId);
@@ -2186,6 +2240,8 @@ export class Orchestrator {
   private async runPostVerificationStages(taskId: string): Promise<void> {
     let task = this.deps.tasks.get(taskId);
     if (!task || task.kind === 'retest' || task.status !== 'running') return;
+    const orchestrationMode = this.orchestrationMode();
+    const leanMode = orchestrationMode === 'lean';
     // ---- Chain analysis stage ----
     const chainProposals = this.deps.chainEngine.propose(task);
     for (const c of chainProposals) {
@@ -2193,6 +2249,16 @@ export class Orchestrator {
       this.recordPlannerTrigger(taskId, 'chain_discovered', { chainId: c.id, target: firstUrl, title: c.title, severity: c.severity }, 'chain_engine');
     }
     let proposedChains = this.deps.chains.list({ taskId, status: 'proposed', limit: 5 });
+    if (proposedChains.length && leanMode) {
+      const skippedIds: string[] = [];
+      for (const chain of proposedChains.slice(0, 5)) {
+        this.deps.chains.update(chain.id, { status: 'inconclusive', reasoning: 'Lean orchestration mode: deterministic chain proposals/ranking preserved, but dedicated LLM chain verification is disabled in lean mode; chain not promoted to verified.', limitations: 'No fresh complete-sequence chain verification in lean mode; prove in full mode or with independent evidence-backed review.' });
+        skippedIds.push(chain.id);
+      }
+      this.addEvent(taskId, { type: 'lean_chain_analysis_skipped', level: 'info', source: 'chain_analyst', message: `Lean orchestration mode: ${skippedIds.length} proposed chain(s) left inconclusive without LLM chain-analyst invocation; deterministic proposals/ranking retained`, data: { chainIds: skippedIds, deterministicProposals: chainProposals.length, mode: 'lean' } });
+      this.emitTask(taskId);
+      proposedChains = [];
+    }
     if (proposedChains.length) {
       await this.withControl(taskId, async () => {
         const t = this.deps.tasks.get(taskId);
@@ -2238,7 +2304,17 @@ export class Orchestrator {
     }
     // ---- Impact & escalation stage ----
     const impactProposals = this.deps.impactEngine.propose(task);
-    const proposedImpacts = this.deps.impact.list({ taskId, status: 'proposed', limit: 20 });
+    let proposedImpacts = this.deps.impact.list({ taskId, status: 'proposed', limit: 20 });
+    if (proposedImpacts.length && leanMode) {
+      const skippedImpacts: string[] = [];
+      for (const item of proposedImpacts.slice(0, 20)) {
+        this.deps.impact.update(item.id, { status: 'inconclusive', reasoning: 'Lean orchestration mode: deterministic impact proposals/ranking preserved, but dedicated LLM impact/escalation testing is disabled in lean mode; no additional impact demonstrated and no severity upgrade.', limitations: 'No dedicated LLM escalation test in lean mode; demonstrate in full mode with fresh evidence.' });
+        skippedImpacts.push(item.id);
+      }
+      this.addEvent(taskId, { type: 'lean_impact_analysis_skipped', level: 'info', source: 'impact_escalation', message: `Lean orchestration mode: ${skippedImpacts.length} impact hypothesis(es) left inconclusive without LLM impact-escalation invocation; deterministic proposals/ranking retained`, data: { assessmentIds: skippedImpacts, deterministicProposals: impactProposals.length, mode: 'lean' } });
+      this.emitTask(taskId);
+      proposedImpacts = [];
+    }
     if (proposedImpacts.length) {
       await this.withControl(taskId, async () => {
         const t = this.deps.tasks.get(taskId);
@@ -2287,7 +2363,7 @@ export class Orchestrator {
       const t = this.deps.tasks.get(taskId);
       if (!t || t.status !== 'running') return;
       this.deps.tasks.update(taskId, { phase: 'reporting', progress: Math.max(t.progress, 99), progressNote: 'Final evidence review and report generation', currentAgent: 'reporter' });
-      this.addEvent(taskId, { type: 'post_verification_stages_completed', level: 'info', source: 'system', message: 'Independent verification, automatic retesting, quality gate, chain analysis and impact assessment stages completed', data: { promoted: this.deps.findings.list({ taskId, lifecycle: 'promoted', limit: 1000 }).length, chainsVerified: this.deps.chains.list({ taskId, status: 'verified', limit: 1000 }).length, impactsDemonstrated: this.deps.impact.list({ taskId, status: 'demonstrated', limit: 1000 }).length } });
+      this.addEvent(taskId, { type: 'post_verification_stages_completed', level: 'info', source: 'system', message: `Independent verification, automatic retesting, quality gate and post-verification stages completed (${orchestrationMode} orchestration)`, data: { orchestrationMode, promoted: this.deps.findings.list({ taskId, lifecycle: 'promoted', limit: 1000 }).length, chainsVerified: this.deps.chains.list({ taskId, status: 'verified', limit: 1000 }).length, impactsDemonstrated: this.deps.impact.list({ taskId, status: 'demonstrated', limit: 1000 }).length } });
       this.emitTask(taskId);
     });
   }
@@ -2333,7 +2409,7 @@ export class Orchestrator {
         // Mandatory independent validator triage stage before any expensive verification.
         const settingsNow = this.deps.settings.get();
         if (settingsNow.validatorMandatory !== false && !finding.triageDecision) {
-          this.addEvent(taskId, { type: 'validator_triage_started', level: 'info', source: 'validator', message: `Mandatory validator triage started for ${finding.id}: ${finding.title}`, data: { findingId: finding.id } });
+          this.addEvent(taskId, { type: 'validator_triage_started', level: 'info', source: 'validator', message: `Mandatory validator triage started for ${finding.id}: ${finding.title}`, data: { findingId: finding.id, mode: this.orchestrationMode() === 'lean' ? 'deterministic-lean' : 'llm' } });
           await this.runValidatorTriageStage(taskId, finding);
           const afterTriage = this.deps.findings.get(finding.id);
           const taskAfterTriage = this.deps.tasks.get(taskId);
@@ -2536,6 +2612,11 @@ export class Orchestrator {
   async delegate(task: Task, session: AgentSessionInfo, args: Record<string, unknown>, signal?: AbortSignal): Promise<DelegateResult> {
     const spec = SPECIALISTS.find((sp) => sp.id === String(args.specialist ?? '').trim().toLowerCase());
     if (!spec) return { ok: false, text: `ERROR: unknown specialist "${String(args.specialist ?? '')}". Choose: ${SPECIALISTS.map((sp) => sp.id).join(', ')}.`, error: 'unknown specialist' };
+    if (this.orchestrationMode() === 'lean' && LEAN_DELEGATION_BLOCKED_SPECIALISTS.has(spec.id)) {
+      const leanMsg = `Specialist "${spec.title}" (${spec.id}) is not LLM-invoked in lean orchestration mode; deterministic planner/evidence/lifecycle/report functions cover this role. Use hunting specialists, verifier or retester (or switch orchestrationMode=full for optional escalation roles).`;
+      this.addEvent(task.id, { type: 'lean_delegation_blocked', level: 'warn', source: 'delegation', message: leanMsg, data: { specialist: spec.id, mode: 'lean' } });
+      return { ok: false, text: `ERROR: ${leanMsg}`, error: leanMsg, data: { leanBlocked: true, specialist: spec.id, orchestrationMode: 'lean' } };
+    }
     const assignment = String(args.assignment ?? '').trim();
     if (assignment.length < 12) return { ok: false, text: 'ERROR: assignment must be specific (at least 12 characters).', error: 'assignment too short' };
     const plannerNodeId = typeof args.planner_node_id === 'string' ? args.planner_node_id : undefined;

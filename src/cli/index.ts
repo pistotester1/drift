@@ -16,6 +16,7 @@ import { identitiesAdd, identitiesList, identitiesRefresh, identitiesRemove } fr
 import { oastAllocate, oastAllocateDns, oastInteractions, oastInteractionsDns, oastList, oastPoll, oastPollDns, oastReceipt, oastReceiptDns, oastRevoke, oastRevokeDns } from './commands/oast.js';
 import { benchmarkView, candidatesList, candidatesShow, chainsGraph, chainsList, chainsPropose, chainsShow, conversationsCreate, conversationsDelete, conversationsList, conversationsSend, conversationsShow, explorationView, impactsList, impactsPropose, impactsShow, playbooksList, policiesAdd, policiesDelete, policiesDiscover, policiesList, policiesShow, policiesUpdate, promptsAb, promptsEval, promptsHistory, promptsList, promptsOutcomes, promptsShow } from './commands/v4.js';
 import { fpConfirm, fpDiscovered, fpDismiss, fpMine } from './commands/fp.js';
+import { rolesAudit, rolesTelemetry } from './commands/roles.js';
 
 function collect(value: string, previous: string[]): string[] {
   return [...(previous ?? []), value];
@@ -896,6 +897,7 @@ export function buildProgram(): Command {
     .option('--reporter-model <model|default>', 'Model for reporter role')
     .option('--reporter-thinking <level>', 'Thinking level for reporter role')
     .addOption(new Option('--default-autonomy <mode>', 'Default autonomy mode for new tasks').choices(['guided', 'autonomous']))
+    .addOption(new Option('--orchestration-mode <mode>', 'LLM orchestration mode: full (default legacy roles) or lean (max 4 LLM role categories; deterministic validator triage)').choices(['full', 'lean']))
     .addOption(new Option('--plannerUseLlm <on|off>', 'Enable hybrid planner-model reasoning for autonomous tasks'))
     .addOption(new Option('--plannerMaxCycles <n>', 'Maximum planner cycles per task (0 = unlimited)'))
     .addOption(new Option('--maxParallelSpecialists <n>', 'Bounded parallel specialist dispatch (1-6)'))
@@ -925,6 +927,21 @@ export function buildProgram(): Command {
         await settingsSet(await getClient(g), { ...g, ...opts });
       }),
     );
+
+  // ---------------- Roles, telemetry & lean orchestration audit ----------------
+  const rolesCmd = program.command('roles').description('Role orchestration audit and measured per-role token telemetry from the task_runs ledger');
+  rolesCmd
+    .command('audit')
+    .description('List all 17 prompt roles with full/lean orchestration classification and token estimates')
+    .action(action(async (_opts, cmd) => rolesAudit(await getClient(globals(cmd)), globals(cmd))));
+  rolesCmd
+    .command('telemetry')
+    .description('Show measured per-role run/turn/input/output token telemetry (task_runs ledger)')
+    .option('--task <id>', 'Filter to one task')
+    .action(action(async (opts, cmd) => {
+      const g = globals(cmd);
+      await rolesTelemetry(await getClient(g), { ...g, task: opts.task });
+    }));
 
   // ---------------- False-positive pattern intelligence ----------------
   const fpCmd = program.command('fp').description('Discovered false-positive pattern mining and human review (pending candidates never affect lessons until confirmed)');

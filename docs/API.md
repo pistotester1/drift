@@ -19,6 +19,8 @@ Base URL defaults to `http://127.0.0.1:4310`. Responses are JSON unless noted. E
 | POST | `/api/fp/mine` | Run global cross-task rejection-reason mining; creates/updates pending candidates, never auto-confirms |
 | POST | `/api/fp/discovered/:id/confirm` | Operator confirm `{note?}`; final review decision (409 conflict, idempotent same); enables `[discovered]` lesson |
 | POST | `/api/fp/discovered/:id/dismiss` | Operator dismiss `{note?}`; final review decision; kept auditable, never influences lessons |
+| GET | `/api/roles/telemetry` | Measured per-role token/run telemetry from task_runs ledger (`task_id?`) |
+| GET | `/api/roles/audit` | 17-role audit registry with full/lean invocation classification, lean LLM slot count, token estimates and measured telemetry |
 | POST | `/api/impact-assessments/:id/apply-upgrade` | Apply severity upgrade ONLY from a completed `demonstrated` assessment with fresh evidence and higher advisory severity; hypothetical/`not_demonstrated` returns 400 |
 | GET/POST/PATCH | `/api/tasks/:id/exploration` | Existing exploration API now exposes v5 lease/hypothesis fields (claim/heartbeat via agent tool `drift_planner`; cycle via tool too) |
 | GET | `/api/tasks/:id` | Response adds `plannerCycles` and `playbookLoads` summaries alongside existing fields |
@@ -387,3 +389,12 @@ No new REST route was added in 0.7.1; the new classes are exposed through existi
 - `POST /api/fp/discovered/:id/confirm` and `/dismiss` — body `{note?}`; records reviewer (operator actor), note, `reviewedAt`; audits `fp.pattern_confirmed`/`fp.pattern_dismissed`, emits `fp.pattern_reviewed`. Pending -> confirmed/dismissed is final; conflicting re-review returns 409; same decision is idempotent; unknown id 404.
 - `GET /api/false-positive-intelligence` — existing summary plus `discoveredPatterns` counts; `lessons` include confirmed `[discovered]` entries and `[curated]` entries. Pending/dismissed never appear.
 - Schema v10 additive migration activates/ensures `fp_discovered_patterns` (released v9 migration history unchanged) with statuses `pending|confirmed|dismissed`.
+
+
+## Role audit, telemetry & lean orchestration (0.8.1)
+
+- `GET /api/roles/telemetry?task_id=<optional>` — returns `{generatedAt, source, taskId, roles, totals}`. Each role row: `promptRole`, `role`, `specialistType`, `runs`, `turns`, `tokensIn`, `tokensOut`, `totalTokens`, `avgTokensIn`, `avgTokensOut`, `avgTurns`, cache tokens, `costUsd`, `costBasis`, `measured:true`. 404 for unknown task_id. Source is the persisted `task_runs` ledger (measured provider/Pi usage; scripted-mock benchmark usage is not live-model cost).
+- `GET /api/roles/audit` — returns `{generatedAt, orchestrationMode, leanLlmRoleCap:4, leanLlmRoleCount, leanLlmSlots, roles}` where each role includes classification, reasoning, full/lean invocation, lean slot, `remainsLlmInvoked`, `estimatedBasePromptTokens` and optional matching measured telemetry.
+- Settings `orchestrationMode`: `'full'` (default) or `'lean'`; `PUT /api/settings {orchestrationMode}` validates and persists; invalid values return 400. Backward compatible; full-mode defaults unchanged.
+- Lean mode behavior: max 4 LLM role categories (Lead/planner, Specialist/hunter, Verifier, Retester); deterministic validator triage via existing scope/policy/evidence/category checks + class validation plans (`lean_triage_deterministic` events); planner LLM cycles disabled (`lean_planner_llm_disabled`); delegate blocks planner/validator/chain-analyst/impact-escalation/review/reporter LLM specialists; deterministic chain/impact proposals retained but proposed items marked `inconclusive` (`lean_chain_analysis_skipped`/`lean_impact_analysis_skipped`); deterministic evidence/retest/quality-gate/OAST proof contracts unchanged.
+- CLI equivalents: `drift roles telemetry [--task <id>]`, `drift roles audit`, `drift settings set --orchestration-mode full|lean`; benchmark script `node scripts/benchmark-0_8_1.mjs --out docs/BENCHMARK_0_8_1.json` writes scripted-mock full-vs-lean comparison artifacts (not live-model cost).

@@ -424,3 +424,17 @@ drift fp dismiss <pattern-id> [--note "Reason kept for audit"]
 - `fp discovered` lists patterns with member count, distinct tasks, category, status, first/last seen and representative text; dismissed/confirmed rows remain auditable.
 - `fp confirm` / `fp dismiss` are final human review decisions (pending only; conflicting re-review errors; repeat same decision is idempotent). Confirmed patterns appear in `lessonsFor()` tagged `[discovered]`; curated patterns stay `[curated]`; dismissed patterns never influence lessons.
 - API equivalent: `POST /api/fp/mine`, `GET /api/fp/discovered`, `POST /api/fp/discovered/:id/confirm|dismiss`. See `docs/FP_PATTERN_MINING_0_8_0.md`.
+
+
+## Role audit, telemetry & lean orchestration (0.8.1)
+
+```bash
+drift roles audit                         # all 17 roles: classification, full/lean invocation, lean slot, base token estimate
+drift roles telemetry [--task <task-id>]  # measured per-role runs/turns/tokens/cost from task_runs ledger
+drift settings set --orchestration-mode full|lean   # default full; lean is explicit opt-in
+drift settings show                       # prints orchestrationMode
+```
+
+- `roles audit --json` mirrors `GET /api/roles/audit` (lean LLM role cap 4, current mode, roles/telemetry).
+- `roles telemetry --json` mirrors `GET /api/roles/telemetry` (`promptRole`, `role`, runs/turns/avg tokens, totals; measured ledger data, not live-model cost).
+- Lean mode never changes default behavior unless explicitly set; deterministic validator triage/evidence validation/verifier/retester/quality gate/OAST proof contracts remain unchanged. See `docs/ROLE_AUDIT_0_8_1.md` and `docs/BENCHMARK_0_8_1.md`.

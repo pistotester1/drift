@@ -23,6 +23,7 @@ import { sortVerificationQueue } from '../services/verification-priority.js';
 import { OastError, isValidDnsZone, normalizeDnsZone } from '../services/oast.js';
 import { capabilitySummary } from '../services/capabilities.js';
 import { FpPatternReviewError } from '../services/fp-pattern-mining.js';
+import { LEAN_LLM_SLOTS, leanLlmRoleCount, roleAuditSnapshot } from '../services/role-audit.js';
 
 
 function enrichFinding(f: Finding & Record<string, any>): Finding {
@@ -838,6 +839,11 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
         if (body.defaultAutonomy !== undefined) {
           if (!AUTONOMY_MODES.includes(body.defaultAutonomy as never)) throw new HttpError(400, `defaultAutonomy must be one of: ${AUTONOMY_MODES.join(', ')}`);
           patch.defaultAutonomy = body.defaultAutonomy;
+        }
+        if (body.orchestrationMode !== undefined) {
+          const mode = String(body.orchestrationMode ?? '').trim().toLowerCase();
+          if (!['full', 'lean'].includes(mode)) throw new HttpError(400, 'orchestrationMode must be full or lean');
+          patch.orchestrationMode = mode as 'full' | 'lean';
         }
         if (body.defaultProfile !== undefined) {
           if (!TASK_PROFILES.includes(body.defaultProfile as TaskProfile)) throw new HttpError(400, 'Invalid default profile');
@@ -1671,6 +1677,24 @@ function createRequestHandler(platform: Platform, opts: StartServerOptions): (re
       }
       if (pathname === '/api/false-positive-intelligence' && method === 'GET') {
         sendJson(res, 200, falsePositive.summary());
+        return;
+      }
+      if (pathname === '/api/roles/telemetry' && method === 'GET') {
+        const taskRef = queryOne(url, 'task_id');
+        const task = taskRef ? orchestrator.resolveTask(taskRef) : undefined;
+        if (taskRef && !task) throw new HttpError(404, 'Task not found');
+        const roles = runs.roleTelemetry({ taskId: task?.id });
+        const totals = roles.reduce((acc, r) => ({ runs: acc.runs + r.runs, turns: acc.turns + r.turns, tokensIn: acc.tokensIn + r.tokensIn, tokensOut: acc.tokensOut + r.tokensOut, totalTokens: acc.totalTokens + r.totalTokens, costUsd: Number((acc.costUsd + r.costUsd).toFixed(6)) }), { runs: 0, turns: 0, tokensIn: 0, tokensOut: 0, totalTokens: 0, costUsd: 0 });
+        sendJson(res, 200, { generatedAt: nowIso(), source: 'task_runs ledger (measured provider/Pi usage; scripted-mock benchmark runs are not live model measurements)', taskId: task?.id ?? null, roles, totals });
+        return;
+      }
+      if (pathname === '/api/roles/audit' && method === 'GET') {
+        const telemetry = runs.roleTelemetry();
+        sendJson(res, 200, {
+          generatedAt: nowIso(), orchestrationMode: settings.get().orchestrationMode ?? 'full',
+          leanLlmRoleCap: 4, leanLlmRoleCount: leanLlmRoleCount(), leanLlmSlots: LEAN_LLM_SLOTS,
+          roles: roleAuditSnapshot(telemetry as unknown as Array<Record<string, unknown>>),
+        });
         return;
       }
       if (pathname === '/api/fp/discovered' && method === 'GET') {

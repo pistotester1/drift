@@ -151,7 +151,8 @@ function candidateBlockingReasons(t: TestServer, findingId: string): string[] {
   return [...new Set(reasons)];
 }
 
-export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise<Record<string, unknown>> {
+export async function runBenchmarkV6(options: { rounds?: number; orchestrationMode?: 'full' | 'lean' } = {}): Promise<Record<string, unknown>> {
+  const executionStartedAt = Date.now();
   const rounds = Math.max(1, Math.min(3, options.rounds ?? 1));
   const alphaRaw = createLab();
   await alphaRaw.start();
@@ -165,6 +166,8 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
   const mocks: MockLlm[] = [];
   const t = await startTestServer();
   try {
+    if (options.orchestrationMode) await t.api('PUT', '/api/settings', { orchestrationMode: options.orchestrationMode });
+    const actualMode = String((await t.api('GET', '/api/settings')).orchestrationMode ?? 'full') as 'full' | 'lean';
     const specsBase: Array<Omit<TargetSpec, 'lab'> & { labUrl: string; key: string }> = [
       { id: 'alpha', label: 'Vulnerable web application (reflected XSS + BOLA)', kind: 'vulnerable-web', profile: 'standard', key: 'mock-alpha-secret', labUrl: alphaLab.url, expected: [{ category: 'xss', path: '/search', method: 'GET', parameter: 'q', label: 'Reflected XSS in search' }, { category: 'bola', path: '/api/users/2', method: 'GET', parameter: 'id', label: 'Unauthenticated cross-user BOLA' }], negatives: [] },
       { id: 'beta', label: 'Safe control application (encoded output + ownership enforced)', kind: 'safe-control', profile: 'standard', key: 'mock-beta-secret', labUrl: betaLab.url, expected: [], negatives: [{ category: 'xss', path: '/search', method: 'GET', parameter: 'q', label: 'Encoded safe search output (negative control)' }, { category: 'bola', path: '/api/users/2', method: 'GET', parameter: 'id', label: 'Ownership-enforced user object (negative control)' }] },
@@ -192,6 +195,8 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
     const targetRuns: Array<Record<string, unknown>> = [];
     let totalPromotedTp = 0, totalPromotedFp = 0, totalPromotedFn = 0, totalExpected = 0, totalDrafts = 0, totalFalseDraftCandidates = 0, totalBlockedFalseDrafts = 0, totalOastReceipts = 0, totalOastVerified = 0;
     let allStaffCompleted = true; let allIsolationPassed = true;
+    let totalMockRequests = 0; let totalLlmRunCount = 0; let totalTaskElapsedMs = 0; let totalLlmRunElapsedMs = 0; let totalDeterministicResidualMs = 0;
+    let totalTokensIn = 0; let totalTokensOut = 0;
     const roundSummaries: Array<Record<string, unknown>> = [];
     for (let round = 1; round <= rounds; round++) {
       const started = Date.now();
@@ -291,8 +296,26 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
         const mainApiFindings = await t.api('GET', `/api/findings?task_id=${task.id}`).catch(() => []);
         const mainApiAllPromoted = Array.isArray(mainApiFindings) && mainApiFindings.every((f: any) => f.lifecycle === 'promoted' && f.taskId === task.id);
         const runs = await t.api('GET', `/api/tasks/${task.id}/runs?limit=200`).catch(() => []);
-        const providerIdsUsed = [...new Set((runs as any[]).map((r) => r.providerId).filter(Boolean))];
-        const roleNames = [...new Set((runs as any[]).map((r) => r.role))];
+        const runRows = runs as any[];
+        const providerIdsUsed = [...new Set(runRows.map((r) => r.providerId).filter(Boolean))];
+        const roleNames = [...new Set(runRows.map((r) => r.role))];
+        const taskStartedMs = Date.parse(String(task.startedAt ?? done.startedAt ?? '')) || 0;
+        const taskEndedMs = Date.parse(String(done.endedAt ?? done.updatedAt ?? '')) || Date.now();
+        const taskElapsedMs = taskStartedMs ? Math.max(0, taskEndedMs - taskStartedMs) : Math.max(0, Number(done.durationMs ?? 0) || 0);
+        const sumRunElapsedMs = runRows.reduce((sum, r) => {
+          const st = Date.parse(String(r.startedAt ?? '')) || 0;
+          const en = Date.parse(String(r.endedAt ?? r.startedAt ?? '')) || st;
+          return sum + (st ? Math.max(0, en - st) : 0);
+        }, 0);
+        const deterministicResidualMs = Math.max(0, taskElapsedMs - sumRunElapsedMs);
+        const targetMockRequests = mocks[specs.findIndex((x) => x.id === spec.id)]!.state.requests.length;
+        totalMockRequests += targetMockRequests;
+        totalLlmRunCount += runRows.length;
+        totalTaskElapsedMs += taskElapsedMs;
+        totalLlmRunElapsedMs += sumRunElapsedMs;
+        totalDeterministicResidualMs += deterministicResidualMs;
+        totalTokensIn += Number(done.tokensIn ?? 0);
+        totalTokensOut += Number(done.tokensOut ?? 0);
         const isolationChecks = {
           allFindingsOwnedByTask: findings.every((f) => f.taskId === task.id),
           allTrafficOwnedByTask: allTraffic.every((tr) => tr.taskId === task.id),
@@ -324,8 +347,9 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
           blockedFalsePositiveDrafts: blockedFalse,
           unblockedFalseDraftIds: unblockedFalse,
           oast: { tokens: oastTokens.length, interactions: oastSummary.interactions, receipts: receiptRows.length, receiptsVerified: verifiedReceipts, verifierReceiptVerified, retestReceiptVerified, promotedOastReceipts },
-          runs: { count: (runs as any[]).length, roles: roleNames, providerIdsUsed },
+          runs: { count: runRows.length, roles: roleNames, providerIdsUsed },
           usage: { tokensIn: done.tokensIn ?? 0, tokensOut: done.tokensOut ?? 0, costUsd: Number(Number(done.cost ?? 0).toFixed(6)), turns: done.turns ?? 0 },
+          accounting: { taskElapsedMs, sumLlmRunElapsedMs: sumRunElapsedMs, deterministicResidualMs, llmCalls: targetMockRequests, llmRuns: runRows.length },
           mockLlm: { requests: mockRequestCount, roles: [...new Set(mock.state.requests.map((r) => r.role))], noCrossTargetPromptContext: mockNoCrossTargetContext },
           isolation: { passed: isolationPassed, checks: isolationChecks },
         });
@@ -336,10 +360,40 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
     const promotedPrecision = promotedTotal > 0 ? totalPromotedTp / promotedTotal : 0;
     const promotedRecall = totalExpected > 0 ? totalPromotedTp / totalExpected : 0;
     const draftPrecision = totalDrafts > 0 ? (totalDrafts - totalFalseDraftCandidates) / totalDrafts : 0;
+    const executionTimeMs = Math.max(0, Date.now() - executionStartedAt);
+    const roleTelemetry = t.platform.runs.roleTelemetry();
+    const ffpr = totalFalseDraftCandidates > 0 ? Number((totalBlockedFalseDrafts / totalFalseDraftCandidates).toFixed(4)) : 0;
     const result: Record<string, unknown> = {
       version: VERSION,
       generatedAt: nowIso(),
+      orchestrationMode: actualMode,
       benchmark: 'DRIFT end-to-end multi-target agent benchmark',
+      accounting: {
+        mode: actualMode,
+        scriptedMockLlmAccounting: true,
+        liveModelCostMeasured: false,
+        llmCalls: totalMockRequests,
+        llmRuns: totalLlmRunCount,
+        totalInputTokens: totalTokensIn,
+        totalOutputTokens: totalTokensOut,
+        totalTokens: totalTokensIn + totalTokensOut,
+        executionTimeMs,
+        wallClockMs: executionTimeMs,
+        sumTaskActiveMs: totalTaskElapsedMs,
+        sumLlmRunElapsedMs: totalLlmRunElapsedMs,
+        deterministicProcessingOverheadMs: totalDeterministicResidualMs,
+        deterministicOverheadMethod: 'Approximate residual: sum per-target task wall time minus summed LLM Pi-run wall time; includes deterministic validation/triage/gate/planner work plus tool execution, Pi RPC startup/cleanup and local overhead (not pure CPU and not a live-model cost measurement).',
+        promotedPrecision: Number(promotedPrecision.toFixed(4)),
+        promotedRecall: Number(promotedRecall.toFixed(4)),
+        promotedTruePositives: totalPromotedTp,
+        promotedFalsePositives: totalPromotedFp,
+        promotedFalseNegatives: totalPromotedFn,
+        falsePositiveDraftCandidates: totalFalseDraftCandidates,
+        falsePositiveDraftsBlocked: totalBlockedFalseDrafts,
+        falsePositiveRejectionRate: ffpr,
+        roleTelemetry,
+        note: 'Same fixed scripted-mock-LLM scenario for both modes. Token/call numbers are accounting from deterministic mock provider usage, NOT measured live-model cost or model intelligence; live cost comparisons require live-model measurements.',
+      },
       environment: { node: process.version, platform: process.platform, arch: process.arch },
       driver: {
         label: 'Deterministic scripted OpenAI-compatible mock LLM servers (one isolated provider per target) driving real Pi agents through the real DRIFT orchestration, gateway, verification, automatic retest, quality-gate, OAST, chain/impact and reporting pipeline.',
@@ -373,6 +427,7 @@ export async function runBenchmarkV6(options: { rounds?: number } = {}): Promise
         allMetricsComplete: allStaffCompleted && targetRuns.every((r: any) => r.metricsEligible),
         methodology: 'corrected-candidate-level-v1 (0.6.1; historical 0.6.0 artifacts preserved separately): every false draft identified with blocking reasons; ground truth requires origin+category+path+method+parameter; inconclusive is not a detection; incomplete tasks are excluded and reported.',
         multiTargetIsolationPassed: allIsolationPassed,
+        orchestrationMode: actualMode,
         liveLlmExecuted: false,
         realAppBenchmarkExecuted: false,
         competitorComparisonExecuted: false,
@@ -459,6 +514,7 @@ export function renderBenchmarkV6Markdown(result: Record<string, any>): string {
   lines.push(`| Candidate drafts by scripted driver | ${h.candidateDrafts} (${h.falsePositiveDraftCandidates} false-positive drafts, ${h.falsePositiveDraftsBlocked} blocked; draft precision ${h.draftPrecisionOfScriptedDriver}) | Safe-control agent intentionally drafts false candidates; platform must block promotion |`);
   lines.push(`| OAST receipts ledger-verified | ${h.oastReceiptsLedgerVerified}/${h.oastReceiptsTotal} | Signed HMAC receipts cross-checked against persisted interaction ledger |`);
   lines.push(`| Multi-target isolation checks | ${h.multiTargetIsolationPassed ? 'PASS' : 'FAIL'} | Per-task findings/traffic/artifacts/OAST ownership, endpoint origin, provider routing, main API promoted-only |`);
+  if (result.accounting) lines.push(`| Orchestration mode | ${result.accounting.mode} | LLM calls=${result.accounting.llmCalls}, LLM runs=${result.accounting.llmRuns}, input tokens=${result.accounting.totalInputTokens}, output tokens=${result.accounting.totalOutputTokens}, wall=${result.accounting.wallClockMs}ms, deterministic residual≈${result.accounting.deterministicProcessingOverheadMs}ms (scripted-mock accounting, not live cost) |`);
   lines.push(`| Live LLM / full real-app / competitor scans | Not executed | Explicit null/unavailable statuses; no fabricated metrics |`);
   lines.push('');
   lines.push('## Per-target results');

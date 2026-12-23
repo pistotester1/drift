@@ -127,7 +127,13 @@ Implemented in `src/server/security/network.ts` and `src/server/scope.ts`, appli
 - **Limits:** automated policy discovery only covers public sources it can safely fetch; it can miss programs requiring authentication/JS. Operators must review discovered policy before relying on it. Benchmarks are synthetic local labs and do not guarantee real-world model performance.
 
 
-## 0.8.0 current-version security notes
+## 0.8.1 current-version security notes
+
+- **Lean mode preserves evidence/security gates:** deterministic validator triage (`deterministicTriageCandidate`) reuses `ScopeEngine`, policy included/excluded category/asset rules, recognized category validation and machine-evidence/hash/report checks; it cannot confirm/falsify. Independent verifier evidence validation, automatic pre-promotion retest validation, quality gate, OAST signed receipts, scope enforcement and approval/policy checks are unchanged in both modes. Default remains `full`; lean is explicit opt-in.
+- **No hidden privilege bypass in lean:** lean blocks delegation of optional `validator`, `planner`, `chain-analyst`, `impact-escalation`, `review` and `reporter` LLM specialists and skips those optional LLM stages; deterministic chain/impact proposals are retained but marked `inconclusive` (never verified/upgraded without evidence). Skipped stages cannot silently promote chains or inflate severity.
+- **Telemetry/privacy:** `/api/roles/telemetry` and `/api/roles/audit` are operator-authenticated `/api/*` endpoints exposing aggregate role/token/turn/cost metadata only (no prompts/secrets). Scripted-mock benchmark accounting is explicitly labeled not live-model cost.
+
+## 0.8.0 security notes (historical baseline)
 
 - **Human-in-the-loop learning:** `DiscoveredPatternMiner` only creates `pending` rows; prompt lessons include only operator-confirmed patterns tagged `[discovered]`. Pending and dismissed patterns remain auditable in `GET /api/fp/discovered` but never appear in `lessonsFor()` or prompt composition. Review decisions record reviewer/note/time and are final (conflicting review returns 409), preventing silent tampering/overrides; audit entries record mining and review actions.
 - **Global corpus integrity:** mining queries findings across all tasks/engagements (`findings.listAll({})`), only extracting internal rejection reasons from non-promoted lifecycle outcomes, not arbitrary target content. Curated-pattern exclusion is conservative: any cluster member matching a `CURATED_FP_PATTERNS` regex skips the cluster. Single-task flukes and clusters under 5 members are suppressed so one task/off run cannot create a standing lesson.

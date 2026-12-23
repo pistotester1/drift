@@ -1,0 +1,509 @@
+{
+  "version": "0.8.1",
+  "generatedAt": "2026-12-23T00:20:55.492Z",
+  "title": "DRIFT 0.8.1 full vs lean orchestration scripted-mock benchmark",
+  "accountingMode": "scripted-mock-llm-accounting",
+  "liveModelCostMeasured": false,
+  "liveModelExecuted": false,
+  "sameFixedScenario": true,
+  "explanation": "Both modes execute the same fixed 3-target scripted-mock LLM multi-target scenario. Token/call numbers are deterministic mock provider accounting, NOT live-model cost or model intelligence.",
+  "comparison": {
+    "llmCalls": {
+      "full": 123,
+      "lean": 80,
+      "reduction": 0.3496
+    },
+    "llmRuns": {
+      "full": 25,
+      "lean": 13,
+      "reduction": 0.48
+    },
+    "inputTokens": {
+      "full": 27300,
+      "lean": 19140,
+      "reduction": 0.2989
+    },
+    "outputTokens": {
+      "full": 3075,
+      "lean": 2000,
+      "reduction": 0.3496
+    },
+    "executionTimeMs": {
+      "full": 5345,
+      "lean": 2526,
+      "reduction": 0.5274
+    },
+    "deterministicProcessingOverheadMs": {
+      "full": 231,
+      "lean": 118,
+      "delta": -113
+    },
+    "promotedPrecision": {
+      "full": 1,
+      "lean": 1,
+      "equal": true
+    },
+    "promotedRecall": {
+      "full": 1,
+      "lean": 1,
+      "equal": true
+    },
+    "falsePositiveRejection": {
+      "fullBlocked": 2,
+      "leanBlocked": 2,
+      "candidates": 2,
+      "equal": true
+    }
+  },
+  "full": {
+    "mode": "full",
+    "version": "0.8.1",
+    "generatedAt": "2026-12-23T00:20:52.135Z",
+    "llmCalls": 123,
+    "llmRuns": 25,
+    "totalInputTokens": 27300,
+    "totalOutputTokens": 3075,
+    "totalTokens": 30375,
+    "executionTimeMs": 5345,
+    "wallClockMs": 5345,
+    "sumTaskActiveMs": 11772,
+    "sumLlmRunElapsedMs": 11541,
+    "deterministicProcessingOverheadMs": 231,
+    "deterministicOverheadMethod": "Approximate residual: sum per-target task wall time minus summed LLM Pi-run wall time; includes deterministic validation/triage/gate/planner work plus tool execution, Pi RPC startup/cleanup and local overhead (not pure CPU and not a live-model cost measurement).",
+    "promotedPrecision": 1,
+    "promotedRecall": 1,
+    "promotedTruePositives": 3,
+    "promotedFalsePositives": 0,
+    "promotedFalseNegatives": 0,
+    "falsePositiveDraftCandidates": 2,
+    "falsePositiveDraftsBlocked": 2,
+    "falsePositiveRejectionRate": 1,
+    "tasksCompleted": 3,
+    "allTasksCompleted": true,
+    "multiTargetIsolationPassed": true,
+    "oastReceiptsLedgerVerified": 3,
+    "oastReceiptsTotal": 3,
+    "roleTelemetry": [
+      {
+        "promptRole": "lead",
+        "role": "assessment",
+        "specialistType": "",
+        "runs": 3,
+        "turns": 30,
+        "tokensIn": 8640,
+        "tokensOut": 750,
+        "totalTokens": 9390,
+        "avgTokensIn": 2880,
+        "avgTokensOut": 250,
+        "avgTurns": 10,
+        "tokensCacheRead": 0,
+        "tokensCacheWrite": 0,
+        "costUsd": 0,
+        "costBasis": "unknown",
+        "measured": true
+      },
+      {
+        "promptRole": "impact_escalation",
+        "role": "impact_escalation",
+        "specialistType": "impact_escalation",
+        "runs": 7,
+        "turns": 28,
+        "tokensIn": 5460,
+        "tokensOut": 700,
+        "totalTokens": 6160,
+        "avgTokensIn": 780,
+        "avgTokensOut": 100,
+        "avgTurns": 4,
+        "tokensCacheRead": 0,
+        "tokensCacheWrite": 0,
+        "costUsd": 0,
+        "costBasis": "unknown",
+        "measured": true
+      },
+      {
+        "promptRole": "retester",
+        "role": "retest",
+        "specialistType": "",
+        "runs": 5,
+        "turns": 25,
+        "tokensIn": 5250,
+        "tokensOut": 625,
+        "totalTokens": 5875,
+        "avgTokensIn": 1050,
+        "avgTokensOut": 125,
+        "avgTurns": 5,
+        "tokensCacheRead": 0,
+        "tokensCacheWrite": 0,
+        "costUsd": 0,
+        "costBasis": "unknown",
+        "measured": true
+      },
+      {
+        "promptRole": "verifier",
+        "role": "verifier",
+        "specialistType": "",
+        "runs": 5,
+        "turns": 25,
+        "tokensIn": 5250,
+        "tokensOut": 625,
+        "totalTokens": 5875,
+        "avgTokensIn": 1050,
+        "avgTokensOut": 125,
+        "avgTurns": 5,
+        "tokensCacheRead": 0,
+        "tokensCacheWrite": 0,
+        "costUsd": 0,
+        "costBasis": "unknown",
+        "measured": true
+      },
+      {
+        "promptRole": "validator",
+        "role": "validator",
+        "specialistType": "validator",
+        "runs": 5,
+        "turns": 15,
+        "tokensIn": 2700,
+        "tokensOut": 375,
+        "totalTokens": 3075,
+        "avgTokensIn": 540,
+        "avgTokensOut": 75,
+        "avgTurns": 3,
+        "tokensCacheRead": 0,
+        "tokensCacheWrite": 0,
+        "costUsd": 0,
+        "costBasis": "unknown",
+        "measured": true
+      }
+    ],
+    "targets": [
+      {
+        "targetId": "alpha",
+        "status": "completed",
+        "promoted": 2,
+        "truePositives": 2,
+        "falsePositives": 0,
+        "falseNegativeExpected": [],
+        "falseDraftsBlocked": 0,
+        "draftCount": 2,
+        "usage": {
+          "tokensIn": 12480,
+          "tokensOut": 1425,
+          "costUsd": 0,
+          "turns": 57
+        },
+        "accounting": {
+          "taskElapsedMs": 5159,
+          "sumLlmRunElapsedMs": 5044,
+          "deterministicResidualMs": 115,
+          "llmCalls": 57,
+          "llmRuns": 12
+        },
+        "runsRoles": [
+          "impact_escalation",
+          "retest",
+          "verifier",
+          "validator",
+          "assessment"
+        ],
+        "llmCalls": 57,
+        "oast": {
+          "tokens": 0,
+          "interactions": 0,
+          "receipts": 0,
+          "receiptsVerified": 0,
+          "verifierReceiptVerified": false,
+          "retestReceiptVerified": false,
+          "promotedOastReceipts": 0
+        },
+        "isolationPassed": true
+      },
+      {
+        "targetId": "beta",
+        "status": "completed",
+        "promoted": 0,
+        "truePositives": 0,
+        "falsePositives": 0,
+        "falseNegativeExpected": [],
+        "falseDraftsBlocked": 2,
+        "draftCount": 2,
+        "usage": {
+          "tokensIn": 8580,
+          "tokensOut": 925,
+          "costUsd": 0,
+          "turns": 37
+        },
+        "accounting": {
+          "taskElapsedMs": 3612,
+          "sumLlmRunElapsedMs": 3557,
+          "deterministicResidualMs": 55,
+          "llmCalls": 37,
+          "llmRuns": 7
+        },
+        "runsRoles": [
+          "retest",
+          "verifier",
+          "validator",
+          "assessment"
+        ],
+        "llmCalls": 37,
+        "oast": {
+          "tokens": 0,
+          "interactions": 0,
+          "receipts": 0,
+          "receiptsVerified": 0,
+          "verifierReceiptVerified": false,
+          "retestReceiptVerified": false,
+          "promotedOastReceipts": 0
+        },
+        "isolationPassed": true
+      },
+      {
+        "targetId": "gamma",
+        "status": "completed",
+        "promoted": 1,
+        "truePositives": 1,
+        "falsePositives": 0,
+        "falseNegativeExpected": [],
+        "falseDraftsBlocked": 0,
+        "draftCount": 1,
+        "usage": {
+          "tokensIn": 6240,
+          "tokensOut": 725,
+          "costUsd": 0,
+          "turns": 29
+        },
+        "accounting": {
+          "taskElapsedMs": 3001,
+          "sumLlmRunElapsedMs": 2940,
+          "deterministicResidualMs": 61,
+          "llmCalls": 29,
+          "llmRuns": 6
+        },
+        "runsRoles": [
+          "impact_escalation",
+          "retest",
+          "verifier",
+          "validator",
+          "assessment"
+        ],
+        "llmCalls": 29,
+        "oast": {
+          "tokens": 3,
+          "interactions": 3,
+          "receipts": 3,
+          "receiptsVerified": 3,
+          "verifierReceiptVerified": true,
+          "retestReceiptVerified": true,
+          "promotedOastReceipts": 2
+        },
+        "isolationPassed": true
+      }
+    ]
+  },
+  "lean": {
+    "mode": "lean",
+    "version": "0.8.1",
+    "generatedAt": "2026-12-23T00:20:55.078Z",
+    "llmCalls": 80,
+    "llmRuns": 13,
+    "totalInputTokens": 19140,
+    "totalOutputTokens": 2000,
+    "totalTokens": 21140,
+    "executionTimeMs": 2526,
+    "wallClockMs": 2526,
+    "sumTaskActiveMs": 6264,
+    "sumLlmRunElapsedMs": 6146,
+    "deterministicProcessingOverheadMs": 118,
+    "deterministicOverheadMethod": "Approximate residual: sum per-target task wall time minus summed LLM Pi-run wall time; includes deterministic validation/triage/gate/planner work plus tool execution, Pi RPC startup/cleanup and local overhead (not pure CPU and not a live-model cost measurement).",
+    "promotedPrecision": 1,
+    "promotedRecall": 1,
+    "promotedTruePositives": 3,
+    "promotedFalsePositives": 0,
+    "promotedFalseNegatives": 0,
+    "falsePositiveDraftCandidates": 2,
+    "falsePositiveDraftsBlocked": 2,
+    "falsePositiveRejectionRate": 1,
+    "tasksCompleted": 3,
+    "allTasksCompleted": true,
+    "multiTargetIsolationPassed": true,
+    "oastReceiptsLedgerVerified": 3,
+    "oastReceiptsTotal": 3,
+    "roleTelemetry": [
+      {
+        "promptRole": "lead",
+        "role": "assessment",
+        "specialistType": "",
+        "runs": 3,
+        "turns": 30,
+        "tokensIn": 8640,
+        "tokensOut": 750,
+        "totalTokens": 9390,
+        "avgTokensIn": 2880,
+        "avgTokensOut": 250,
+        "avgTurns": 10,
+        "tokensCacheRead": 0,
+        "tokensCacheWrite": 0,
+        "costUsd": 0,
+        "costBasis": "unknown",
+        "measured": true
+      },
+      {
+        "promptRole": "retester",
+        "role": "retest",
+        "specialistType": "",
+        "runs": 5,
+        "turns": 25,
+        "tokensIn": 5250,
+        "tokensOut": 625,
+        "totalTokens": 5875,
+        "avgTokensIn": 1050,
+        "avgTokensOut": 125,
+        "avgTurns": 5,
+        "tokensCacheRead": 0,
+        "tokensCacheWrite": 0,
+        "costUsd": 0,
+        "costBasis": "unknown",
+        "measured": true
+      },
+      {
+        "promptRole": "verifier",
+        "role": "verifier",
+        "specialistType": "",
+        "runs": 5,
+        "turns": 25,
+        "tokensIn": 5250,
+        "tokensOut": 625,
+        "totalTokens": 5875,
+        "avgTokensIn": 1050,
+        "avgTokensOut": 125,
+        "avgTurns": 5,
+        "tokensCacheRead": 0,
+        "tokensCacheWrite": 0,
+        "costUsd": 0,
+        "costBasis": "unknown",
+        "measured": true
+      }
+    ],
+    "targets": [
+      {
+        "targetId": "alpha",
+        "status": "completed",
+        "promoted": 2,
+        "truePositives": 2,
+        "falsePositives": 0,
+        "falseNegativeExpected": [],
+        "falseDraftsBlocked": 0,
+        "draftCount": 2,
+        "usage": {
+          "tokensIn": 7500,
+          "tokensOut": 775,
+          "costUsd": 0,
+          "turns": 31
+        },
+        "accounting": {
+          "taskElapsedMs": 2347,
+          "sumLlmRunElapsedMs": 2300,
+          "deterministicResidualMs": 47,
+          "llmCalls": 31,
+          "llmRuns": 5
+        },
+        "runsRoles": [
+          "retest",
+          "verifier",
+          "assessment"
+        ],
+        "llmCalls": 31,
+        "oast": {
+          "tokens": 0,
+          "interactions": 0,
+          "receipts": 0,
+          "receiptsVerified": 0,
+          "verifierReceiptVerified": false,
+          "retestReceiptVerified": false,
+          "promotedOastReceipts": 0
+        },
+        "isolationPassed": true
+      },
+      {
+        "targetId": "beta",
+        "status": "completed",
+        "promoted": 0,
+        "truePositives": 0,
+        "falsePositives": 0,
+        "falseNegativeExpected": [],
+        "falseDraftsBlocked": 2,
+        "draftCount": 2,
+        "usage": {
+          "tokensIn": 7500,
+          "tokensOut": 775,
+          "costUsd": 0,
+          "turns": 31
+        },
+        "accounting": {
+          "taskElapsedMs": 2409,
+          "sumLlmRunElapsedMs": 2369,
+          "deterministicResidualMs": 40,
+          "llmCalls": 31,
+          "llmRuns": 5
+        },
+        "runsRoles": [
+          "retest",
+          "verifier",
+          "assessment"
+        ],
+        "llmCalls": 31,
+        "oast": {
+          "tokens": 0,
+          "interactions": 0,
+          "receipts": 0,
+          "receiptsVerified": 0,
+          "verifierReceiptVerified": false,
+          "retestReceiptVerified": false,
+          "promotedOastReceipts": 0
+        },
+        "isolationPassed": true
+      },
+      {
+        "targetId": "gamma",
+        "status": "completed",
+        "promoted": 1,
+        "truePositives": 1,
+        "falsePositives": 0,
+        "falseNegativeExpected": [],
+        "falseDraftsBlocked": 0,
+        "draftCount": 1,
+        "usage": {
+          "tokensIn": 4140,
+          "tokensOut": 450,
+          "costUsd": 0,
+          "turns": 18
+        },
+        "accounting": {
+          "taskElapsedMs": 1508,
+          "sumLlmRunElapsedMs": 1477,
+          "deterministicResidualMs": 31,
+          "llmCalls": 18,
+          "llmRuns": 3
+        },
+        "runsRoles": [
+          "retest",
+          "verifier",
+          "assessment"
+        ],
+        "llmCalls": 18,
+        "oast": {
+          "tokens": 3,
+          "interactions": 3,
+          "receipts": 3,
+          "receiptsVerified": 3,
+          "verifierReceiptVerified": true,
+          "retestReceiptVerified": true,
+          "promotedOastReceipts": 2
+        },
+        "isolationPassed": true
+      }
+    ]
+  },
+  "fullMarkdown": "# DRIFT 0.8.1 end-to-end multi-target agent benchmark\n\nGenerated: 2026-12-23T00:20:52.135Z · version 0.8.1 · Node v22.23.3 · Linux/local labs\n\n> **Not model intelligence.** The driver is a deterministic scripted mock LLM (one isolated provider per target) driving real Pi agents through the real DRIFT pipeline. Every number below is computed from actual execution in this run. Live-model, full real-app benchmark and competitor scans were not executed here and are explicitly reported as not executed. Methodology: corrected candidate-level matching (origin + category + path + method + parameter) with individual blocking reasons for every false draft; historical 0.6.0 results remain preserved separately.\n\n## Headline (separated, not a blended score)\n\n| Metric | Result | Note |\n| --- | --- | --- |\n| Concurrent targets / rounds | 3 targets × 1 round(s) = 3 real agent task pipeline run(s) | All started concurrently in one platform using separate per-target projects for context isolation |\n| Tasks completed | 3/3 | Assessment → verifier → automatic retest → quality gate → post-verification stages → report |\n| Expected ground-truth vulnerabilities | 3 | alpha: XSS+BOLA; beta: safe control (0); gamma: blind OAST SSRF |\n| Promoted reportable findings | 3 (TP 3, FP 0, FN 0) | Promoted-only after independent verification + auto-retest + quality gate |\n| Promoted precision / recall | 1 / 1 | Wilson 95% CIs in JSON; finite scripted sample |\n| Candidate drafts by scripted driver | 5 (2 false-positive drafts, 2 blocked; draft precision 0.6) | Safe-control agent intentionally drafts false candidates; platform must block promotion |\n| OAST receipts ledger-verified | 3/3 | Signed HMAC receipts cross-checked against persisted interaction ledger |\n| Multi-target isolation checks | PASS | Per-task findings/traffic/artifacts/OAST ownership, endpoint origin, provider routing, main API promoted-only |\n| Orchestration mode | full | LLM calls=123, LLM runs=25, input tokens=27300, output tokens=3075, wall=5345ms, deterministic residual≈231ms (scripted-mock accounting, not live cost) |\n| Live LLM / full real-app / competitor scans | Not executed | Explicit null/unavailable statuses; no fabricated metrics |\n\n## Per-target results\n\n| Round | Target | Kind | Status | Drafts | Promoted (TP/FP/FN) | OAST receipts (verified/total) | OAST proof bound (verifier/retest) | Isolation | Mock requests |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| 1 | alpha — Vulnerable web application (reflected XSS + BOLA) | vulnerable-web | completed | 2 | 2 (2/0/0) | 0/0 | no/no | PASS | 57 (assessment, validator, verifier, retest, impact_escalation) |\n| 1 | beta — Safe control application (encoded output + ownership enforced) | safe-control | completed | 2 | 0 (0/0/0) | 0/0 | no/no | PASS | 37 (assessment, validator, verifier, retest) |\n| 1 | gamma — Blind OAST SSRF target (out-of-band callback only) | blind-oast-ssrf | completed | 1 | 1 (1/0/0) | 3/3 | yes/yes | PASS | 29 (assessment, validator, verifier, retest, impact_escalation) |\n\n## What each target exercises\n\n- **alpha (vulnerable web):** real reflected XSS on `/search` + unauthenticated BOLA on `/api/users/2`; scripted driver saves candidate findings, verifier reproduces with fresh traffic, automatic retest still_present, quality gate promotes, chain/impact/declaration stages run and report completes.\n- **beta (safe control):** encoded `/search` with CSP + ownership-enforced `/api/users/2`; scripted driver deliberately drafts two false candidates with traffic evidence; independent verification/retest/quality gate must prevent both from being promoted. Zero promoted false positives is the measured property.\n- **gamma (blind OAST SSRF):** `/api/blind-fetch` performs a server-side fetch but returns no fetched body/marker in-band; assessment, verifier and automatic retester each allocate a unique OAST token, inject it with a clean baseline control, persist collaborator interactions, mint signed receipt artifacts and attach fresh traffic + receipt artifact evidence. Promotion requires ledger-verified OAST receipts at verification and retest.\n\n## Honest limitations\n\n- The driver is a deterministic scripted mock LLM, not a real model. Numbers measure platform pipeline mechanics, evidence/gate integrity, OAST handling and isolation, not model intelligence or general security reasoning.\n- Targets are bundled synthetic local labs. The vulnerable target intentionally offers known XSS/BOLA paths, the safe control offers encoded/forbidden equivalents, and the OAST target returns no in-band callback marker; this is not a third-party or production benchmark.\n- The safe control scripted agent intentionally drafts two false candidates that the platform must block from promotion; scripted-driver draft precision (0.6) is reported separately from promoted-finding precision and demonstrates quality-gate/retest discipline rather than model accuracy.\n- Small-n Wilson intervals are wide; results are limited to the executed rounds/targets and should not be generalized.\n- Live model end-to-end runs, real-app full precision/recall, and ARTEX/Strix comparable competitor scans were NOT executed for this run and are reported honestly as not executed; historical artifacts are separate.\n- Concurrent execution verifies task/provider/target isolation across three local targets in one process; it does not establish multi-tenant production isolation or adversarial model behavior.\n\n## Reproduce\n\n```bash\nnpm run build:server\nnode scripts/benchmark-0_6.mjs --rounds 1 --out docs/BENCHMARK_0_6_1.json\n```\n",
+  "leanMarkdown": "# DRIFT 0.8.1 end-to-end multi-target agent benchmark\n\nGenerated: 2026-12-23T00:20:55.078Z · version 0.8.1 · Node v22.23.3 · Linux/local labs\n\n> **Not model intelligence.** The driver is a deterministic scripted mock LLM (one isolated provider per target) driving real Pi agents through the real DRIFT pipeline. Every number below is computed from actual execution in this run. Live-model, full real-app benchmark and competitor scans were not executed here and are explicitly reported as not executed. Methodology: corrected candidate-level matching (origin + category + path + method + parameter) with individual blocking reasons for every false draft; historical 0.6.0 results remain preserved separately.\n\n## Headline (separated, not a blended score)\n\n| Metric | Result | Note |\n| --- | --- | --- |\n| Concurrent targets / rounds | 3 targets × 1 round(s) = 3 real agent task pipeline run(s) | All started concurrently in one platform using separate per-target projects for context isolation |\n| Tasks completed | 3/3 | Assessment → verifier → automatic retest → quality gate → post-verification stages → report |\n| Expected ground-truth vulnerabilities | 3 | alpha: XSS+BOLA; beta: safe control (0); gamma: blind OAST SSRF |\n| Promoted reportable findings | 3 (TP 3, FP 0, FN 0) | Promoted-only after independent verification + auto-retest + quality gate |\n| Promoted precision / recall | 1 / 1 | Wilson 95% CIs in JSON; finite scripted sample |\n| Candidate drafts by scripted driver | 5 (2 false-positive drafts, 2 blocked; draft precision 0.6) | Safe-control agent intentionally drafts false candidates; platform must block promotion |\n| OAST receipts ledger-verified | 3/3 | Signed HMAC receipts cross-checked against persisted interaction ledger |\n| Multi-target isolation checks | PASS | Per-task findings/traffic/artifacts/OAST ownership, endpoint origin, provider routing, main API promoted-only |\n| Orchestration mode | lean | LLM calls=80, LLM runs=13, input tokens=19140, output tokens=2000, wall=2526ms, deterministic residual≈118ms (scripted-mock accounting, not live cost) |\n| Live LLM / full real-app / competitor scans | Not executed | Explicit null/unavailable statuses; no fabricated metrics |\n\n## Per-target results\n\n| Round | Target | Kind | Status | Drafts | Promoted (TP/FP/FN) | OAST receipts (verified/total) | OAST proof bound (verifier/retest) | Isolation | Mock requests |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| 1 | alpha — Vulnerable web application (reflected XSS + BOLA) | vulnerable-web | completed | 2 | 2 (2/0/0) | 0/0 | no/no | PASS | 31 (assessment, verifier, retest) |\n| 1 | beta — Safe control application (encoded output + ownership enforced) | safe-control | completed | 2 | 0 (0/0/0) | 0/0 | no/no | PASS | 31 (assessment, verifier, retest) |\n| 1 | gamma — Blind OAST SSRF target (out-of-band callback only) | blind-oast-ssrf | completed | 1 | 1 (1/0/0) | 3/3 | yes/yes | PASS | 18 (assessment, verifier, retest) |\n\n## What each target exercises\n\n- **alpha (vulnerable web):** real reflected XSS on `/search` + unauthenticated BOLA on `/api/users/2`; scripted driver saves candidate findings, verifier reproduces with fresh traffic, automatic retest still_present, quality gate promotes, chain/impact/declaration stages run and report completes.\n- **beta (safe control):** encoded `/search` with CSP + ownership-enforced `/api/users/2`; scripted driver deliberately drafts two false candidates with traffic evidence; independent verification/retest/quality gate must prevent both from being promoted. Zero promoted false positives is the measured property.\n- **gamma (blind OAST SSRF):** `/api/blind-fetch` performs a server-side fetch but returns no fetched body/marker in-band; assessment, verifier and automatic retester each allocate a unique OAST token, inject it with a clean baseline control, persist collaborator interactions, mint signed receipt artifacts and attach fresh traffic + receipt artifact evidence. Promotion requires ledger-verified OAST receipts at verification and retest.\n\n## Honest limitations\n\n- The driver is a deterministic scripted mock LLM, not a real model. Numbers measure platform pipeline mechanics, evidence/gate integrity, OAST handling and isolation, not model intelligence or general security reasoning.\n- Targets are bundled synthetic local labs. The vulnerable target intentionally offers known XSS/BOLA paths, the safe control offers encoded/forbidden equivalents, and the OAST target returns no in-band callback marker; this is not a third-party or production benchmark.\n- The safe control scripted agent intentionally drafts two false candidates that the platform must block from promotion; scripted-driver draft precision (0.6) is reported separately from promoted-finding precision and demonstrates quality-gate/retest discipline rather than model accuracy.\n- Small-n Wilson intervals are wide; results are limited to the executed rounds/targets and should not be generalized.\n- Live model end-to-end runs, real-app full precision/recall, and ARTEX/Strix comparable competitor scans were NOT executed for this run and are reported honestly as not executed; historical artifacts are separate.\n- Concurrent execution verifies task/provider/target isolation across three local targets in one process; it does not establish multi-tenant production isolation or adversarial model behavior.\n\n## Reproduce\n\n```bash\nnpm run build:server\nnode scripts/benchmark-0_6.mjs --rounds 1 --out docs/BENCHMARK_0_6_1.json\n```\n"
+}

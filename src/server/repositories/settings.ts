@@ -59,6 +59,7 @@ export function defaultSettings(): AppSettings {
     oastAutoTunnel: true,
     promptTokenBudget: 24000,
     validatorMandatory: true,
+    orchestrationMode: 'full',
     providerFailureThreshold: 2,
     providerCooldownSeconds: 30,
     providerFallbackEnabled: true,

@@ -17,7 +17,7 @@ export async function settingsShow(client: ApiClient, opts: CliOptions): Promise
   }
   process.stdout.write(`\n${pc.bold('Workflow & safety')}\n`);
   process.stdout.write(`  autoVerify=${s.autoVerify}  autoReportOnComplete=${s.autoReportOnComplete}  requireApprovalForStateChanges=${s.requireApprovalForStateChanges}\n`);
-  process.stdout.write(`  defaultAutonomy=${s.defaultAutonomy ?? 'guided'}  autonomousPlanning=${s.autonomousPlanning ?? true}  validatorMandatory=${s.validatorMandatory ?? true}\n`);
+  process.stdout.write(`  defaultAutonomy=${s.defaultAutonomy ?? 'guided'}  autonomousPlanning=${s.autonomousPlanning ?? true}  validatorMandatory=${s.validatorMandatory ?? true}  orchestrationMode=${s.orchestrationMode ?? 'full'}\n`);
   process.stdout.write(`  plannerUseLlm=${s.plannerUseLlm ?? true}  plannerMaxCycles=${s.plannerMaxCycles ?? 24}  maxParallelSpecialists=${s.maxParallelSpecialists ?? 2}  promptTokenBudget=${s.promptTokenBudget ?? 24000}\n`);
   process.stdout.write(`  maxSpecialistTurns=${s.maxSpecialistTurns ?? 8}  maxSpecialistDepth=${s.maxSpecialistDepth ?? 1}  discoveryMaxRequests=${s.discoveryMaxRequests ?? 80}  discoveryMaxDepth=${s.discoveryMaxDepth ?? 3}\n`);
   process.stdout.write(`  taskMaxTokens=${s.taskMaxTokens ?? 1000000}  taskMaxCostUsd=${s.taskMaxCostUsd ?? 10}\n`);
@@ -92,6 +92,11 @@ export async function settingsSet(client: ApiClient, opts: CliOptions & Record<s
   }
   for (const [key, opt] of [['autonomousPlanning', 'autonomousPlanning'], ['plannerUseLlm', 'plannerUseLlm'], ['validatorMandatory', 'validatorMandatory']] as const) {
     if (opts[opt] !== undefined) body[key] = parseOnOff(opt, opts[opt]!);
+  }
+  if (opts.orchestrationMode !== undefined) {
+    const mode = String(opts.orchestrationMode).toLowerCase();
+    if (!['full', 'lean'].includes(mode)) throw new Error('--orchestration-mode must be full or lean');
+    body.orchestrationMode = mode;
   }
   if (opts.defaultAutonomy !== undefined) {
     if (!['guided', 'autonomous'].includes(opts.defaultAutonomy)) throw new Error('--default-autonomy must be guided or autonomous');

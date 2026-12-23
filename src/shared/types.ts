@@ -3,7 +3,7 @@
  * No Node-only imports here: this file is bundled into the browser app.
  */
 
-export const VERSION = '0.8.0';
+export const VERSION = '0.8.1';
 
 export const TASK_STATUSES = [
   'queued',
@@ -274,6 +274,8 @@ export interface AgentModelConfig {
   thinking?: ThinkingLevel;
 }
 
+export type OrchestrationMode = 'full' | 'lean';
+
 export interface AppSettings {
   agentRoles: Record<AgentRole, AgentModelConfig>;
   defaultMaxTurns: number;
@@ -310,6 +312,8 @@ export interface AppSettings {
   oastAutoTunnel?: boolean;
   promptTokenBudget?: number;
   validatorMandatory?: boolean;
+  /** LLM orchestration strategy: full (default legacy roles) or lean (max 4 LLM role categories; deterministic triage). */
+  orchestrationMode?: OrchestrationMode;
   /** Runtime provider circuit breaker: consecutive failed agent runs before opening the circuit. */
   providerFailureThreshold?: number;
   /** How long an opened provider circuit stays open before a half-open probe is allowed. */
